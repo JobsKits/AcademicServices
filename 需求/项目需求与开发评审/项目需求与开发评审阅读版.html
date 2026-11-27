@@ -1,10 +1,11 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>学术服务商城｜项目需求与开发评审</title><style>
  :root{color-scheme:light dark}body{font:16px/1.75 system-ui,-apple-system,sans-serif;background:#faf5ec;color:#392b22;max-width:1100px;margin:36px auto;padding:0 24px}h1{font-size:32px}h2{margin-top:38px;border-bottom:1px solid #dbcdbb;padding-bottom:10px}h3{margin-top:28px}a{color:#805334}img{max-width:100%;max-height:280px;object-fit:cover;border-radius:12px}table{border-collapse:collapse;width:100%;font-size:14px;display:block;overflow:auto}th,td{border:1px solid #d4c4b2;padding:10px 13px;vertical-align:top}th{background:#eee0cd}blockquote{margin:16px 0;padding:10px 20px;border-left:4px solid #b98b5e;background:#f1e7d8}pre{padding:18px;background:#efe5d6;overflow:auto;border-radius:8px}code{font-size:.9em}nav{background:#f3eadc;padding:16px;border-radius:12px}.level3{margin-left:18px}li{margin:4px 0}.mermaid{background:transparent}@media(prefers-color-scheme:dark){body{background:#211c18;color:#f5e9dc}a{color:#e4b187}th,nav,blockquote,pre{background:#352b22}td,th,h2{border-color:#806c59}}@media print{body{max-width:none;margin:0;color:#222;background:white}nav{display:none}h2,h3{break-after:avoid}tr{break-inside:avoid}}</style></head><body><h1>学术服务商城｜项目需求与开发评审</h1>
 <p><img src="https://picsum.photos/1500/400" alt="Jobs出品，必属精品"></p>
-<nav aria-label="章节目录"><details open><summary>目录</summary><ul><li class="level2"><a href="#前言">🔥 前言</a></li><li class="level2"><a href="#requirements">一、用户原文与确认范围</a></li><li class="level2"><a href="#pages">二、商品与页面</a></li><li class="level3"><a href="#mall-experience">2.1、商城页面与角色体验</a></li><li class="level3"><a href="#frontend-experience-contract">2.2、前端载体与操作恢复</a></li><li class="level2"><a href="#states">三、订单与双方状态</a></li><li class="level2"><a href="#payment">四、临时支付及真实渠道接口</a></li><li class="level2"><a href="#data">五、数据库与接口约束</a></li><li class="level2"><a href="#quality">六、界面、回退及验收</a></li><li class="level2"><a href="#frontend">七、工程与技术路线</a></li><li class="level2"><a href="#engineering">八、工程、部署及交付约定</a></li><li class="level2"><a href="#open-items">九、外部依赖与未定事项</a></li></ul></details></nav>
+<nav aria-label="章节目录"><details open><summary>目录</summary><ul><li class="level2"><a href="#前言">🔥 前言</a></li><li class="level2"><a href="#requirements">一、用户原文与确认范围</a></li><li class="level3"><a href="#course-payment-source">1.1、2026-11-27 用户补充原文</a></li><li class="level3"><a href="#coordinated-course-flow">1.2、图 1 · 课程成交与履约</a></li><li class="level2"><a href="#pages">二、商品与页面</a></li><li class="level3"><a href="#mall-experience">2.1、商城页面与角色体验</a></li><li class="level3"><a href="#frontend-experience-contract">2.2、前端载体与操作恢复</a></li><li class="level2"><a href="#states">三、订单与双方状态</a></li><li class="level3"><a href="#manual-order-state">3.1、1.0.0 人工付款状态</a></li><li class="level3"><a href="#shop-fulfilment-baseline">3.2、现有履约状态与衔接</a></li><li class="level2"><a href="#payment">四、支付版本与跨项目协作</a></li><li class="level3"><a href="#manual-payment-v1">4.1、1.0.0 · 图 2 扫码付款与人工核款</a></li><li class="level3"><a href="#sdk-payment-v2">4.2、2.0.0 及以后 · SDK 线上支付</a></li><li class="level3"><a href="#jobsim-business-bridge">4.3、JobsIM 接入与业务公有区域</a></li><li class="level2"><a href="#data">五、数据库与接口约束</a></li><li class="level2"><a href="#quality">六、界面、回退及验收</a></li><li class="level2"><a href="#frontend">七、工程与技术路线</a></li><li class="level2"><a href="#engineering">八、工程、部署及交付约定</a></li><li class="level3"><a href="#macos-lan-debug">8.1、各平台本地部署、真机调试与阶段用时</a></li><li class="level3"><a href="#joint-debug-deployment">8.2、JobsIM 联合调试与线上部署</a></li><li class="level2"><a href="#open-items">九、外部依赖与未定事项</a></li></ul></details></nav>
+
 <hr>
 <h2 id="前言-heading">🔥 <span id="前言">前言</span></h2>
-<p>陈泉羽项目是单一自营的虚拟商品商城，销售课程及服务，主分类为毕业论文、普刊、编译。当前处于开发阶段，直接按这一套需求、数据库、代码及测试推进。先梳理需求，再设计数据，再实现并回归；采用既定桌面、移动端、管理端、微信小程序技术路线。</p>
+<p>陈泉羽项目是自营虚拟商品商城，销售课程及服务，主分类为毕业论文、普刊、编译。课程成交与履约采用下文图 1。当前产品版本为 <strong>1.0.0</strong>，标准 Web、Flutter 与 Go 后端已实现图 2 扫码及人工收款确认。<strong>2.0.0 及以后</strong>通过支付 SDK 进行真实线上支付及过账。嵌入组件归 JobsIM 维护，两套后端独立部署。当前验收证据见<a href="../../%E9%A1%B9%E7%9B%AE%E7%9B%B8%E5%85%B3%E6%8A%A5%E5%91%8A/%E6%A1%8C%E9%9D%A2%E4%B8%8EWeb%E8%B5%84%E4%BA%A7%E7%9B%98%E7%82%B9.md">资产盘点</a>。</p>
 <h2 id="requirements-heading">一、<span id="requirements">用户原文与确认范围</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <blockquote>
 <p>对陈泉羽项目，你可能是对需求理解有偏差
@@ -39,18 +40,18 @@
 </thead>
 <tbody><tr>
 <td>MALL-01</td>
-<td>自营商城，卖课／服务</td>
-<td>商品分类→商品列表→详情→立即购买→订单</td>
+<td>自营课程及服务商城</td>
+<td>商城保留商品发现入口，课程成交及履约按<a href="#coordinated-course-flow">图 1</a>执行</td>
 </tr>
 <tr>
 <td>MALL-02</td>
-<td>微信／支付宝，手续及 Key 尚未齐全</td>
-<td>弹出可选渠道的收银台，点击确认模拟成功；订单、金额、渠道、模拟标记在服务端落库</td>
+<td>1.0.0 使用指定微信收款码，2.0.0 起接支付 SDK</td>
+<td>1.0.0 扫码付款、上传凭证、人工标记及确认，平台只记录业务状态。2.0.0 起按渠道核验结果更新订单并过账</td>
 </tr>
 <tr>
 <td>MALL-03</td>
 <td>买卖双方订单状态、无物流</td>
-<td>一份订单状态驱动双方视图，履约以课程／服务交付及买方确认完成为依据</td>
+<td>同一订单状态驱动双方视图，协调人员确认收款后开放相应履约动作</td>
 </tr>
 <tr>
 <td>MALL-04</td>
@@ -72,19 +73,58 @@
 <td>先需求再数据再实现回归</td>
 <td>需求基线→数据库设计→各端实现→业务、权限、幂等、回退、界面回归</td>
 </tr>
+<tr>
+<td>MALL-08</td>
+<td>JobsIM 独立部署，提供通用 Web／移动端嵌入</td>
+<td>默认在本页打开，宿主可配置新页并负责跳转。学术首页提供可拖动的右下角「联系中间人」入口</td>
+</tr>
+<tr>
+<td>MALL-09</td>
+<td>学术服务平台与 JobsIM 之间设业务公有区域</td>
+<td>按经授权的订单与会话关联提供状态动作、截图关联及双方备注，备注默认对对方可见</td>
+</tr>
 </tbody></table>
 <p>用户体验审视补充原文（2026-11-05）：</p>
 <blockquote>
 <p>完成上面的任务以后，用大前端体验 Skill 审视／完善这个项目。</p>
 </blockquote>
-<p>用户补充：项目仍在开发阶段，直接按当前商城方案实现，不提供双版本入口、版本对比或历史数据兼容升级流程。</p>
+<p>早期开发期约定原文</p>
+<blockquote>
+<p>项目仍在开发阶段，直接按当前商城方案实现，不提供双版本入口、版本对比或历史数据兼容升级流程。</p>
+</blockquote>
+<p>本次 1.0.0／2.0.0 划分指产品发布版本。现存模拟数据的上线过渡方式在开发评审中确认。</p>
+<h3 id="course-payment-source-heading">1.1、<span id="course-payment-source">2026-11-27 用户补充原文</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
+<blockquote>
+<p>1、陈泉羽项目，用目前图1的流程图。支付用图2这个</p>
+<p>2、目前项目还没有办法接入支付宝/微信支付的SDK，所以不能走正常的支付流程，目前的支付流程对应的版本（也就是当前版本），我们标记为1.0.0</p>
+<p>3、因为没有接入SDK，所以过账就没办法走平台账进行记录，2.0.0及其以后版本，都要用SDK接入的形式做真正的线上支付。那么既然没有办法走平台账，那么付款以后要保持和协调人员进行确认，那么就用到JobsIM的东西，JobsIM作为一个单独的功能，包括后续的部署，一定是独立的，不要融入到陈泉羽项目，他的出现意义只是在辅助人进行沟通，那么这里就需要在陈泉羽项目和JobsIM中间做一个涉及到双方业务模块的一个业务公有区域，去处理（包括但不仅限于：对订单状态的操作），比如：付款方付款以后，在聊天页面中传输付款截图（此时付款方需要手动的将订单状态设置为已付款），等待中间协调人员（也就是IM此时和付款者对立的聊天对象）确认收款无误以后，手动将此订单状态设置为已收款（允许双方设置订单备注，可以对此备注有点击开关是否让对方可见，默认是可见的）</p>
+<p>4、在陈泉羽项目的首页需要有联系中间人这个IM入口处，此按钮是悬浮在右下角（可拖动）点击以后，就在此页面右下角小窗发起沟通。其实这块UI逻辑应该是写入JobsIM的，JobsIM对前端（Web网页端/移动端）要有融入其他程序的能力。Web网页端/移动端都需要做传入一个参数，去决定是在本页面（默认本页面打开）打开JobsIM还是新开页面打开JobsIM，新打开页面，由宿主工程决定跳转方式（移动端present/push），所以这个需求，应该先写入JobsIM里面，然后调整JobsIM相关代码完毕以后，接入陈泉羽项目</p>
+<p>上面的需求，都需要先进行融合进行陈泉羽项目/JobsIM项目，融合已经，方可进行代码的写作</p>
+</blockquote>
+<h3 id="coordinated-course-flow-heading">1.2、<span id="coordinated-course-flow">图 1 · 课程成交与履约</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
+<p>学生选择需求，由协调人员对接并分配老师，支付 9.9 元试听 10 分钟。学生认为合适时，支付正式课程费用并与老师确认上课时间。协调人员确认收到款项后进入正常授课和回访。原图还画出「与老师结算」指向「老师正常授课」和「协调人员负责回访」，评审图保留这两条关系。</p>
+<pre class="mermaid">flowchart TD
+    Need([&quot;学生选择需求&quot;]) --&gt; Assign[&quot;协调人员对接并分配老师&quot;]
+    Assign --&gt; Trial[&quot;9.9 元，和老师试听 10 分钟&quot;]
+    Trial --&gt; Decide{&quot;学生觉得合适？&quot;}
+    Decide --&gt;|否| Stop[&quot;学生放弃&quot;]
+    Decide --&gt;|是| Course[&quot;支付正式课程费用并与老师确认课程时间&quot;]
+    Course --&gt; Received[&quot;协调人员确认收到款项&quot;]
+    Received --&gt; Teach[&quot;老师正常授课&quot;]
+    Received --&gt; FollowUp[&quot;协调人员负责回访&quot;]
+    Settle[&quot;与老师结算&quot;] --&gt; Teach
+    Settle --&gt; FollowUp</pre>
+<p><a href="./%E9%99%84%E4%BB%B6/%E8%AF%BE%E7%A8%8B%E6%88%90%E4%BA%A4%E4%B8%8E%E5%B1%A5%E7%BA%A6%E6%B5%81%E7%A8%8B.png">查看图 1 原件</a></p>
+<p>1.0.0 实现采用同一课程订单，依次确认 9.9 元试听费和按商品快照确定的正式课费。协调人员登记试听完成后，学生选择继续或放弃。继续后，可并行处理正式付款和排课，在已收款且已登记上课时间后开放授课。协调人员可分别登记回访和教师结算。</p>
+<p><span style="color:#d32f2f;">【不确定 Q-008】试听费抵扣或退款政策、教师结算金额及约定账期仍由经营方确定。当前结算动作仅记录业务完成时间。</span></p>
 <h2 id="pages-heading">二、<span id="pages">商品与页面</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <ul>
 <li>商城首页：三主分类、课程／服务商品卡片、明确价格及库存状态、订单入口。</li>
 <li>分类子页：分类内商品列表，支持返回首页、重载和无数据占位；不出现参考站其它业务分类。</li>
 <li>详情子页：本地品牌图／商品图、名称、价格、内容分节、交付说明、商品状态及立即购买；下架或缺货不可新购。</li>
-<li>下单／收银台：确认商品与人民币金额，选择支付宝／微信渠道，提示“模拟支付，不会扣款”，关闭不支付。</li>
-<li>买方订单：全部、待付款、待完成、待评价、已完成；可查看订单快照、支付记录、站方交付、确认完成及评价。</li>
+<li>首页「联系中间人」：Web 和移动端使用 JobsIM 提供的浮动入口，初始位于右下角，支持拖动。默认点开本页右下角小窗，并使用宿主提供的协调人员会话。小窗关闭后回到原页面。入口和小窗由 JobsIM 提供，学术服务平台首页配置显示位置、入口文案和会话上下文。</li>
+<li>下单／付款：显示人民币应付金额。1.0.0 使用图 2，在会话发送付款截图并手动确认付款。已付款后在同一订单等待协调人员核款。2.0.0 起进入已接入的支付 SDK 流程。</li>
+<li>买方订单：保留已有订单入口及履约筛选，订单详情显示待付款、已付款或已收款及可执行动作。履约确认和评价继续沿用原入口。</li>
 <li>站方后台：商品列表及编辑表单，上下架和缺货开关；订单列表及开始服务／提交交付动作。</li>
 </ul>
 <p>参考目标为<a href="https://www.keyan.asia/"><strong>氪研学术</strong></a>及其<a href="https://www.keyan.asia/productService/">学术产品服务页</a>。公开页面的结构、通用名称、可核实价格等事实用于映射；完整长篇营销原文、人物、商标、评价与资质不擅自冒用。实际已核实页面及无法访问的子页另列证据，不把未进入页面写成已逐页复刻。</p>
@@ -101,14 +141,14 @@
 </thead>
 <tbody><tr>
 <td>客户首页</td>
-<td>顶部轮播→毕业论文／普刊／编译横向联动分类→商品内容与价格</td>
-<td>点击分类或横滑切换；详情返回保留分类。商品是主角，轮播是配置引导，无优惠券／积分等扩张</td>
+<td>顶部轮播、三主分类与商品、右下角「联系中间人」</td>
+<td>分类操作及返回沿用现有行为。JobsIM 入口可拖动，点击默认打开本页小窗</td>
 <td>用户明确；沿用暖色设计</td>
 </tr>
 <tr>
 <td>我的订单</td>
 <td>图文第二Tab，状态筛选与订单条目</td>
-<td>接单前可编辑需求、联系与交付要求；付款确认金额；接单后需求只读，可继续确认及评价</td>
+<td>接单前可编辑需求、联系与交付要求。1.0.0 展示应付金额和人工确认状态；接单后需求只读，可继续确认及评价</td>
 <td>用户明确；服务端校验</td>
 </tr>
 <tr>
@@ -124,10 +164,10 @@
 <td>用户明确／全局基础能力</td>
 </tr>
 <tr>
-<td>商户</td>
-<td>商品、订单及轮播管理三图文入口</td>
-<td>待买方付款／待接单／服务中／待买方确认／待买方评价；接单后锁定客户需求，不能替买方支付或评价</td>
-<td>用户明确；同一订单事实投影</td>
+<td>商户及协调人员</td>
+<td>商户既有管理入口；协调人员通过获权会话进入订单公有区域</td>
+<td>协调人员核对实际到账并手动确认。站方履约使用同一订单事实，接单后锁定客户需求</td>
+<td>用户明确；身份和职责映射见 Q-009</td>
 </tr>
 <tr>
 <td>Demo登录</td>
@@ -166,7 +206,7 @@
 <td>页内筛选、对象与权限保持对应，不把运营后台塞进买方个人中心</td>
 </tr>
 <tr>
-<td>Python桌面用户端</td>
+<td>原生桌面用户端</td>
 <td>沿用原生窗口与用户指定的三个图文目的地；个人状态入口2×2适应长翻译</td>
 <td>详情返回及刷新保留列表位置；设置控件和未提交地址草稿保持，登录与购买确认相衔接</td>
 </tr>
@@ -182,6 +222,34 @@
 <blockquote>
 <p>用户提到的待付款等属于订单交易状态；上下架、缺货属于商品状态，分别管理。</p>
 </blockquote>
+<h3 id="manual-order-state-heading">3.1、<span id="manual-order-state">1.0.0 人工付款状态</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
+<table>
+<thead>
+<tr>
+<th>订单付款状态</th>
+<th>操作人及条件</th>
+<th>双方看到的结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>待付款</td>
+<td>付款方按订单金额扫码，付款后在该订单关联的会话中发送截图，再手动选择「标记已付款」</td>
+<td>发送截图本身无状态变化。付款方明确提交且服务端确认后进入「已付款」</td>
+</tr>
+<tr>
+<td>已付款</td>
+<td>订单分配的协调人员读取凭证，核对实际到账无误，再手动选择「确认已收款」</td>
+<td>显示「已付款 · 待协调人员确认」；该笔付款对应的后续履约动作保持关闭</td>
+</tr>
+<tr>
+<td>已收款</td>
+<td>学术服务平台核验操作权限与当前状态后保存协调人员的确认</td>
+<td>双方可重新读取同一状态。正式课程订单开放相应履约动作</td>
+</tr>
+</tbody></table>
+<p>双方按订单分别维护自己的备注，保存内容及「对对方可见」开关，默认开启。关闭后仅作者可在订单公有区域读取，重新开启后对方可读取最新内容。备注写入和开关变更均按订单、作者和身份校验，由服务端按读者过滤。订单备注与聊天消息分别保存。</p>
+<h3 id="shop-fulfilment-baseline-heading">3.2、<span id="shop-fulfilment-baseline">现有履约状态与衔接</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
+<p>下表记录已实现的商城状态投影。1.0.0 在付款阶段按上表显示三态，只有确认「已收款」后才衔接原履约视图。协调人员分配老师和买方需求锁定之间的关系见 Q-009。</p>
 <table>
 <thead>
 <tr>
@@ -244,10 +312,36 @@
 </tbody></table>
 <p>确认完成后订单已完成履约，待评价是评价阶段；不以发货／签收快递作为节点。不新增自动确认、自动评价、物流单、多商家、分佣或购物车等未要求规则。已付款取消及退款继续作为后续商议流程，不伪造退款到账。</p>
 <p>下单时在同一事务校验商品版本、上架与库存、人民币价格，写入完整商品快照。后续改价、下架及缺货不改变历史订单；已生成待付款订单按快照付款。修改价格与下单并发时拒绝旧商品版本，提示重新确认。金额使用整数分，初期数量固定为1。</p>
-<h2 id="payment-heading">四、<span id="payment">临时支付及真实渠道接口</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
-<p>当前支付驱动为 mock，渠道为 alipay／wechat。买方主动点击收银台确认后，服务端按订单应付金额记一笔带模拟标记的成功记录，并进入待完成；前端展示支付成功并可查看订单。重复点击、超时重试及并发支付均不得重复产生订单或收款。</p>
-<p>没有商户参数时只能展示应用内支付宝／微信渠道收银台，不能凭空生成有效官方支付单或官方付款二维码。真实外部 App／SDK 唤起留在渠道驱动边界；正式商户资料到齐后再接创建预支付、签名验签、渠道回调、主动查单、对账及退款。真实模式不能接受客户端“成功”直接改已付款，也不能失败后静默使用模拟驱动。</p>
-<p><span style="color:#d32f2f;">【不确定 M-Q02】“跳出支付宝／微信”是否还要求无商户订单情况下唤起外部 App，当前无法等价于有效收银台；本期交付可操作的渠道弹窗和模拟付款，外部正式唤起须随商户配置按各端渠道能力验收。</span></p>
+<h2 id="payment-heading">四、<span id="payment">支付版本与跨项目协作</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
+<h3 id="manual-payment-v1-heading">4.1、<span id="manual-payment-v1">1.0.0 · 图 2 扫码付款与人工核款</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
+<p>付款页显示当前订单应付金额和用户指定的<a href="./%E9%99%84%E4%BB%B6/%E5%BE%AE%E4%BF%A1%E6%94%B6%E6%AC%BE%E7%A0%81.jpg">图 2 · 微信收款码原件</a>。实际资金在指定收款渠道完成，1.0.0 没有支付 SDK 或平台过账。学术服务平台仅保存付款方申报和协调人员确认形成的业务记录。截图作为核款参考，由协调人员核实实际到账。同一笔扫码行为、图片上传、打开会话或超时重试都不会自行确认付款或到账。</p>
+<p>显式 Demo 仍使用 mock 收银台，可生成带模拟标记的记录并进入待完成。MC-04 记录这一基线。1.0.0 正式服务采用人工核款。早期 M-Q02 的模拟弹窗及外部唤起讨论由当前扫码及 SDK 版本要求替代。</p>
+<h3 id="sdk-payment-v2-heading">4.2、<span id="sdk-payment-v2">2.0.0 及以后 · SDK 线上支付</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
+<p>接入支付宝／微信支付 SDK，由学术服务平台支付后端创建渠道订单，以验签回调或主动查单核验订单、金额和商户后更新支付事实及平台账，并支持对账。退款规则另行确认。JobsIM 在后续版本仍负责沟通。渠道启用条件、商户资料与各端适配纳入 2.0.0 开发评审。</p>
+<h3 id="jobsim-business-bridge-heading">4.3、<span id="jobsim-business-bridge">JobsIM 接入与业务公有区域</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
+<table>
+<thead>
+<tr>
+<th>归属</th>
+<th>核心职责</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>学术服务平台</td>
+<td>保存需求、老师分配、订单、金额、状态、备注和操作记录。为当前付款方和指定协调人员判定订单读取与操作权限</td>
+</tr>
+<tr>
+<td>业务公有区域</td>
+<td>作为两项目之间的业务接入层，绑定经验证的宿主账号、订单、JobsIM 双方会话及付款截图消息引用。在聊天界面提供订单摘要、状态动作和备注面板，也可按同一授权读取到商城订单页。每次读取或写入核对当前身份、订单绑定和权限，业务写入交给学术服务平台</td>
+</tr>
+<tr>
+<td>JobsIM</td>
+<td>作为独立产品发布和部署，维护会话、消息与图片附件。提供通用浮动入口、同页聊天小窗、独立页入口和业务界面扩展点。独立运行时可使用现有聊天功能</td>
+</tr>
+</tbody></table>
+<p>业务操作时明确展示当前订单，截图引用同时校验会话成员和所选订单。切换订单、会话或账户时重新加载业务区域，旧界面和迟到结果不得暴露另一笔订单或另一账号的资料。绑定、确认和备注由服务端持久化，写操作按当前状态、版本和幂等键执行。失败时保留待办、显示实际错误并可重试。聊天服务不可用时，商城的独立浏览与已保存订单仍可继续使用。</p>
+<p>Web 和移动端接入时均可传入打开方式。缺省为本页模式，陈泉羽项目首页使用右下角的可拖动「联系中间人」按钮和本页小窗。独立页模式向宿主交付待展示的 JobsIM 聊天目标，宿主决定 Web 路由和移动端 <code>present</code>／<code>push</code> 等导航方式。JobsIM 负责组件的打开、关闭及局部交互。宿主负责业务身份和初始会话上下文。</p>
+<p>先完成并验收 <a href="../../../JobsIM/%E9%9C%80%E6%B1%82/IM%E9%9C%80%E6%B1%82%E6%98%8E%E7%BB%86%E8%A1%A8.md/IM%E9%9C%80%E6%B1%82%E6%98%8E%E7%BB%86%E8%A1%A8.md#host-chat-embedding">JobsIM 通用嵌入能力</a>，再在陈泉羽项目实现业务接入层和订单动作，由 Web／移动端挂载 JobsIM 组件，最后进行双项目联调。JobsIM 沿用独立的服务、配置、数据与部署生命周期。业务公有区域的运行单元、会话分配与端侧实际接入矩阵见 Q-009／Q-010。</p>
 <h2 id="data-heading">五、<span id="data">数据库与接口约束</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <p>采用 <a href="https://go.dev/"><strong>Go</strong></a> 后端、文件原子快照与可选 <a href="https://www.postgresql.org/"><strong>PostgreSQL</strong></a> 聚合事务。商城商品、订单、支付／评价和幂等收据构成实际运行模型；字段字典与事务约束见<a href="../%E6%95%B0%E6%8D%AE%E5%BA%93%E8%AE%BE%E8%AE%A1/%E6%95%B0%E6%8D%AE%E5%BA%93%E8%AE%BE%E8%AE%A1.md">数据库设计</a>。</p>
 <table>
@@ -294,8 +388,8 @@
 <td>action、expected_version；按角色及当前状态校验</td>
 </tr>
 </tbody></table>
-<p>写请求使用 Idempotency-Key；同键同请求返回原结果，同键不同请求拒绝。订单动作含 edit、pay、start、deliver、accept、review、cancel；支付提供 channel，交付／评价提供 text，评价还需 rating（1—5）。订单状态、支付记录、快照、幂等结果在同一事务持久化。</p>
-<p>按当前商城结构初始化开发及测试数据，不增加历史版本兼容与升级流程。回归使用独立测试数据，不清理正在运行的服务数据。</p>
+<p>既有商城动作包括 <code>edit</code>、<code>pay</code>、<code>start</code>、<code>deliver</code>、<code>accept</code>、<code>review</code>、<code>cancel</code>，其中 <code>pay</code> 为模拟基线。1.0.0 数据评审需覆盖订单付款声明、收款确认、截图消息引用、会话绑定及按作者隔离的备注与可见性。业务状态、操作记录和幂等结果原子持久化。写请求沿用 <code>Idempotency-Key</code> 和订单版本约束，同键同请求返回原结果，同键不同请求拒绝。物理字段、迁移与接口签名在开发前评审。</p>
+<p>既有商城回归使用独立测试数据。1.0.0 实现需使既有模拟记录与人工确认记录可区分，开发评审再确定上线过渡方式。</p>
 <h2 id="quality-heading">六、<span id="quality">界面、回退及验收</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <ul>
 <li>商品与订单列表均需完整空态、重载及出错后可继续操作的本地演示；进入／刷新／写操作优先请求API，短超时可配置，后续成功响应自动恢复真实数据。</li>
@@ -327,8 +421,8 @@
 </tr>
 <tr>
 <td>MC-04</td>
-<td>双渠道模拟付款、关闭不付款、重复点击不重收</td>
-<td>API与客户端测试，明确mock标记</td>
+<td>旧基线双渠道模拟付款、关闭、重复点击</td>
+<td>严格区分既有 mock 回归与 1.0.0 验收</td>
 </tr>
 <tr>
 <td>MC-05</td>
@@ -380,8 +474,38 @@
 <td>原位错误与草稿保留、读取失败保留真数据、运营轮播可关闭</td>
 <td>拒绝写／断网／过期定向回归与页面截图；十语言及文字放大适配</td>
 </tr>
+<tr>
+<td>MC-15</td>
+<td>MALL-01 · 图 1 课程主流程</td>
+<td>需求选择、分配老师、9.9 元试听 10 分钟、放弃／继续分支、正式付款与排课、人工核款、授课及回访</td>
+</tr>
+<tr>
+<td>MC-16</td>
+<td>MALL-02／03 · 1.0.0 付款闭环</td>
+<td>显示图 2 与订单金额。截图发送不改状态；付款方标记已付款、获权协调人员核实后确认收款。测试越权、重复提交、上传或写入失败和重启读回</td>
+</tr>
+<tr>
+<td>MC-17</td>
+<td>MALL-08 · JobsIM 嵌入及独立运行</td>
+<td>Web／移动端验入口右下角、可拖动、点击同页小窗和关闭恢复。额外验宿主新页导航、独立 JobsIM 部署和 IM 不可用时商城可用</td>
+</tr>
+<tr>
+<td>MC-18</td>
+<td>MALL-09 · 业务公有区域</td>
+<td>同账号多订单与切换身份隔离，双方备注默认可见，作者可切换，服务端过滤私有备注。双项目读回一致状态及截图权限</td>
+</tr>
+<tr>
+<td>MC-19</td>
+<td>MALL-02 · 2.0.0 SDK 真实支付</td>
+<td>按启用渠道核验真实支付、回调验签、主动查单、状态幂等和平台过账／对账；独立记录渠道及设备证据</td>
+</tr>
+<tr>
+<td>MC-20</td>
+<td>学术平台与 JobsIM 联合调试</td>
+<td>部署时手输或拖入 JobsIM 工程路径。用本机浏览器买方发送合成截图并标记已付款，iOS 模拟器用协调人员身份打开同一订单、核对截图并确认已收款，浏览器刷新后须读到同一状态。分别记录局域网真机及线上部署验收</td>
+</tr>
 </tbody></table>
-<p>当前实施与执行证据见<a href="../../%E6%B5%8B%E8%AF%95/%E5%95%86%E5%9F%8E%E5%9B%9E%E5%BD%92/README.md">商城回归</a>。源码测试、可运行预览、移动设备实测、真实渠道支付与正式发布分别登记；尚未执行的项不写为通过。</p>
+<p>MC-15 至 MC-18 已有标准 Web 双服务隔离联调或 Flutter 组件用例证据，移动端真机、正式账户和正式部署需逐项验收。MC-19 属于 2.0.0 及以后版本。<a href="../../%E9%A1%B9%E7%9B%AE%E7%9B%B8%E5%85%B3%E6%8A%A5%E5%91%8A/%E6%A1%8C%E9%9D%A2%E4%B8%8EWeb%E8%B5%84%E4%BA%A7%E7%9B%98%E7%82%B9.md">本轮资产与验证</a> · <a href="../../%E6%B5%8B%E8%AF%95/%E5%95%86%E5%9F%8E%E5%9B%9E%E5%BD%92/README.md">既有商城回归</a></p>
 <h2 id="frontend-heading">七、<span id="frontend">工程与技术路线</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <table>
 <thead>
@@ -392,9 +516,14 @@
 </tr>
 </thead>
 <tbody><tr>
-<td>PC端</td>
-<td>Python／PySide6，<code>代码/前端/PC端/Python/Zhixu/src/zhixu/shop.py</code></td>
-<td>Windows与MacOS成品及目标机分别验证</td>
+<td>PC原生端</td>
+<td>MacOS SwiftUI／Windows C# Windows Forms，<code>代码/前端/PC端/{MacOS,Windows}</code></td>
+<td>两套平台专用源码、构建入口与成品；系统原生运行分别验证</td>
+</tr>
+<tr>
+<td>买方Web</td>
+<td>标准HTML／CSS／JavaScript，<code>代码/前端/PC端/Web</code></td>
+<td>支持桌面与320px起手机竖屏，Go同源 <code>/client/</code></td>
 </tr>
 <tr>
 <td>iOS／Android／用户Web</td>
@@ -431,6 +560,20 @@
 <li>本机加内网穿透模式必须提示“关闭此运行终端，服务将结束”。公开域名、HTTPS、手机访问、真实渠道、平台签名与审核分别验收。</li>
 <li>测试使用隔离目录与合成数据；真实支付未接通，不能把mock记录作为银行到账证据。未验收的设备、PG数据库与正式渠道如实留在交付限制中。</li>
 </ul>
+<h3 id="macos-lan-debug-heading">8.1、<span id="macos-lan-debug">各平台本地部署、真机调试与阶段用时</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
+<ul>
+<li>MacOS、Windows、Ubuntu、Debian、RockyLinux、AlibabaCloudLinux、Alpine、FreeBSD 的现有部署入口提供「本地部署」。本地默认「仅本机／模拟器」并只监听回环，终端给出本机可复制地址，不生成终端二维码、扫码网页或扫码菜单。选择「同一 Wi-Fi 真机调试（局域网）」后，确认本轮分配给部署主机的私网 IPv4、端口和访问范围。两种方式均不启动隧道，不开放路由器或系统防火墙，也不把调试地址写入服务器默认配置。已有临时公网穿透须另选并确认。关窗或中断按原部署会话收尾。</li>
+<li>局域网模式仅用于可信局域网与合成资料。终端在本轮服务健康后突出显示完整的用户端 HTTP 地址、API 地址及与实际手机地址一致的二维码。默认端口为 <code>8080</code>，用户端为 <code>http://&lt;部署主机私网IPv4&gt;:8080/client/</code>，Flutter 真机使用 <code>--dart-define=API_BASE_URL=http://&lt;部署主机私网IPv4&gt;:8080/api/v1</code>，端口自定义时统一取本轮实际值。例如主机地址为 <code>192.168.1.15</code> 时，Safari 打开 <code>http://192.168.1.15:8080/client/</code>，Flutter 使用 <code>http://192.168.1.15:8080/api/v1</code>。手机与部署主机接入同一网络，系统询问本地网络权限时允许本次调试。</li>
+<li>版本解析器、后端与本轮需要的二维码工具构建期间，终端周期显示实际阶段及已用时间，阶段结束给出用时和真实执行结果。需要后台显示时，计时归本次命令，随成功、失败、取消或信号停止。保留原退出码、日志和中断清理，不使用持续刷屏的伪百分比。</li>
+<li>验收覆盖私网地址检查、取消、默认本机无二维码、局域网模式不启动隧道、实际地址 <code>/healthz</code> 与买方页面正常、成功／失败／中断用时和监听回收。真机使用终端显示的地址，分别验证用户页面及实际登录。各系统的语法、隔离回归与真机结果分别登记。</li>
+</ul>
+<h3 id="joint-debug-deployment-heading">8.2、<span id="joint-debug-deployment">JobsIM 联合调试与线上部署</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
+<ul>
+<li>启动学术服务平台部署时由操作者手输或拖入 JobsIM 工程根目录。部署验证工程和服务交接信息，JobsIM 使用自身入口和独立运行数据。</li>
+<li>「调试模式」默认仅本机，浏览器与 iOS 模拟器访问实际回环地址。需要真机时显式选择可信的同一 Wi-Fi 私网。学术端与独立 JobsIM 各用本轮隔离数据、配对的临时测试账号和合成截图；付款面板使用测试图。学术服务只向本轮 JobsIM 回环地址请求消息，HTTPS 使用当前调试 CA。</li>
+<li>「线上模式」校验已经独立部署的 JobsIM HTTPS 及其服务端接入配置，正式业务使用自己的数据、账号及收款码。两个服务可独立升级和停止。</li>
+<li>联调路径为浏览器买方购买、发截图、提交「已付款」，iOS 模拟器协调人员查看同一订单和截图、确认「已收款」，最后回到浏览器核对。真机单列验证。</li>
+</ul>
 <h2 id="open-items-heading">九、<span id="open-items">外部依赖与未定事项</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <table>
 <thead>
@@ -452,8 +595,8 @@
 </tr>
 <tr>
 <td>Q-003</td>
-<td>支付商户资料及Key</td>
-<td>本期模拟支付已明确；正式支付、验签、回调、对账及退款随资料接入</td>
+<td>支付商户资料及 Key</td>
+<td>2.0.0 及以后接入 SDK。商户资料、启用渠道和各端适配待开发评审</td>
 </tr>
 <tr>
 <td>Q-004</td>
@@ -474,6 +617,21 @@
 <td>Q-007</td>
 <td>性能及运维指标</td>
 <td>并发、RPO、RTO、负载与硬件下限实测：</td>
+</tr>
+<tr>
+<td>Q-008</td>
+<td>试听和教师结算</td>
+<td><a href="#coordinated-course-flow">图 1 未定义的业务分支</a></td>
+</tr>
+<tr>
+<td>Q-009</td>
+<td>协调人员指派及订单衔接</td>
+<td>1.0.0 采用现有运营管理员作为默认协调人员，业务接入层在学术服务平台对外提供接口并调用独立 JobsIM。<span style="color:#d32f2f;">【不确定 Q-009】多协调人员分派、转派、核款不符和售后规则仍待确认。正式接单继续触发原需求锁定。</span></td>
+</tr>
+<tr>
+<td>Q-010</td>
+<td>接入端范围</td>
+<td><span style="color:#d32f2f;">【不确定 Q-010】本轮明确 Web／移动端嵌入。移动端首批目标系统，以及原生桌面和微信小程序是否同期提供入口，各端验收矩阵尚待确认。</span></td>
 </tr>
 </tbody></table>
 <p>实际执行结果统一见<a href="../../%E6%B5%8B%E8%AF%95/%E5%95%86%E5%9F%8E%E5%9B%9E%E5%BD%92/README.md">商城回归</a>，不以文档写齐代替实现或验收。</p>

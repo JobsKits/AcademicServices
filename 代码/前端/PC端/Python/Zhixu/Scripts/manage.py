@@ -4,6 +4,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,60 +19,36 @@ WORK = PROJECT / ".build"
 
 
 # JOBS_INPUT_CHOICE_STYLE_BEGIN
-# 只格式化已展开的提示，答案、默认值和 EOF 仍由原 input 处理。
-def jobs_prompt_render(message):
+# 只格式化输入提示，读取和取消仍由原 input 处理。
+def jobs_prompt_render(message: str) -> str:
     import os
     import re
     import sys
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", str(message))
-    if ("NO_COLOR" in os.environ or os.environ.get("TERM", "") in ("", "dumb")
-            or os.environ.get("PLAIN_OUTPUT") == "1"
-            or os.environ.get("IS_SOURCETREE_RUNTIME") == "1"
-            or not sys.stdin.isatty() or not sys.stdout.isatty()):
+
+    plain = re.sub(r"\x1b\[[0-9;:]*m", "", str(message))
+    environment = os.environ
+    if (not sys.stdin or not sys.stdout or not sys.stdin.isatty() or not sys.stdout.isatty()
+            or "NO_COLOR" in environment or environment.get("PLAIN_OUTPUT") == "1"
+            or environment.get("IS_SOURCETREE_RUNTIME") == "1"
+            or any(key.upper().startswith(("SOURCETREE", "SOURCE_TREE")) for key in environment)):
         return plain
-    red = re.compile(r"(?:输入)?(?:任意|任何)(?:非空)?(?:字符|内容|输入|键)|非空(?:字符|内容|输入)?|其它输入|其他输入|type (?:anything|any[^ ]*)|press any key", re.I)
-    green = re.compile(r"(?:直接|仅|只需|只|按下|按)?\s*(?:回车|回車)|\b(?:enter|return)\b", re.I)
-    def green_position(value):
-        match = green.search(value)
-        if match is None:
-            return None
-        prefix = re.sub(r"[“”‘’「」『』\"']", "", value[:match.start()])
-        typed = re.search(r"(?:输入|键入|填写|type)[^；;|]*[\w+-]+\s*(?:后|再|并)?\s*$", prefix, re.I)
-        return None if typed else match
-    def segment(value, inherited):
-        red_match = red.search(value)
-        green_match = green_position(value)
-        if inherited:
-            return f"\x1b[1;{inherited}m{value}\x1b[0m" if value else value
-        if red_match and green_match and green_match.start() < red_match.start():
-            return segment(value[:red_match.start()], 0) + segment(value[red_match.start():], 31)
-        match, color = (red_match, 31) if red_match else (green_match, 32)
-        if match is None:
-            return value
-        return value[:match.start()] + f"\x1b[1;{color}m" + value[match.start():] + "\x1b[0m"
-    output = []
-    inherited = 0
-    depth = 0
-    for index, part in enumerate(re.split(r"([；;/|，,、？?：:=＝（）()\[\]【】])", plain)):
-        if not index % 2:
-            output.append(segment(part, inherited))
-            previous = part
-            continue
-        output.append(part)
-        if part in "（([【":
-            depth += 1
-            if red.search(previous):
-                inherited = 31
-            elif green_position(previous):
-                inherited = 32
-        elif part in "）)]】":
-            depth = max(0, depth - 1)
-        elif part in "：:=＝":
-            if not inherited:
-                inherited = 31 if red.search(previous) else 32 if green.search(previous) else 0
-        elif not depth:
-            inherited = 0
-    return "".join(output)
+    if environment.get("TERM") == "dumb":
+        return plain
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel.GetStdHandle.restype = wintypes.HANDLE
+        kernel.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.GetConsoleMode.restype = wintypes.BOOL
+        mode = wintypes.DWORD()
+        if not kernel.GetConsoleMode(kernel.GetStdHandle(-11), ctypes.byref(mode)) or not mode.value & 4:
+            return plain
+    elif not environment.get("TERM"):
+        return plain
+    return f"\x1b[1;31m{plain}\x1b[0m" if plain else plain
 # JOBS_INPUT_CHOICE_STYLE_END
 
 def confirm(message):
@@ -85,7 +62,7 @@ def confirm(message):
 def intro(mode, confirmed=False):
     print("知序桌面端 · " + ("生成安装包" if mode == "build" else "源码运行"))
     print("影响范围：本工程内 .build-venv / .build；仅缺少依赖时联网安装，不升级系统环境。")
-    print("来源：https://pypi.org/；固定 PySide6 6.12.0、PyInstaller 6.22.3。")
+    print("来源：https://pypi.org/；运行和打包依赖分别按工程锁定清单。")
     if mode == "build":
         print("会删除本应用固定 Dist 内的旧产物；成功后定位产物并启动本次软件。")
         print("输出：Dist/YYYY.MM.DD HH-mm-ss/；MacOS生成APP+DMG，Windows生成EXE目录+ZIP。")
@@ -109,20 +86,45 @@ def python_path():
 
 
 def ensure_environment(mode):
-    if not (3, 10) <= sys.version_info[:2] < (3, 16):
-        raise RuntimeError("需要Python3.10—3.15；建议当前最新3.15.2")
+    requirements_name = "build-requirements.txt" if mode == "build" else "requirements.txt"
+    project_metadata = (PROJECT / "pyproject.toml").read_text(encoding="utf-8")
+    ranges = re.findall(
+        r'^\s*requires-python\s*=\s*">=([0-9]+\.[0-9]+),<([0-9]+\.[0-9]+)"[ 	]*$',
+        project_metadata,
+        re.MULTILINE,
+    )
+    if len(ranges) != 1:
+        raise RuntimeError("无法读取唯一有效的 Python 兼容范围")
+    minimum, maximum = (tuple(map(int, part.split("."))) for part in ranges[0])
+    if not minimum <= sys.version_info[:2] < maximum or sys.version_info.releaselevel != "final":
+        raise RuntimeError(f"需要符合 pyproject.toml 中 >= {ranges[0][0]} 且 < {ranges[0][1]} 的稳定 Python")
+
+    requested = {}
+    for line in (PROJECT / requirements_name).read_text(encoding="utf-8").splitlines():
+        requirement = line.strip()
+        if not requirement or requirement.startswith("#"):
+            continue
+        match = re.fullmatch(r"([A-Za-z0-9_.-]+)==([A-Za-z0-9][A-Za-z0-9._+!-]*)", requirement)
+        if not match or match[1] in requested:
+            raise RuntimeError(f"{requirements_name} 必须逐行给出唯一的固定依赖版本")
+        requested[match[1]] = match[2]
+    if not requested:
+        raise RuntimeError(f"{requirements_name} 没有可核验的固定依赖")
+
     current = python_path()
     if not current.exists():
         venv.EnvBuilder(with_pip=True, system_site_packages=True).create(ENV)
-    requested = {"PySide6": "6.12.0"}
-    if mode == "build":
-        requested["PyInstaller"] = "6.22.3"
     for name, version in requested.items():
-        probe = subprocess.run([str(current), "-c", f"import {name}; assert {name}.__version__ == {version!r}"], capture_output=True)
+        expected = name + "==" + version
+        check = [
+            current, "-c", "import importlib.metadata,sys; assert importlib.metadata.version(sys.argv[1]) == sys.argv[2]",
+            name, version,
+        ]
+        probe = subprocess.run([str(argument) for argument in check], capture_output=True)
         if probe.returncode:
-            confirm(f"缺少 {name}=={version}。来源https://pypi.org/，目标工程内虚拟环境；直接回车安装，任意字符取消：")
-            execute([current, "-m", "pip", "install", "--disable-pip-version-check", name + "==" + version])
-            execute([current, "-c", f"import {name}; assert {name}.__version__ == {version!r}"])
+            confirm(f"缺少 {expected}。来源https://pypi.org/，目标工程内虚拟环境；直接回车安装，任意字符取消：")
+            execute([current, "-m", "pip", "install", "--disable-pip-version-check", expected])
+            execute(check)
     return current
 
 

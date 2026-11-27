@@ -12,11 +12,21 @@ func (a *API) publicShop(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if r.URL.Path == "/api/v1/shop-config" {
-		out := map[string]any{"demo_mode": a.config.DemoMode, "payment_mode": a.engine.PaymentMode}
+		out := map[string]any{"demo_mode": a.config.DemoMode, "debug_mode": a.config.Environment == "debug", "payment_mode": a.engine.PaymentMode, "jobsim_enabled": a.engine.JobsIM != nil, "version": shopRuntimeVersion}
 		if a.config.DemoMode {
 			out["demo_credentials"] = []map[string]string{{"role": "customer", "account": "customer", "password": a.config.CustomerPassword}, {"role": "admin", "account": "admin", "password": a.config.AdminPassword}}
 		}
 		respond(w, 200, out)
+		return true
+	}
+	if r.URL.Path == "/api/v1/shop-payment-qr" {
+		a.shopPaymentQR(w)
+		return true
+	}
+	if r.URL.Path == "/api/v1/jobsim/widget.js" {
+		if err := a.engine.JobsIM.widget(r.Context(), w); err != nil {
+			fail(w, err)
+		}
 		return true
 	}
 	if r.URL.Path == "/api/v1/banners" {
@@ -50,6 +60,12 @@ func (a *API) publicShop(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 func (a *API) privateShop(w http.ResponseWriter, r *http.Request, ctx context.Context, u User) bool {
+	if r.URL.Path == "/api/v1/jobsim/chat" && r.Method == "POST" {
+		if err := a.jobsIMChat(w, r, ctx, u); err != nil {
+			fail(w, err)
+		}
+		return true
+	}
 	if r.URL.Path == "/api/v1/admin/banners" || strings.HasPrefix(r.URL.Path, "/api/v1/admin/banners/") {
 		if u.Role != "admin" {
 			fail(w, denied())

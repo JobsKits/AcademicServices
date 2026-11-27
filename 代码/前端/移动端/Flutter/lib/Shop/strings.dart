@@ -1,5 +1,6 @@
 import 'experience_strings.dart';
 import 'auth_strings.dart';
+import 'payment_strings.dart';
 
 const shopLanguages = {
   'zh': '简体中文',
@@ -1159,13 +1160,22 @@ const _words = <String, List<String>>{
 };
 
 String shopText(String language, String key) {
-  final values = _words[key] ?? experienceWords[key] ?? authWords[key];
+  final values =
+      _words[key] ??
+      experienceWords[key] ??
+      authWords[key] ??
+      paymentWords[key];
   if (values == null) return key;
   final index = shopLanguages.keys.toList().indexOf(language);
   return values[index < 0 ? 0 : index];
 }
 
 bool get shopTranslationsComplete =>
-    [..._words.values, ...experienceWords.values, ...authWords.values].every(
+    [
+      ..._words.values,
+      ...experienceWords.values,
+      ...authWords.values,
+      ...paymentWords.values,
+    ].every(
       (v) => v.length == shopLanguages.length && v.every((s) => s.isNotEmpty),
     );

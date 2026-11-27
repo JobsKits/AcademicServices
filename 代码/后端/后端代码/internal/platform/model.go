@@ -212,18 +212,19 @@ type Notice struct {
 	Created   string `json:"created_at"`
 }
 type State struct {
-	Schema       int                    `json:"schema"`
-	Services     []Service              `json:"services"`
-	Cases        map[string]*Case       `json:"cases"`
-	Receipts     map[string]Receipt     `json:"receipts"`
-	Audit        []Event                `json:"audit"`
-	Outbox       []Notice               `json:"outbox"`
-	Products     map[string]*Product    `json:"products"`
-	ShopOrders   map[string]*ShopOrder  `json:"shop_orders"`
-	ShopReceipts map[string]ShopReceipt `json:"shop_receipts"`
-	ShopAudit    []ShopEvent            `json:"shop_audit"`
-	Banners      map[string]*Banner     `json:"banners"`
-	Accounts     map[string]Account     `json:"accounts,omitempty"`
+	Schema         int                      `json:"schema"`
+	Services       []Service                `json:"services"`
+	Cases          map[string]*Case         `json:"cases"`
+	Receipts       map[string]Receipt       `json:"receipts"`
+	Audit          []Event                  `json:"audit"`
+	Outbox         []Notice                 `json:"outbox"`
+	Products       map[string]*Product      `json:"products"`
+	ShopOrders     map[string]*ShopOrder    `json:"shop_orders"`
+	ShopReceipts   map[string]ShopReceipt   `json:"shop_receipts"`
+	ShopImageSends map[string]ShopImageSend `json:"shop_image_sends,omitempty"`
+	ShopAudit      []ShopEvent              `json:"shop_audit"`
+	Banners        map[string]*Banner       `json:"banners"`
+	Accounts       map[string]Account       `json:"accounts,omitempty"`
 }
 
 func initialState() *State {

@@ -18,7 +18,7 @@
 | 首页轮播 | 三张随包静态图作为数据库初始轮播，可直接后台编辑；后台维护图片上传／HTTPS URL、点击URL、排序与上下架 |
 | 商城订单 | 商品与价格快照下单、待付款／待完成／待评价／已完成、未付款取消；数量固定1，无物流 |
 | 买卖双方 | 站方接单／开始服务、提交交付说明；买方接单前可改购买需求，接单后锁定；买方确认完成、评分评价 |
-| 支付 | 支付宝／微信应用内模拟收银台，mock成功不扣款；价格取订单快照，同键重试与并发不重复收款 |
+| 支付 | 正式 1.0.0 微信扫码、截图申报和协调人员核款。显式 Demo 使用原模拟收银台。试听金额和正式商品快照分别确认 |
 | 一致性 | 商品及订单版本冲突409，业务／支付／评价／审计／幂等收据同一存储事务；提供写结果对账 |
 | 安全 | 密码PBKDF2、随机会话、8小时失效、登录每IP每分钟10次、正文限制、明确跨域来源、客户订单隔离 |
 | 页面托管 | /client/ 默认托管标准响应式买方Web源码，/admin/ 使用既有Flutter后台产物；显式静态目录优先，默认按可执行文件／源码根解析，保持整体迁移 |
@@ -27,20 +27,24 @@
 
 本机部署加内网穿透明确为Demo，由部署模式注入 `DEMO_MODE=1`，服务端强制mock。Demo管理员固定为 `admin / 1234`，后台前端读取明确Demo配置后自动建立会话进入；正式后台必须管理员登录，网络失败不能降级获得正式权限。公开 `/api/v1/shop-config` 仅在此显式模式返回当前实际角色账号与密码，供登录tips和复制；服务器部署注入 `DEMO_MODE=0`，不返回凭据字段。开发／测试环境名本身不开放凭据，配置及健康响应禁止缓存；不把演示凭据写进数据库、文档或日志。
 
-商城付款使用 `PAYMENT_MODE=mock`，模拟记录带 `mode=mock` 与 `MOCK-` 参考号，不表示实际到账。设为 `real` 时未配置的真实驱动返回503、订单继续待付款，不静默降级为mock。已付款取消与退款规则尚未作为商城动作开放；本期仅未付款订单可直接取消，不模拟退款到账。
+生产默认 `PAYMENT_MODE=manual`。独立 JobsIM 提供截图消息，Go 记录当前订单与付款阶段的申报、协调人员确认和双方备注。试听及正式课费共用课程订单，分别核验。同键原请求重试复用既有结果。显式 Demo 和默认开发配置使用 `mock`，记录带 `MOCK-` 参考号。`real` 预留给 2.0.0，尚未实现的 SDK 驱动返回 503。[独立服务接入](../../../部署/README.md#manual-payment-deployment)
 
 ## 二、<span id="run">启动与配置</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
 **后端最低机器配置：** 正常部署脚本包含源码编译，准备 64 位 2 核 / vCPU、4 GiB 可用内存、20 GiB 空闲 SSD；MacOS / Windows 图形机器整机至少 8 GiB 内存并满足可用余量。只运行匹配系统 / 架构的预编译程序、少量数据文件演示，可按 2 核 / 2 GiB 可用内存 / 10 GiB 空闲 SSD 预算；该预算不能用于正常脚本编译。以上为工程估算，未做下限硬件压测或生产容量验收。 系统版本、网络、数据库同机与扩容边界见[部署最低机器配置](../../../部署/README.md#minimum-machine)。
 
-需要 Go 1.27.3。以下在本目录执行；双击部署入口会负责准备本地环境，开发命令不自动下载或配置数据库。
+需要 Go 1.27.3。以下命令从本目录手工启动回环 HTTPS，证书保存在本次临时目录。日常双击部署会准备本地环境并按实例复用调试 CA。
 
 ```shell
 go mod download
+debug_tls="$(mktemp -d)"
+go run ./cmd/server -prepare-debug-tls "$debug_tls/certificates"
+LOCAL_TLS_CERT="$debug_tls/certificates/server.pem" \
+LOCAL_TLS_KEY="$debug_tls/certificates/server.key" \
 go run ./cmd/server
 ```
 
-开发默认地址 `http://127.0.0.1:8080`，管理员 `admin / demo-admin-change-me`，客户 `customer / demo-customer`。这两个值仅供本机开发；生产模式拒绝默认密码。查看健康状态访问 `/healthz`。文件及附件在 `DATA_DIR/state.json` 内，不能把开发数据拷到正式服务当客户记录。
+按公开 `root-ca.cer` 配置浏览器信任后，访问 `https://127.0.0.1:8080`。管理员 `admin / demo-admin-change-me` 和客户 `customer / demo-customer` 是开发账号。查看健康状态访问 `/healthz`。文件及附件在 `DATA_DIR/state.json` 内。[本地证书与信任](../../../部署/README.md#debug-https)
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
@@ -50,12 +54,19 @@ go run ./cmd/server
 | `ADMIN_PASSWORD` | 开发样例值 | 生产必须明确设置，通常至少12字符；本地调试开关生效时至少4字符，均禁止默认值 |
 | `DEMO_CUSTOMER_PASSWORD` | 开发样例值 | 固定customer身份密码；长度要求同管理员，禁止默认值且必须与管理员不同 |
 | `LOCAL_DEBUG_PASSWORDS` | 未设置 | 精确设为 `1` 且生产监听数字IP回环地址时，密码最小长度为4字符；其它情况生产仍要求12字符 |
+| `LOCAL_TLS_CERT`、`LOCAL_TLS_KEY` | 空 | 本地部署同时提供服务证书与私钥，按本轮监听地址启用 HTTPS |
+| `LAN_DEBUG_HTTPS` | `0` | 同 Wi-Fi 调试设为 `1`，要求关闭 Demo、监听私有 IPv4 并提供 TLS 证书与密钥 |
 | `DATABASE_URL` | 空 | 空为单进程文件模式；填写连接串则使用PostgreSQL聚合事务存储 |
 | `ADMIN_STATIC_DIR` | `./admin-web` | 管理后台构建产物目录 |
 | `CLIENT_STATIC_DIR` | `./client-web` | 用户端Web构建产物目录 |
 | `CORS_ORIGINS` | 空 | 空为同源；允许其它来源时逗号分隔精确origin，生产仅HTTPS |
-| `PAYMENT_MODE` | `mock` | 模拟付款；`real`预留并拒绝尚未实现的真实付款，禁止失败后转为模拟 |
+| `PAYMENT_MODE` | 正式 `manual`／开发测试 `mock` | 人工收款、模拟付款或预留的 `real` |
+| `JOBS_IM_BASE_URL`、`JOBS_IM_HOST_CHAT_TOKEN` | 空 | JobsIM 独立 HTTPS 地址及双方共用的服务端凭据，用于启用聊天与截图校验 |
+| `SHOP_PAYMENT_QR` | 内嵌指定收款码 | 可选 JPG 路径，供更换正式收款码 |
+| `JOBS_IM_CA_FILE` | 空 | 联合调试 JobsIM 回环 HTTPS 的当轮 PEM CA，限定为连接该独立调试服务使用 |
 | `DEMO_MODE` | `0` | 精确为1启用Demo、admin/1234并强制mock，公开当前角色演示凭据；0为正式模式，不公开任何密码 |
+
+联合调试由 MacOS 部署入口单独生成运行配置，使用 `APP_ENV=debug`、绝对的本轮数据目录、两个临时账号和回环 JobsIM。该模式沿用手动付款业务状态，付款页展示 PNG 测试图。同 Wi-Fi 真机需显式选择私网地址。 [部署操作](../../../部署/MacOS/README.md#jobsim-deployment-modes)
 | `SMTP_HOST`／`SMTP_PORT` | 空／587 | 邮件服务器；注册及找回密码发送邮箱验证码 |
 | `SMTP_USERNAME`／`SMTP_PASSWORD` | 空 | 邮件服务商账户及授权凭据，只通过进程环境传入 |
 | `SMTP_FROM` | 空 | 邮件发件地址，需由服务商允许发送 |
@@ -65,7 +76,7 @@ go run ./cmd/server
 
 设置资料支持修改用户名及直接上传PNG／JPEG／WebP头像，最多2MiB，无审核等待；未上传时分配本地随机PNG头像。账户、加盐密码派生值和头像随既有文件／PostgreSQL原子状态持久化；会话仍为内存8小时有效，服务重启需重新登录。
 
-服务直接读取进程环境，**不自动执行/加载 `.env`**；[配置示例](.env.example) 是字段说明。部署入口使用自身配置并注入环境。反向代理须保留原始 Host。同源HTTPS以及本机loopback HTTP可用；生产公共域名需要HTTPS。CORS是浏览器来源约束，所有私有接口仍单独校验Bearer会话。
+服务直接读取进程环境。部署入口注入自身配置。本地部署的页面和 API 使用同源 HTTPS，正式公网入口使用部署方配置的 HTTPS，反向代理保留原始 Host。CORS 是浏览器来源约束，所有私有接口仍校验 Bearer 会话。[环境变量示例](.env.example) · [本地调试证书](../../../部署/README.md#debug-https)
 
 [**MacOS**](https://www.apple.com/macos/) 部署入口的“本地部署＋内网穿透”仅给当前进程设置 `LOCAL_DEBUG_PASSWORDS=1`，监听 `127.0.0.1` 时允许4字符密码；“服务器部署”清除此开关并要求12字符。后端也支持数字回环地址 `::1`；`localhost` 等主机名及非回环地址不放宽长度。长度按Unicode字符计数；开关不改变 `APP_ENV=production`、生产账号和CORS限制，也不写入部署配置。
 
@@ -79,14 +90,16 @@ MacOS 再次启动遇到 `.server-lock` 时，只有记录的 `pid`、`started` 
 
 | 商城方法与路径 | 用途与返回 |
 | --- | --- |
-| `GET /shop-config` | demo_mode、payment_mode及仅Demo模式可见的demo_credentials |
+| `GET /shop-config` | 运行版本、支付模式、JobsIM 接入状态，以及仅 Demo 返回的 demo_credentials |
+| `GET /shop-payment-qr` | 人工付款模式下返回指定微信收款码 |
+| `GET /jobsim/widget.js`、`POST /jobsim/chat` | 获取独立 JobsIM Web 组件，按当前账号和订单授权会话、消息、图片。在具体订单付款阶段发送的图片可提交作付款凭证 |
 | `GET /banners` | 公开上架轮播；已有配置但全下架时成功返回空数组；仅完全未配置时防御性使用内嵌图 |
 | `GET／POST /admin/banners`、`PUT /admin/banners/{id}` | 管理员配置标题、图片、target_url、active、sort_order；更新带expected_version |
 | `GET /products`、`GET /products/{id}` | 公开上架商品；列表支持category_id筛选，返回products／product |
 | `GET /admin/products`、`POST /admin/products`、`PUT /admin/products/{id}` | 管理员查看全部、新增和完整编辑；更新含expected_version |
 | `POST /shop-orders` | 客户提交product_id、product_version，可带requirements／contact／delivery_requirements；服务端锁定价格及商品快照 |
 | `GET /shop-orders`、`GET /shop-orders/{id}` | 客户本人／管理员全部，返回orders／order |
-| `POST /shop-orders/{id}/actions` | pay(channel)、edit(requirements,contact,delivery_requirements)、start、deliver(text)、accept、review(rating,text)、cancel |
+| `POST /shop-orders/{id}/actions` | 人工付款 `mark_paid`、`confirm_received`、`save_remark`、课程动作及既有履约接口。Demo `pay` 只用于模拟 |
 | `GET /shop-operations/{key}` | 当前身份商城写结果对账，返回最新product／order／banner；404不证明仍在途的写失败 |
 
 公开缺货商品可浏览，缺货或下架不可下单；同一事务校验商品版本，拒绝客户端报价。已生成待付款订单按快照付款，后续改价和下架不改写历史。所有商城业务变化、收据、支付和审计原子提交；同键同文优先重放收据，同键异文409。存储使用当前schema 2，结构不支持或损坏时拒绝覆盖；开发回归使用干净隔离目录，不自动修改现有运行数据。
@@ -184,7 +197,7 @@ flowchart LR
 | Ubuntu示例 | `bash '../../../部署/Ubuntu/【Linux】部署.sh/【Linux】部署.sh'` |
 | 其它Linux / FreeBSD | 选择部署目录中与本系统同名的入口，不套用其它系统的包管理器 |
 
-2、本地模式按锁清单自动准备缺少的工程内fzf/Go/cloudflared（官方固定资产+SHA256，健康现有工具复用，不改全局PATH）；确认公网后先启动后端，健康成功再生成Cloudflare Quick免费随机HTTPS。无需账号/域名/付费；45秒无地址即回收本次进程并显示排查入口。保持窗口，另开终端访问 `http://127.0.0.1:8080/healthz`，并确认 `/client/`、`/admin/` 的真实API可用。网页显示本地演示只表示UI可体验，不能证明部署成功。
+2、本地模式按锁清单自动准备缺少的工程内fzf/Go/cloudflared（官方固定资产+SHA256，健康现有工具复用，不改全局PATH）；确认公网后先启动后端，健康成功再生成Cloudflare Quick免费随机HTTPS。无需账号/域名/付费；45秒无地址即回收本次进程并显示排查入口。保持窗口，另开终端按本轮公开 CA 访问 `https://127.0.0.1:8080/healthz`，并确认 `/client/`、`/admin/` 的真实API可用。网页显示本地演示只表示UI可体验，不能证明部署成功。
 
 自动Quick通过本次工程内空YAML显式指定 --config，保留个人cloudflared配置，实际子进程隔离TUNNEL_*且不污染父环境；fzf探针和菜单局部隔离默认选项。
 

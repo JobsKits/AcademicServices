@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:jobsim_host_chat/jobsim_host_chat.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../Data/models.dart';
@@ -87,6 +88,7 @@ class ShopRepository extends ChangeNotifier {
   final bool _demoBuild;
   bool? _serverDemo;
   bool get demoMode => _serverDemo ?? _demoBuild;
+  bool get jointDebug => shopConfig['debug_mode'] == true;
   final Map<String, Json> _demoAccounts = {};
   final Map<String, Json> _demoCodes = {};
   String baseUrl;
@@ -118,6 +120,7 @@ class ShopRepository extends ChangeNotifier {
   int _generation = 0, _sequence = 0;
   bool _writing = false;
   bool get admin => user?['role'] == 'admin';
+  int get chatSession => _generation;
   String _key() => List.generate(
     20,
     (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),
@@ -129,6 +132,7 @@ class ShopRepository extends ChangeNotifier {
     Json? body,
     String? key,
   ]) async {
+    final generation = _generation;
     final request = http.Request(method, Uri.parse('$baseUrl$path'))
       ..followRedirects = false;
     request.headers.addAll({
@@ -138,13 +142,14 @@ class ShopRepository extends ChangeNotifier {
     });
     if (body != null) request.body = jsonEncode(body);
     final duration = Duration(
-      milliseconds: path == '/auth/email-code'
+      milliseconds: path == '/auth/email-code' || body?['action'] == 'mark_paid'
           ? max(timeoutMs, 15000)
           : timeoutMs,
     );
     final response = await http.Response.fromStream(
       await _client.send(request).timeout(duration),
     ).timeout(duration);
+    if (generation != _generation) throw ApiFailure('account');
     if (response.statusCode >= 300 && response.statusCode < 400) {
       throw ApiFailure('unexpected_response', status: 502);
     }
@@ -251,7 +256,13 @@ class ShopRepository extends ChangeNotifier {
       if (generation != _generation || sequence != _configSequence) return;
       shopConfig = result['demo_mode'] == true
           ? result
-          : {'demo_mode': false, 'payment_mode': result['payment_mode']};
+          : {
+              'demo_mode': false,
+              'debug_mode': result['debug_mode'] == true,
+              'payment_mode': result['payment_mode'],
+              'jobsim_enabled': result['jobsim_enabled'] == true,
+              'version': result['version'],
+            };
       _serverDemo = result['demo_mode'] == true;
       if (!demoMode && token == null && user != null) logout();
     } catch (_) {
@@ -642,6 +653,71 @@ class ShopRepository extends ChangeNotifier {
         'expected_version': order['version'],
         ...fields,
       });
+  Future<Json> liveOrderAction(
+    Json order,
+    String action, [
+    Json fields = const {},
+  ]) {
+    if (token == null) throw ApiFailure('signInFirst');
+    return _write('POST', '/shop-orders/${order['id']}/actions', {
+      'action': action,
+      'expected_version': order['version'],
+      ...fields,
+    }, liveOnly: true);
+  }
+
+  Future<void> refreshOrder(String orderId) async {
+    final result = await _request('GET', '/shop-orders/$orderId');
+    final order = _orders([result['order']]).single;
+    if (order['id'] != orderId) throw const FormatException('Invalid order');
+    final previous = orders
+        .where((value) => value['id'] == orderId)
+        .firstOrNull;
+    if (previous != null &&
+        (previous['version'] as int) >= (order['version'] as int)) {
+      return;
+    }
+    _apply(result);
+    notifyListeners();
+  }
+
+  Future<ShopChatTransport> openChat({String? orderId}) async {
+    final transport = ShopChatTransport._(this, _generation, orderId);
+    final response = await transport._json('open');
+    final id = response['conversation_id'];
+    if (id is! String || id.isEmpty) {
+      throw const FormatException('Invalid conversation');
+    }
+    transport._conversationId = id;
+    return transport;
+  }
+
+  Future<http.Response> _chatRequest(int generation, Json data) async {
+    if (_generation != generation || token == null) {
+      throw ApiFailure('signInFirst');
+    }
+    final timeout = Duration(milliseconds: max(timeoutMs, 15000));
+    final request = http.Request('POST', Uri.parse('$baseUrl/jobsim/chat'))
+      ..followRedirects = false
+      ..headers.addAll({
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      })
+      ..body = jsonEncode(data);
+    final response = await http.Response.fromStream(
+      await _client.send(request).timeout(timeout),
+    ).timeout(timeout);
+    if (generation != _generation) throw ApiFailure('account');
+    if (response.statusCode == 401) {
+      logout();
+      throw ApiFailure('signInFirst', status: 401);
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ApiFailure('chatUnavailable', status: response.statusCode);
+    }
+    return response;
+  }
+
   Future<Json> saveProduct(Json product, {String? id, int? version}) => _write(
     id == null ? 'POST' : 'PUT',
     '/admin/products${id == null ? '' : '/$id'}',
@@ -680,11 +756,16 @@ class ShopRepository extends ChangeNotifier {
       'expected_version': ?version,
     },
   );
-  Future<Json> _write(String method, String path, Json body) async {
+  Future<Json> _write(
+    String method,
+    String path,
+    Json body, {
+    bool liveOnly = false,
+  }) async {
     if (user == null) throw ApiFailure('signInFirst');
     if (pending != null) throw ApiFailure('pendingWrite');
     final operation = ShopPending(path, method, copy(body), _key());
-    return _send(operation, mayDemo: demo);
+    return _send(operation, mayDemo: !liveOnly && demo);
   }
 
   Future<Json> retryPending() async {
@@ -925,5 +1006,93 @@ class ShopRepository extends ChangeNotifier {
     _generation++;
     _client.close();
     super.dispose();
+  }
+}
+
+final class ShopChatTransport implements JobsIMTransport {
+  ShopChatTransport._(this._repo, this._session, this.orderId);
+
+  final ShopRepository _repo;
+  final int _session;
+  final String? orderId;
+  String? _conversationId;
+
+  String get conversationId => _conversationId!;
+
+  Future<http.Response> _send(String action, [Json fields = const {}]) =>
+      _repo._chatRequest(_session, {
+        'action': action,
+        'order_id': ?orderId,
+        'conversation_id': ?_conversationId,
+        ...fields,
+      });
+
+  Future<Json> _json(String action, [Json fields = const {}]) async {
+    final response = await _send(action, fields);
+    return object(jsonDecode(utf8.decode(response.bodyBytes)));
+  }
+
+  @override
+  Future<List<JobsIMMessage>> messages() async {
+    final result = await _json('messages');
+    if (result['messages'] is! List) {
+      throw const FormatException('Invalid messages');
+    }
+    if (orderId case final String id) {
+      try {
+        await _repo.refreshOrder(id);
+      } catch (_) {
+        // The authorized chat can still load when the order API is unavailable.
+      }
+    }
+    if (_session != _repo.chatSession) throw ApiFailure('account');
+    return [
+      for (final message in objects(result['messages']))
+        if (message['id'] is String)
+          JobsIMMessage(
+            id: message['id'],
+            own: message['own'] == true,
+            text: '${message['text'] ?? ''}',
+            hasImage: message['image'] == true,
+            senderName: '${message['senderName'] ?? ''}',
+          ),
+    ];
+  }
+
+  Future<String> _messageId(String action, Json fields) async {
+    final result = await _json(action, fields);
+    final id = result['id'];
+    if (id is! String || id.isEmpty) {
+      throw const FormatException('Invalid message receipt');
+    }
+    return id;
+  }
+
+  @override
+  Future<String> sendText(String clientId, String text) =>
+      _messageId('send_text', {'client_id': clientId, 'text': text});
+
+  @override
+  Future<String> sendImage(String clientId, JobsIMImage image) =>
+      _messageId('send_image', {
+        'client_id': clientId,
+        'filename': image.filename,
+        'content_type': image.contentType,
+        'data_base64': base64Encode(image.bytes),
+      });
+
+  @override
+  Future<Uint8List> loadImage(String messageId) async {
+    final response = await _send('image', {'message_id': messageId});
+    final type = response.headers['content-type']?.split(';').first;
+    if (!const [
+      'image/png',
+      'image/jpeg',
+      'image/webp',
+      'image/gif',
+    ].contains(type)) {
+      throw const FormatException('Invalid image content');
+    }
+    return response.bodyBytes;
   }
 }

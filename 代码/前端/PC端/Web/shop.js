@@ -1,3 +1,5 @@
+import { createOrderChat } from './order-chat.js';
+
 const $ = s => document.querySelector(s);
 const escape = v => String(v ?? '').replace(/[&<>"']/g, x => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const languages = {'zh':'简体中文','zh-Hant':'繁體中文','bo':'བོད་ཡིག','en':'English','ja':'日本語','fr':'Français','es':'Español','de':'Deutsch','ru':'Русский','ko':'한국어'};
@@ -7,18 +9,38 @@ const [strings, seed] = await Promise.all(['shop_strings.json','products.json'].
 state.products=structuredClone(seed);
 const t = key => strings[state.lang]?.[key]??strings.zh[key]??key;
 const money = n => '¥'+(Number(n)/100).toFixed(2);
+function randomId(){
+  if(typeof crypto.randomUUID==='function')return crypto.randomUUID();
+  const bytes=crypto.getRandomValues(new Uint8Array(16));
+  bytes[6]=(bytes[6]&15)|64;
+  bytes[8]=(bytes[8]&63)|128;
+  const hex=Array.from(bytes,value=>value.toString(16).padStart(2,'0')).join('');
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+}
 class ApiError extends Error {constructor(message,status=0){super(message);this.status=status;}}
-async function request(path,{method='GET',body,key}={}){
-  const epoch=state.epoch;const api=state.api;const token=state.token;const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),state.timeout);
+async function request(path,{method='GET',body,key,signal,blob=false,timeoutMs=state.timeout}={}){
+  const epoch=state.epoch;
+  const api=state.api;
+  const token=state.token;
+  const controller=new AbortController();
+  const cancel=()=>controller.abort();
+  const timeout=setTimeout(cancel,timeoutMs);
+  if(signal?.aborted)cancel();
+  signal?.addEventListener('abort',cancel,{once:true});
   try{
     const response=await fetch(api.replace(/\/$/,'')+path,{method,signal:controller.signal,redirect:'error',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(key?{'Idempotency-Key':key}:{})},body:body?JSON.stringify(body):undefined});
     if(epoch!==state.epoch)throw new ApiError(t('reselect'),499);
     if(response.status===401){logout();throw new ApiError(t('signInFirst'),401);}
+    if(blob&&response.ok){
+      const contents=await response.blob();
+      if(epoch!==state.epoch)throw new ApiError(t('reselect'),499);
+      return contents;
+    }
     let result;try{result=await response.json();}catch{throw new ApiError(t('unexpected_response'));}
     if(epoch!==state.epoch)throw new ApiError(t('reselect'),499);
     if(!response.ok){if(response.status===401){logout();}throw new ApiError(result.error?.message??result.message??String(result.error??response.status),response.status);}
     return result;
-  }catch(error){if(epoch!==state.epoch)throw new ApiError(t('reselect'),499);throw error;}finally{clearTimeout(timeout);}
+  }catch(error){if(epoch!==state.epoch)throw new ApiError(t('reselect'),499);throw error;}finally{clearTimeout(timeout);signal?.removeEventListener('abort',cancel);}
 }
 const recoverable = e => !e.status || e.status>=500;
 let refreshRevision = 0;
@@ -27,7 +49,14 @@ let formRevision = 0;
 let bannerIndex = 0;
 let carouselTimer;
 let carouselHover = false;
+let chatAfterLogin = false;
+let activeQR = '';
 const motionPreference=matchMedia('(prefers-reduced-motion: reduce)');
+const orderChat=createOrderChat({
+  root:$('#jobsim-host'), state, request, escape, t, notify, orderAction,
+  openingMode:document.documentElement.dataset.jobsimOpeningMode,
+  onLogin(){auth('login',true);},
+});
 const validProduct = p => p && typeof p.id === 'string' && typeof p.name === 'string'
   && Number.isSafeInteger(p.version) && p.version > 0 && Number.isSafeInteger(p.price_minor) && p.price_minor >= 0
   && typeof p.active === 'boolean' && typeof p.in_stock === 'boolean'
@@ -60,6 +89,7 @@ function scheduleCarousel(){
 function empty(key){return `<section class="empty">${picture('Assets/brand.svg')}<h2>${t(key)}</h2><p>${t('emptyHint')}</p><button data-action="reload">${t('reload')}</button></section>`;}
 function render(){
   applyPreferences();const page=location.hash.slice(1)||'home';
+  orderChat.update(page);
   $('nav').querySelectorAll('a').forEach(a=>a.setAttribute('aria-current',a.hash==='#'+page?'page':'false'));
   $('#account').textContent=state.user?.name??t('login');$('#source').textContent=t(state.source==='live'?'online':'offline');
   const main=$('#main');
@@ -67,10 +97,17 @@ function render(){
     main.innerHTML=`<h1>${t('myOrders')}</h1>`+(!state.user?`<p>${t('signInFirst')}</p><button data-action="login">${t('login')}</button>`:`<div class="filters">${['all','pending_payment','pending_completion','pending_review','completed','cancelled'].map(s=>`<button data-filter="${s}" class="${state.filter===s?'selected':''}">${t(s)}</button>`).join('')}</div>`+orderList());
   }else if(page==='mine'){
     main.innerHTML=`<h1>${t('mine')}</h1>`+(state.user?`${picture(state.user.avatar_url||'Assets/brand.svg','account-avatar')}<h2>${escape(state.user.name)}</h2><p>${escape(state.user.email??state.user.username??'')}</p><div class="row"><button data-action="profile">${t('saveProfile')}</button><button data-action="settings">${t('settings')}</button><button data-action="logout">${t('logout')}</button></div>`:`<p>${t('signInFirst')}</p><button data-action="login">${t('login')}</button>`);
+  }else if(page==='contact'){
+    const key=state.epoch+':'+state.jobsimEnabled;
+    if(main.dataset.chatPageKey!==key||!main.querySelector('#jobsim-page')){
+      main.innerHTML=`<a href="#home">${t('back')}</a><h1>${t('contactCoordinator')}</h1><div id="jobsim-page"></div>`;
+      main.dataset.chatPageKey=key;
+      orderChat.openPage(main.querySelector('#jobsim-page'));
+    }
   }else if(page.startsWith('product/')){
     let id;try{id=decodeURIComponent(page.slice(8));}catch{}
     const p=state.products.find(x=>x.id===id);
-    main.innerHTML=!p?empty('emptyProducts'):`<article class="detail"><a href="#home">${t('back')}</a><h1>${escape(p.name)}</h1>${picture(image(p))}<p class="price">${money(p.price_minor)}</p><p class="prose">${escape(p.description)}</p>${(p.sections??[]).map(s=>`<h2>${escape(s.title)}</h2><p class="prose">${escape(s.body)}</p>`).join('')}<button class="primary" data-buy="${escape(p.id)}" ${!p.in_stock?'disabled':''}>${t(p.in_stock?'buy':'outOfStock')}</button></article>`;
+    main.innerHTML=!p?empty('emptyProducts'):`<article class="detail"><a href="#home">${t('back')}</a><h1>${escape(p.name)}</h1>${picture(image(p))}<p class="price">${money(p.price_minor)}</p><p class="prose">${escape(p.description)}</p>${(p.sections??[]).map(s=>`<h2>${escape(s.title)}</h2><p class="prose">${escape(s.body)}</p>`).join('')}${!state.user||state.user.role==='customer'?`<button class="primary" data-buy="${escape(p.id)}" ${!p.in_stock?'disabled':''}>${t(p.in_stock?(state.paymentMode==='manual'&&p.kind==='course'?'requestCourse':'buy'):'outOfStock')}</button>`:''}</article>`;
   }else{
     const products=state.products.filter(p=>p.active&&(state.category==='all'||p.category_id===state.category));
     main.innerHTML=`<section class="hero"><div><h1>${t('hero')}</h1><p>${t('intro')}</p></div><div id="carousel" aria-label="${escape(t('banners'))}">${carousel()}</div></section><h2>${t('shop')}</h2><div class="filters">${['all','graduation','journal','editing'].map(c=>`<button data-category="${c}" class="${state.category===c?'selected':''}">${t(c)}</button>`).join('')}</div>`+(products.length?`<div class="grid">${products.map(p=>`<article class="card">${picture(image(p))}<div class="card-body"><span class="tag">${t(p.category_id)} / ${t(p.kind)}</span><h2>${escape(p.name)}</h2><p>${escape(p.summary)}</p><div class="card-bottom"><span class="price">${money(p.price_minor)}</span><a href="#product/${encodeURIComponent(p.id)}">${t('details')}</a></div></div></article>`).join('')}</div>`:empty('emptyProducts'));
@@ -87,7 +124,57 @@ function render(){
 function orderList(){
   const list=state.orders.filter(o=>state.filter==='all'||state.filter===o.status);
   if(!list.length)return empty('emptyOrders');
-  return list.map(o=>`<article class="order"><small>${escape(o.id)}</small><h2>${escape(o.product_snapshot?.name)}</h2><div class="row"><strong class="price">${money(o.amount_minor)}</strong><span>${t(o.status)}</span><span>${t(o.fulfillment_status)}</span></div><p class="prose">${escape(o.requirements)}</p>${o.delivery_text?`<h3>${t('delivered')}</h3><p class="prose">${escape(o.delivery_text)}</p>`:''}<div class="row">${o.editable?`<button data-edit="${escape(o.id)}">${t('editRequirements')}</button>`:''}${o.status==='pending_payment'?`<button data-pay="${escape(o.id)}" class="primary">${t('checkout')}</button><button data-order="${escape(o.id)}" data-command="cancel">${t('cancel')}</button>`:''}${o.status==='pending_completion'&&o.fulfillment_status==='delivered'?`<button data-order="${escape(o.id)}" data-command="accept">${t('accept')}</button>`:''}${o.status==='pending_review'?`<button data-review="${escape(o.id)}">${t('review')}</button>`:''}</div></article>`).join('');
+  return list.map(orderCard).join('');
+}
+function actionButton(order, action){
+  return `<button data-order="${escape(order.id)}" data-command="${action}">${t(action)}</button>`;
+}
+function orderCard(o){
+  const manual=Boolean(o.payment_status);
+  const payer=o.owner_id===state.user?.id||(!state.live&&state.user?.id==='demo-customer');
+  const coordinator=o.coordinator_id===state.user?.id;
+  const c=o.course;
+  const stage=c?.stage;
+  const ended=['cancelled','completed'].includes(o.status);
+  const pending=o.status==='pending_payment';
+  const awaitingPayment=manual
+    ? o.payment_status==='pending_payment'&&(!stage||['trial_payment','course_payment'].includes(stage))
+    : !state.live||state.paymentMode==='mock'||(!state.paymentMode&&state.demoMode);
+  const mayCancel=pending&&(!manual||o.payment_status==='pending_payment'&&(!stage||['awaiting_assignment','trial_payment'].includes(stage)));
+  const actions=[];
+  if(payer&&o.editable)actions.push(`<button data-edit="${escape(o.id)}">${t('editRequirements')}</button>`);
+  if(payer&&pending&&awaitingPayment)actions.push(`<button data-pay="${escape(o.id)}" class="primary">${t('checkout')}</button>`);
+  if(payer&&mayCancel)actions.push(actionButton(o,'cancel'));
+  if(manual&&(payer||coordinator))actions.push(`<button data-chat="${escape(o.id)}">${t('orderChat')}</button>`);
+  if(coordinator&&stage==='awaiting_assignment'&&!ended)actions.push(actionButton(o,'assign_teacher'));
+  if(coordinator&&stage==='trial'&&!ended)actions.push(actionButton(o,'complete_trial'));
+  if(payer&&stage==='trial_decision'&&!ended)actions.push(actionButton(o,'accept_trial'),actionButton(o,'decline_trial'));
+  if(coordinator&&['course_payment','course_confirmed'].includes(stage)&&o.fulfillment_status==='pending'&&!ended)actions.push(actionButton(o,'schedule_course'));
+  if(coordinator&&stage==='course_confirmed'&&o.status!=='cancelled'){
+    if(!c.followed_up_at)actions.push(actionButton(o,'record_follow_up'));
+    if(!c.teacher_settled_at)actions.push(actionButton(o,'record_teacher_settlement'));
+  }
+  if(coordinator&&o.status==='pending_completion'&&(!c||c.schedule)){
+    if(o.fulfillment_status==='pending')actions.push(actionButton(o,'start'));
+    if(o.fulfillment_status==='in_progress')actions.push(actionButton(o,'deliver'));
+  }
+  if(payer&&o.status==='pending_completion'&&o.fulfillment_status==='delivered')actions.push(actionButton(o,'accept'));
+  if(payer&&o.status==='pending_review')actions.push(`<button data-review="${escape(o.id)}">${t('review')}</button>`);
+  const distinctPayment=o.payment_status&&o.payment_status!==o.status
+    &&(o.status!=='cancelled'||o.payment_status!=='pending_payment');
+  const showOrderStatus=!(o.status==='pending_payment'&&distinctPayment);
+  return `<article class="order"><small>${escape(o.id)}</small><h2>${escape(o.product_snapshot?.name)}</h2>
+    <div class="row"><strong class="price">${money(stage==='trial_payment'?c.trial_amount_minor:o.amount_minor)}</strong>
+    ${showOrderStatus?`<span>${t(o.status)}</span>`:''}${distinctPayment?`<span>${t(o.payment_status)}</span>`:''}<span>${t(o.fulfillment_status)}</span></div>
+    ${c?`<dl class="course-facts"><dt>${t('course')}</dt><dd>${t(stage)}</dd>
+      <dt>${t('trialDetails')}</dt><dd>${money(c.trial_amount_minor)} · ${escape(c.trial_minutes)} ${t('durationMinutes')}</dd>
+      ${c.teacher?`<dt>${t('teacher')}</dt><dd>${escape(c.teacher)}</dd>`:''}
+      ${c.schedule?`<dt>${t('schedule')}</dt><dd>${escape(c.schedule)}</dd>`:''}
+      ${c.followed_up_at?`<dt>${t('record_follow_up')}</dt><dd>${t('recorded')}</dd>`:''}
+      ${c.teacher_settled_at?`<dt>${t('record_teacher_settlement')}</dt><dd>${t('recorded')}</dd>`:''}</dl>`:''}
+    <p class="prose">${escape(o.requirements)}</p>
+    ${o.delivery_text?`<h3>${t('delivered')}</h3><p class="prose">${escape(o.delivery_text)}</p>`:''}
+    <div class="row">${actions.join('')}</div></article>`;
 }
 async function refresh(){
   const epoch=state.epoch;
@@ -109,7 +196,12 @@ async function refresh(){
     }
   }catch(e){if(!current())return;if(state.source==='live')notify(t('updateFailed'));}
   if(!current())return;
-  if(config)state.demoMode=config.demo_mode===true;
+  if(config){
+    state.demoMode=config.demo_mode===true;
+    state.debugMode=config.debug_mode===true;
+    state.paymentMode=config.payment_mode;
+    state.jobsimEnabled=config.jobsim_enabled===true;
+  }
   if(banners)state.banners=banners;
   if(products){state.products=products;if(!state.user||state.live)state.source='live';}
   if(orders&&!activeWrite)state.orders=orders;
@@ -119,20 +211,29 @@ async function refresh(){
 function field(key,value='',type='text'){return `<label>${t(key)}<input name="${key}" type="${type}" value="${escape(value)}" ${['api','timeout'].includes(key)?'':'required'}></label>`;}
 function area(key,value=''){return `<label>${t(key)}<textarea name="${key}">${escape(value)}</textarea></label>`;}
 let submit;
-function modal(title,html,handler,button='save'){formRevision++;$('#submit').disabled=false;$('#dialog-content').innerHTML=`<h2>${t(title)}</h2>${html}`;$('#form-error').textContent='';$('#submit').textContent=t(button);submit=handler;if(!$('#modal').open)$('#modal').showModal();scheduleCarousel();}
-function auth(mode='login'){
+function releaseQR(){if(activeQR){URL.revokeObjectURL(activeQR);activeQR='';}}
+function closeDialog(){formRevision++;releaseQR();$('#modal').close();}
+function modal(title,html,handler,button='save'){releaseQR();formRevision++;$('#submit').disabled=false;$('#dialog-content').innerHTML=`<h2>${t(title)}</h2>${html}`;$('#form-error').textContent='';$('#submit').textContent=t(button);submit=handler;if(!$('#modal').open)$('#modal').showModal();scheduleCarousel();}
+function auth(mode='login',resumeChat=chatAfterLogin){
   logout(false);
+  chatAfterLogin=resumeChat;
   const tabs=`<div class="auth-tabs">${['login','register','forgotPassword'].map(x=>`<button type="button" data-auth="${x}">${t(x)}</button>`).join('')}</div>`;
   modal(mode,tabs+(mode==='login'?field('account')+field('password','','password'):`${field('email','','email')}<button type="button" data-code="${mode==='register'?'register':'reset_password'}">${t('sendCode')}</button>${field('code')}${mode==='register'?field('username'):''}${field('password','','password')}${field('confirmPassword','','password')}`)+`<p>${t('loginHint')}</p>`,async data=>{
     if(mode==='login'){
-      try{const r=await request('/auth/login',{method:'POST',body:data});if(r.user?.role!=='customer'||!r.token)throw new ApiError(t('customer'),403);state.token=r.token;state.user=r.user;state.live=true;state.orders=[];}
-      catch(e){if(!recoverable(e)||data.account!=='customer'||data.password!=='demo-customer')throw e;state.user={id:'demo-customer',name:'customer',username:'customer'};state.live=false;state.source='demo';state.products=structuredClone(seed);state.orders=state.demoOrders;}
+      try{const r=await request('/auth/login',{method:'POST',body:data});if(!['customer','admin','coordinator'].includes(r.user?.role)||!r.token)throw new ApiError(t('customer'),403);state.token=r.token;state.user=r.user;state.live=true;state.orders=[];}
+      catch(e){if(!recoverable(e)||data.account!=='customer'||data.password!=='demo-customer')throw e;state.user={id:'demo-customer',name:'customer',username:'customer',role:'customer'};state.live=false;state.source='demo';state.products=structuredClone(seed);state.orders=state.demoOrders;}
     }else{
       if(data.password!==data.confirmPassword)throw new ApiError(t('required'));
       await request('/auth/'+(mode==='register'?'register':'reset-password'),{method:'POST',body:{...data,confirm_password:data.confirmPassword}});
       auth();return false;
     }
-    await refresh();return true;
+    await refresh();
+    if(chatAfterLogin&&state.live){
+      chatAfterLogin=false;
+      closeDialog();
+      orderChat.open();
+    }
+    return true;
   },'continueAuth');
 }
 function settings(){
@@ -144,13 +245,13 @@ function settings(){
     state.lang=d.language;state.theme=d.theme;state.timeout=+d.timeout;for(const k of ['language','theme','api','timeout'])storage.set(k,d[k]);render();await refresh();
   });
 }
-function logout(closeForm=true){state.epoch++;refreshRevision++;activeWrite=null;state.source='demo';state.products=structuredClone(seed);state.banners=null;state.user=null;state.token='';state.live=false;state.orders=[];state.demoOrders=[];state.pending=null;if(closeForm){formRevision++;$('#modal').close();}render();}
+function logout(closeForm=true){state.epoch++;refreshRevision++;activeWrite=null;chatAfterLogin=false;orderChat.reset();state.source='demo';state.products=structuredClone(seed);state.banners=null;state.user=null;state.token='';state.live=false;state.orders=[];state.demoOrders=[];state.pending=null;if(closeForm)closeDialog();render();}
 async function mutate(path,body){
   if(!state.user)throw new ApiError(t('signInFirst'),401);
   if(activeWrite)throw new ApiError(t('pendingWrite'),409);
   const existing=state.pending;
   if(existing&&(existing.path!==path||JSON.stringify(existing.body)!==JSON.stringify(body)))throw new ApiError(t('pendingWrite'));
-  const key=existing?.key??'web-shop-'+crypto.randomUUID();
+  const key=existing?.key??'web-shop-'+randomId();
   const epoch=state.epoch, live=state.live, ticket={};
   state.pending={path,body:structuredClone(body),key};
   activeWrite=ticket;
@@ -177,7 +278,7 @@ function demoMutation(path,body){
   let order;
   if(path==='/shop-orders'){
     const p=state.products.find(p=>p.id===body.product_id);if(!p?.in_stock||p.version!==body.product_version)throw new ApiError(t('version'));
-    order={id:'demo-'+crypto.randomUUID(),product_snapshot:structuredClone(p),amount_minor:p.price_minor,status:'pending_payment',fulfillment_status:'pending',version:1,editable:true,...body};state.demoOrders.unshift(order);
+    order={id:'demo-'+randomId(),owner_id:state.user.id,product_snapshot:structuredClone(p),amount_minor:p.price_minor,status:'pending_payment',fulfillment_status:'pending',version:1,editable:true,...body};state.demoOrders.unshift(order);
   }else{
     order=state.demoOrders.find(o=>path.includes(o.id));if(!order||order.version!==body.expected_version)throw new ApiError(t('version'));
     if(body.action==='pay'&&order.status==='pending_payment'){order.status='pending_completion';order.payment={mode:'mock',channel:body.channel};}
@@ -191,6 +292,42 @@ function demoMutation(path,body){
 }
 function buy(id){if(!state.user){auth();return;}const p=state.products.find(p=>p.id===id);modal('buy',`<h3>${escape(p.name)} · ${money(p.price_minor)}</h3>${area('requirements')}${field('contact')}${area('deliveryRequirements')}`,d=>mutate('/shop-orders',{product_id:p.id,product_version:p.version,requirements:d.requirements,contact:d.contact,delivery_requirements:d.deliveryRequirements}),'buy');}
 function orderAction(id,action){const o=state.orders.find(o=>o.id===id);return extra=>mutate('/shop-orders/'+encodeURIComponent(id)+'/actions',{action,expected_version:o.version,...extra});}
+async function checkout(id){
+  const order=state.orders.find(o=>o.id===id);
+  if(!order)return;
+  if(!order.payment_status){
+    if(state.live&&state.paymentMode!=='mock'&&!state.demoMode){notify(t('paymentUnavailable'));return;}
+    modal('checkout',`<p>${t('mockHint')}</p><label>${t('checkout')}<select name="channel"><option value="alipay">${t('alipay')}</option><option value="wechat">${t('wechat')}</option></select></label>`,orderAction(id,'pay'),'confirmPay');
+    return;
+  }
+  if(!state.jobsimEnabled){notify(t('chatUnavailable'));return;}
+  const amount=order.course?.stage==='trial_payment'?order.course.trial_amount_minor:order.amount_minor;
+  const debug=state.debugMode===true;
+  modal(debug?'debugPayment':'wechat',`<p class="price">${money(amount)}</p><img id="manual-qr" class="manual-qr" alt="${escape(t(debug?'debugPayment':'paymentQR'))}" hidden><p>${t(debug?'sendDebugProof':'scanAndSendProof')}</p>`,()=>{
+    closeDialog();
+    orderChat.open(id);
+    return false;
+  },'sendPaymentProof');
+  const revision=formRevision;
+  try{
+    const image=await request('/shop-payment-qr',{blob:true});
+    if(revision!==formRevision||!$('#modal').open)return;
+    const qr=$('#manual-qr');
+    activeQR=URL.createObjectURL(image);
+    qr.src=activeQR;
+    qr.hidden=false;
+  }catch(error){
+    if(revision===formRevision)$('#form-error').textContent=error.message||t('paymentUnavailable');
+  }
+}
+function showOrderAction(id,action){
+  const order=state.orders.find(o=>o.id===id);
+  if(!order)return;
+  const fieldName={assign_teacher:'teacher',schedule_course:'schedule',deliver:'text'}[action];
+  const content=fieldName?area(fieldName,order.course?.[fieldName]??''):`<p>${t(action)}</p>`;
+  const perform=orderAction(id,action);
+  modal(action,content,d=>perform(fieldName?{[fieldName]:d[fieldName]}:{}),fieldName?'save':action);
+}
 document.addEventListener('click',async event=>{
   const e=event.target.closest('button');if(!e)return;
   if(e.dataset.banner!==undefined){bannerIndex=Number(e.dataset.banner);const dots=$('#carousel').querySelectorAll('[data-banner]');const visual=$('#carousel .banner-visual');visual.innerHTML=new DOMParser().parseFromString(carousel(),'text/html').querySelector('.banner-visual').innerHTML;dots.forEach((dot,i)=>dot.setAttribute('aria-pressed',i===bannerIndex));hydratePictures();scheduleCarousel();}
@@ -202,8 +339,9 @@ document.addEventListener('click',async event=>{
   if(e.dataset.action==='logout')logout();
   if(e.dataset.action==='settings')settings();
   if(e.dataset.buy)buy(e.dataset.buy);
-  if(e.dataset.pay)modal('checkout',`<p>${t('mockHint')}</p><label>${t('checkout')}<select name="channel"><option value="alipay">${t('alipay')}</option><option value="wechat">${t('wechat')}</option></select></label>`,orderAction(e.dataset.pay,'pay'),'confirmPay');
-  if(e.dataset.order)modal(e.dataset.command,`<p>${t(e.dataset.command)}</p>`,orderAction(e.dataset.order,e.dataset.command),e.dataset.command);
+  if(e.dataset.pay)await checkout(e.dataset.pay);
+  if(e.dataset.chat)orderChat.open(e.dataset.chat);
+  if(e.dataset.order)showOrderAction(e.dataset.order,e.dataset.command);
   if(e.dataset.edit){const o=state.orders.find(o=>o.id===e.dataset.edit);modal('editRequirements',area('requirements',o.requirements)+field('contact',o.contact)+area('deliveryRequirements',o.delivery_requirements),d=>orderAction(o.id,'edit')({requirements:d.requirements,contact:d.contact,delivery_requirements:d.deliveryRequirements}));}
   if(e.dataset.review)modal('review',`<label>${t('rating')}<select name="rating">${[5,4,3,2,1].map(v=>`<option>${v}</option>`).join('')}</select></label>${area('text')}`,d=>{if(!d.text.trim())throw new ApiError(t('requiredReview'));return orderAction(e.dataset.review,'review')({rating:+d.rating,text:d.text});},'review');
   if(e.dataset.code){const revision=formRevision;e.disabled=true;try{const result=await request('/auth/email-code',{method:'POST',body:{email:$('#form [name=email]').value,purpose:e.dataset.code}});if(revision===formRevision)$('#form-error').textContent=result.demo_code?t('demoCode')+': '+result.demo_code:t('codeSent');}catch(error){if(revision===formRevision)$('#form-error').textContent=error.message;}finally{e.disabled=false;}}
@@ -216,7 +354,7 @@ document.addEventListener('click',async event=>{
   });
 });
 $('#form').onsubmit=async e=>{e.preventDefault();const revision=formRevision;const handler=submit;$('#submit').disabled=true;$('#form-error').textContent='';try{const done=await handler(Object.fromEntries(new FormData(e.target)));if(done!==false&&revision===formRevision)$('#modal').close();}catch(error){if(revision===formRevision)$('#form-error').textContent=error.message;}finally{if(revision===formRevision)$('#submit').disabled=false;}};
-$('#close').onclick=()=>{formRevision++;$('#modal').close();};$('#modal').addEventListener('cancel',()=>formRevision++);$('#account').onclick=()=>state.user?location.hash='mine':auth();$('#settings').onclick=settings;$('#reload').onclick=()=>refresh();
+$('#close').onclick=()=>{chatAfterLogin=false;closeDialog();};$('#modal').addEventListener('cancel',()=>{formRevision++;chatAfterLogin=false;});$('#account').onclick=()=>state.user?location.hash='mine':auth();$('#settings').onclick=settings;$('#reload').onclick=()=>refresh();
 window.addEventListener('hashchange',()=>{render();window.scrollTo(0,0);refresh();});window.addEventListener('focus',()=>refresh());
-document.addEventListener('visibilitychange',scheduleCarousel);motionPreference.addEventListener('change',scheduleCarousel);$('#modal').addEventListener('close',scheduleCarousel);
+document.addEventListener('visibilitychange',scheduleCarousel);motionPreference.addEventListener('change',scheduleCarousel);$('#modal').addEventListener('close',()=>{releaseQR();scheduleCarousel();});
 render();refresh();

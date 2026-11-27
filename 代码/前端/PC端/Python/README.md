@@ -52,7 +52,7 @@
 | `【MacOS】📦生成dmg.command` | 本机打包 `Zhixu.app`，实际启动截图验证后生成 `Zhixu.dmg`，创建第一层相对快捷入口 |
 | `【Windows】📦生成exe.bat` | Windows本机生成 `Zhixu/Zhixu.exe` 与完整目录ZIP，创建第一层 `.lnk` 快捷入口 |
 
-所有入口先展示内置自述并等待回车；缺少必须依赖时“直接回车安装，任意字符取消”，安装失败停止。依赖健康时复用，不升级系统全局环境。下载 [**uv**](https://docs.astral.sh/uv/) 0.13.6 时使用其官方 Release，并校验同源 SHA256；Python 私有运行时放 `Zhixu/.tools`，应用 / 构建依赖放 `Zhixu/.build-venv`。
+所有入口先展示内置自述并等待回车；缺少必须依赖时“直接回车安装，任意字符取消”，安装失败停止。依赖健康时复用，不升级系统全局环境。缺少兼容 Python 时，从 [**uv**](https://docs.astral.sh/uv/) 官方稳定发布发现目标平台归档并校验同源 SHA256。Python 兼容范围以 `Zhixu/pyproject.toml` 为准，私有运行时放在 `Zhixu/.tools`。应用与构建依赖分别读取 `requirements.txt` 和 `build-requirements.txt` 的固定版本，安装到 `Zhixu/.build-venv`。
 
 打包将清理本应用固定的 `Dist` 旧包，拒绝符号链接和异常目录。每次产物放在 `Dist/YYYY.MM.DD HH-mm-ss/`；APP / DMG或EXE / ZIP共用一次构建时间。成功后先打开磁盘位置，再启动本次软件。失败不会启动旧包或发布无效快捷入口。请将需要保留的历史安装包先复制到别处。
 

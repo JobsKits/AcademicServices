@@ -222,7 +222,7 @@ JOBS_STYLE_APPLIED
     if ! (umask 077; {
         printf '#!/bin/sh\n'
         printf '[ -t 0 ] && [ "$(tty)" = '\''%s'\'' ] || { printf '\''请在原终端运行恢复入口。\\n'\'' >&2; exit 1; }\n' "$jobs_style_tty"
-        printf 'printf '\''本操作会覆盖此终端当前配色。确认恢复脚本启动前的配色，请输入 YES：'\'' >&2\n'
+        printf 'printf '\''本操作会覆盖此终端当前配色。确认恢复脚本启动前的配色，请输入全大写 YES（区分大小写）：'\'' >&2\n'
         printf 'IFS= read -r jobs_restore_choice\n[ "$jobs_restore_choice" = YES ] || exit 1\n'
         printf 'printf '\''%%s\\033[0m'\'' '\''%s'\'' > /dev/tty\n' "$jobs_style_saved"
     } > "$jobs_style_recovery"); then
@@ -330,139 +330,57 @@ jobs_terminal_style_bootstrap "$0" "$@"
 # <<< Jobs terminal style protection v1 <<<
 
 # JOBS_INPUT_CHOICE_STYLE_BEGIN
-# 只展示提示选项；不读取答案、不改变默认值、返回码或业务环境。
+# 只负责显示，不读取答案或改变业务模式。
 jobs_prompt_color_ready() {
   [ -z "${NO_COLOR+x}" ] && [ -n "${TERM:-}" ] && [ "${TERM:-}" != dumb ] &&
-    [ "${PLAIN_OUTPUT:-0}" != 1 ] && [ "${IS_SOURCETREE_RUNTIME:-0}" != 1 ]
+    [ "${PLAIN_OUTPUT:-0}" != 1 ] && [ "${IS_SOURCETREE_RUNTIME:-0}" != 1 ] &&
+    ! env | LC_ALL=C grep -iE '^(SOURCETREE|SOURCE_TREE)' >/dev/null
 }
-# 原生 awk 分段着色；任意/非空输入优先，括号内外沿用同一个选项。
+# 仅显式等待输入的提示加粗；普通终端消息保留原有颜色。
 jobs_prompt_format() {
-  /usr/bin/awk -v color="${1:-0}" -v lines="${2:-0}" -v keep="${3:-0}" '
-    function typedEnter(value, start, prefix) {
-      prefix = substr(value, 1, start - 1)
-      gsub(/[“”‘’「」『』"]/, "", prefix)
-      gsub(sprintf("%c", 39), "", prefix)
-      if (prefix ~ /(空格|[Ss][Pp][Aa][Cc][Ee])[[:space:]]*(后|再|并|[Tt][Hh][Ee][Nn])?[[:space:]]*$/) return 1
-      return prefix ~ /(输入|键入|填写|[Tt]ype)[^；;|]*[[:alnum:]_+-]+[[:space:]]*(后|再|并)?[[:space:]]*$/
-    }
-    function greenPosition(value, token, start) {
-      if (match(value, /(直接|仅|只需|只|按下|按)?[[:space:]]*(回车|回車)/)) {
-        start = RSTART
-        return typedEnter(value, start) ? 0 : start
-      }
-      if (!match(value, /(^|[^[:alnum:]_])([Ee][Nn][Tt][Ee][Rr]|[Rr][Ee][Tt][Uu][Rr][Nn])([^[:alnum:]_]|$)/)) return 0
-      start = RSTART
-      token = substr(value, RSTART, RLENGTH)
-      match(token, /[Ee][Nn][Tt][Ee][Rr]|[Rr][Ee][Tt][Uu][Rr][Nn]/)
-      start += RSTART - 1
-      return typedEnter(value, start) ? 0 : start
-    }
-    function segment(value, inherited, start, kind, prefix, body, red, green, connector, left, right, splitAt) {
-      if (value == "") return value
-      kind = inherited
-      start = 1
-      if (!kind) {
-        if (match(value, /(输入)?(任意|任何)(非空)?(字符|内容|输入|键)|非空(字符|内容|输入)?|其它输入|其他输入|[Tt]ype (anything|any[^ ]*)|[Pp]ress any key/)) {
-          red = RSTART
-        }
-        green = greenPosition(value)
-        if (red && green && green < red) {
-          left = substr(value, 1, red - 1)
-          right = substr(value, red)
-          connector = ""
-          if (match(left, /(或者|或)[[:space:]]*$/)) {
-            connector = substr(left, RSTART)
-            left = substr(left, 1, RSTART - 1)
-          }
-          return segment(left, 0) connector segment(right, 31)
-        }
-        if (red && green && red < green && match(value, /或[[:space:]]*(直接|仅|只需|只|按下|按)?(回车|回車)/)) {
-          splitAt = RSTART
-          return segment(substr(value, 1, splitAt - 1), 31) "或" segment(substr(value, splitAt + length("或")), 0)
-        }
-        if (red) {
-          kind = 31
-          start = red
-        } else if (green) {
-          kind = 32
-          start = green
-        }
-      }
-      if (!kind || !color) return value
-      prefix = substr(value, 1, start - 1)
-      body = substr(value, start)
-      return prefix esc "[1;" kind "m" body esc "[0m"
-    }
-    function render(value, output, part, boundary, inherited, kind, consumed, depth, original) {
-      original = value
-      gsub(esc "\\[[0-9;]*m", "", value)
-      if (color && keep && !greenPosition(value) && value !~ /(任意|任何|非空|其它输入|其他输入|[Tt]ype (anything|any[^ ]*)|[Pp]ress any key)/) return original
-      output = ""
-      inherited = 0
-      depth = 0
-      while (match(value, /[；;\/|，,、？?：:=＝（）()\[\]【】]/)) {
-        part = substr(value, 1, RSTART - 1)
-        boundary = substr(value, RSTART, RLENGTH)
-        consumed = RSTART + RLENGTH
-        output = output segment(part, inherited) boundary
-        if (boundary ~ /[（(\[【]/) {
-          depth++
-          if (part ~ /(任意|任何|非空|其它输入|其他输入|[Tt]ype (anything|any[^ ]*)|[Pp]ress any key)/) inherited = 31
-          else if (greenPosition(part)) inherited = 32
-        } else if (boundary ~ /[）)\]】]/) {
-          if (depth) depth--
-        } else if (boundary ~ /[：:=＝]/) {
-          if (!inherited) {
-            if (part ~ /(任意|任何|非空|其它输入|其他输入)/) inherited = 31
-            else if (greenPosition(part)) inherited = 32
-          }
-        } else if (!depth) inherited = 0
-        value = substr(value, consumed)
-      }
-      return output segment(value, inherited)
+  /usr/bin/awk -v mode="${1:-plain}" -v frame="${2:-0}" '
+    function render(text) {
+      if (mode == "original") return text
+      gsub(esc "\\[[0-9;:]*m", "", text)
+      if (mode == "prompt" && length(text)) return esc "[1;31m" text esc "[0m"
+      return text
     }
     BEGIN { esc = sprintf("%c", 27); first = 1 }
     {
-      if (lines == 2) {
+      if (frame == 1) {
         if (!first) printf "%s\n", render(pending)
         pending = $0
-        first = 0
-        next
+      } else {
+        if (!first) printf "\n"
+        printf "%s", render($0)
       }
-      if (!lines && !first) printf "\n"
-      printf "%s", render($0)
-      if (lines) printf "\n"
       first = 0
     }
     END {
-      if (lines == 2 && !first) {
+      if (frame == 1 && !first) {
         sub(sprintf("%c", 1) "$", "", pending)
         printf "%s", render(pending)
       }
     }
   '
 }
-# read 的命令替换会使 stdout 成为管道，按输入与提示所在 stderr 判断终端。
+# read 的提示输出到 stderr；命令替换内 stdout 是管道。
 jobs_prompt_render() {
-  local jobs_prompt_color=0
-  if [ -t 0 ] && [ -t 2 ] && jobs_prompt_color_ready; then jobs_prompt_color=1; fi
-  printf "%s" "$1" | jobs_prompt_format "$jobs_prompt_color" 0
+  local mode=plain
+  if [ -t 0 ] && [ -t 2 ] && jobs_prompt_color_ready; then mode=prompt; fi
+  printf '%s' "$1" | jobs_prompt_format "$mode"
 }
-# 仅放在显示链末端；tee 在此函数之前接收纯文本，不把 ANSI 写入日志。
-jobs_prompt_stream() {
-  local jobs_prompt_color=0
-  if [ -t 1 ] && jobs_prompt_color_ready; then jobs_prompt_color=1; fi
-  jobs_prompt_format "$jobs_prompt_color" 1 1
-}
-# 显示管道保留原末尾换行；只删除本轮追加的最后一个结束标记。
+# 保留原末尾换行，过滤器只消费本轮追加的最后一个结束标记。
 jobs_prompt_filter() {
-  local jobs_prompt_color=0
-  if [ -t 1 ] && jobs_prompt_color_ready; then jobs_prompt_color=1; fi
-  { /bin/cat; printf '\001'; } | jobs_prompt_format "$jobs_prompt_color" 2 1
+  local mode=plain
+  if [ -t 1 ] && jobs_prompt_color_ready; then mode="${1:-prompt}"; fi
+  { /bin/cat; printf '\001'; } | jobs_prompt_format "$mode" 1
 }
 # 仅包装原 printf/echo/print 展示，原参数、尾换行与显示命令退出码保持不变。
 jobs_prompt_output() {
   local jobs_prompt_status=0 jobs_prompt_stderr=0 jobs_prompt_arg="" jobs_prompt_previous=""
+  local jobs_prompt_mode=plain
+  if [ -t 0 ]; then jobs_prompt_mode=prompt; fi
   if [ "${1:-}" = print ]; then
     for jobs_prompt_arg in "$@"; do
       case "$jobs_prompt_arg" in -?*u2*|-u2) jobs_prompt_stderr=1 ;; esac
@@ -473,33 +391,33 @@ jobs_prompt_output() {
   fi
   if [ -n "${ZSH_VERSION:-}" ]; then
     if [ "$jobs_prompt_stderr" = 1 ]; then
-      "$@" 2>&1 | jobs_prompt_filter >&2
+      "$@" 2>&1 | jobs_prompt_filter "$jobs_prompt_mode" >&2
       jobs_prompt_status=$(( ${pipestatus[1]} != 0 ? ${pipestatus[1]} : ${pipestatus[2]} ))
     else
-      "$@" | jobs_prompt_filter
+      "$@" | jobs_prompt_filter "$jobs_prompt_mode"
       jobs_prompt_status=$(( ${pipestatus[1]} != 0 ? ${pipestatus[1]} : ${pipestatus[2]} ))
     fi
   elif [ -n "${BASH_VERSION:-}" ]; then
-    "$@" | jobs_prompt_filter
+    "$@" | jobs_prompt_filter "$jobs_prompt_mode"
     jobs_prompt_status=$(( ${PIPESTATUS[0]} != 0 ? ${PIPESTATUS[0]} : ${PIPESTATUS[1]} ))
   else
-    "$@" | jobs_prompt_filter
+    "$@" | jobs_prompt_filter "$jobs_prompt_mode"
     jobs_prompt_status=$?
   fi
   return "$jobs_prompt_status"
 }
-# 仅替换日志 primitive 的 tee：磁盘同步追加纯文，终端保留非选项原色。
+# 同步保留纯文本日志与终端普通消息颜色。
 jobs_prompt_tee() {
   local jobs_prompt_log="$1" jobs_prompt_line="" jobs_prompt_newline=0
   while :; do
     jobs_prompt_line=""
     if IFS= read -r jobs_prompt_line; then jobs_prompt_newline=1; else jobs_prompt_newline=0; [ -n "$jobs_prompt_line" ] || break; fi
     if [ "$jobs_prompt_newline" = 1 ]; then
-      { printf '%s\n' "$jobs_prompt_line"; printf '\001'; } | jobs_prompt_format 0 2 >> "$jobs_prompt_log" || return $?
-      printf '%s\n' "$jobs_prompt_line" | jobs_prompt_filter || return $?
+      { printf '%s\n' "$jobs_prompt_line"; printf '\001'; } | jobs_prompt_format plain 1 >> "$jobs_prompt_log" || return $?
+      printf '%s\n' "$jobs_prompt_line" | jobs_prompt_filter original || return $?
     else
-      { printf '%s' "$jobs_prompt_line"; printf '\001'; } | jobs_prompt_format 0 2 >> "$jobs_prompt_log" || return $?
-      printf '%s' "$jobs_prompt_line" | jobs_prompt_filter || return $?
+      { printf '%s' "$jobs_prompt_line"; printf '\001'; } | jobs_prompt_format plain 1 >> "$jobs_prompt_log" || return $?
+      printf '%s' "$jobs_prompt_line" | jobs_prompt_filter original || return $?
     fi
   done
 }
@@ -512,7 +430,7 @@ PLATFORM_ID="MacOS"
 # BEGIN JOBS DEPLOYMENT LIFECYCLE
 # 输出当前结果；经确认后的反部署同时留下纯文本审计。
 lc_message() {
-  jobs_prompt_output printf '%s\n' "$*" >&2
+  printf '%s\n' "$*" >&2
   if [ "${LC_AUDIT_ACTIVE:-0}" = 1 ]; then
     printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LC_STATE/operations.log" || return 1
   fi
@@ -866,7 +784,7 @@ lc_validate_owner() {
 # 只停止仍与登记身份完全匹配的本次进程。
 lc_stop_recorded() {
   local lc_role lc_pid lc_now lc_saved lc_count
-  for lc_role in wrapper server tunnel; do
+  for lc_role in wrapper server tunnel jobsim; do
     [ -f "$LC_STATE/processes/$lc_role.pid" ] || continue
     lc_pid="$(cat "$LC_STATE/processes/$lc_role.pid")"
     case "$lc_pid" in ''|*[!0-9]*) lc_error '进程记录PID无效。'; return 1;; esac

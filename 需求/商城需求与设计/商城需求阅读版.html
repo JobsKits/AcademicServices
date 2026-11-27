@@ -1,10 +1,11 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>学术服务商城｜需求与设计基线</title><style>
  :root{color-scheme:light dark}body{font:16px/1.75 system-ui,-apple-system,sans-serif;background:#faf5ec;color:#392b22;max-width:1100px;margin:36px auto;padding:0 24px}h1{font-size:32px}h2{margin-top:38px;border-bottom:1px solid #dbcdbb;padding-bottom:10px}h3{margin-top:28px}a{color:#805334}img{max-width:100%;max-height:280px;object-fit:cover;border-radius:12px}table{border-collapse:collapse;width:100%;font-size:14px;display:block;overflow:auto}th,td{border:1px solid #d4c4b2;padding:10px 13px;vertical-align:top}th{background:#eee0cd}blockquote{margin:16px 0;padding:10px 20px;border-left:4px solid #b98b5e;background:#f1e7d8}pre{padding:18px;background:#efe5d6;overflow:auto;border-radius:8px}code{font-size:.9em}nav{background:#f3eadc;padding:16px;border-radius:12px}.level3{margin-left:18px}li{margin:4px 0}.mermaid{background:transparent}@media(prefers-color-scheme:dark){body{background:#211c18;color:#f5e9dc}a{color:#e4b187}th,nav,blockquote,pre{background:#352b22}td,th,h2{border-color:#806c59}}@media print{body{max-width:none;margin:0;color:#222;background:white}nav{display:none}h2,h3{break-after:avoid}tr{break-inside:avoid}}</style></head><body><h1>学术服务商城｜需求与设计基线</h1>
 <p><img src="https://picsum.photos/1500/400" alt="Jobs出品，必属精品"></p>
-<nav aria-label="章节目录"><details open><summary>目录</summary><ul><li class="level2"><a href="#前言">🔥 前言</a></li><li class="level2"><a href="#source">一、用户原文与确认范围</a></li><li class="level2"><a href="#pages">二、商品与页面</a></li><li class="level3"><a href="#mall-experience">2.1、商城页面与角色体验</a></li><li class="level3"><a href="#frontend-experience-contract">2.2、前端载体与操作恢复</a></li><li class="level2"><a href="#states">三、订单与双方状态</a></li><li class="level2"><a href="#payment">四、临时支付及真实渠道接口</a></li><li class="level2"><a href="#data">五、数据库与接口约束</a></li><li class="level2"><a href="#quality">六、界面、回退及验收</a></li></ul></details></nav>
+<nav aria-label="章节目录"><details open><summary>目录</summary><ul><li class="level2"><a href="#前言">🔥 前言</a></li><li class="level2"><a href="#source">一、用户原文与确认范围</a></li><li class="level2"><a href="#pages">二、商品与页面</a></li><li class="level3"><a href="#mall-experience">2.1、商城页面与角色体验</a></li><li class="level3"><a href="#frontend-experience-contract">2.2、前端载体与操作恢复</a></li><li class="level2"><a href="#states">三、订单与双方状态</a></li><li class="level2"><a href="#payment">四、支付版本与演示基线</a></li><li class="level2"><a href="#data">五、数据库与接口约束</a></li><li class="level2"><a href="#quality">六、界面、回退及验收</a></li></ul></details></nav>
 <hr>
 <h2 id="前言-heading">🔥 <span id="前言">前言</span></h2>
 <p>陈泉羽项目是单一自营的虚拟商品商城，销售课程及服务，主分类为毕业论文、普刊、编译。当前处于开发阶段，直接按这一套需求、数据库、代码及测试推进。先梳理需求，再设计数据，再实现并回归；采用既定桌面、移动端、管理端、微信小程序技术路线。</p>
+<p>本文保留商品页面、既有模拟支付实现与回归基线。现行 1.0.0 采用用户指定的流程图与微信收款码，由付款人和协调人员分别确认付款和收款。JobsIM 提供独立部署的沟通能力，跨项目业务公有区域对接订单操作。2.0.0 起接入支付宝／微信支付官方 SDK。版本、订单动作和接入验收以<a href="../%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1/%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1.md#manual-payment-v1">项目需求与开发评审</a>为准。</p>
 <h2 id="source-heading">一、<span id="source">用户原文与确认范围</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <blockquote>
 <p>对陈泉羽项目，你可能是对需求理解有偏差
@@ -30,8 +31,8 @@
 </tr>
 <tr>
 <td>MALL-02</td>
-<td>微信／支付宝，手续及 Key 尚未齐全</td>
-<td>弹出可选渠道的收银台，点击确认模拟成功；订单、金额、渠道、模拟标记在服务端落库</td>
+<td>1.0.0 使用指定微信收款码，2.0.0 起接支付 SDK</td>
+<td>1.0.0 发送付款截图并进行双方人工确认；已有双渠道模拟收银台作为演示和回归基线</td>
 </tr>
 <tr>
 <td>MALL-03</td>
@@ -65,7 +66,7 @@
 <li>商城首页：三主分类、课程／服务商品卡片、明确价格及库存状态、订单入口。</li>
 <li>分类子页：分类内商品列表，支持返回首页、重载和无数据占位；不出现参考站其它业务分类。</li>
 <li>详情子页：本地品牌图／商品图、名称、价格、内容分节、交付说明、商品状态及立即购买；下架或缺货不可新购。</li>
-<li>下单／收银台：确认商品与人民币金额，选择支付宝／微信渠道，提示“模拟支付，不会扣款”，关闭不支付。</li>
+<li>下单／收银台：已有演示界面确认人民币金额并选择支付宝／微信，提示“模拟支付，不会扣款”。1.0.0 的收款码、付款截图与人工确认按<a href="../%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1/%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1.md#manual-payment-v1">主评审</a>接入。</li>
 <li>买方订单：全部、待付款、待完成、待评价、已完成；可查看订单快照、支付记录、站方交付、确认完成及评价。</li>
 <li>站方后台：商品列表及编辑表单，上下架和缺货开关；订单列表及开始服务／提交交付动作。</li>
 </ul>
@@ -164,6 +165,7 @@
 <blockquote>
 <p>用户提到的待付款等属于订单交易状态；上下架、缺货属于商品状态，分别管理。</p>
 </blockquote>
+<p>下表是既有商城源码和回归用例的状态基线。1.0.0 补充「已付款（待协调人员确认）」和「已收款」的人工确认节点，权限与流转见<a href="../%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1/%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1.md#manual-payment-v1">主评审</a>。</p>
 <table>
 <thead>
 <tr>
@@ -226,10 +228,10 @@
 </tbody></table>
 <p>确认完成后订单已完成履约，待评价是评价阶段；不以发货／签收快递作为节点。不新增自动确认、自动评价、物流单、多商家、分佣或购物车等未要求规则。已付款取消及退款继续作为后续商议流程，不伪造退款到账。</p>
 <p>下单时在同一事务校验商品版本、上架与库存、人民币价格，写入完整商品快照。后续改价、下架及缺货不改变历史订单；已生成待付款订单按快照付款。修改价格与下单并发时拒绝旧商品版本，提示重新确认。金额使用整数分，初期数量固定为1。</p>
-<h2 id="payment-heading">四、<span id="payment">临时支付及真实渠道接口</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
-<p>当前支付驱动为 mock，渠道为 alipay／wechat。买方主动点击收银台确认后，服务端按订单应付金额记一笔带模拟标记的成功记录，并进入待完成；前端展示支付成功并可查看订单。重复点击、超时重试及并发支付均不得重复产生订单或收款。</p>
-<p>没有商户参数时只能展示应用内支付宝／微信渠道收银台，不能凭空生成有效官方支付单或官方付款二维码。真实外部 App／SDK 唤起留在渠道驱动边界；正式商户资料到齐后再接创建预支付、签名验签、渠道回调、主动查单、对账及退款。真实模式不能接受客户端“成功”直接改已付款，也不能失败后静默使用模拟驱动。</p>
-<p><span style="color:#d32f2f;">【不确定 M-Q02】“跳出支付宝／微信”是否还要求无商户订单情况下唤起外部 App，当前无法等价于有效收银台；本期交付可操作的渠道弹窗和模拟付款，外部正式唤起须随商户配置按各端渠道能力验收。</span></p>
+<h2 id="payment-heading">四、<span id="payment">支付版本与演示基线</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
+<p>既有源码的支付驱动为 mock，渠道为 alipay／wechat。演示买方主动点击收银台确认后，服务端按订单应付金额记一笔带模拟标记的成功记录，并进入待完成。重复点击、超时重试及并发支付均不得重复产生订单或模拟付款记录。</p>
+<p>1.0.0 使用用户给定的静态微信收款码。付款双方通过 JobsIM 联系、提供付款截图并在订单协作区手动确认。平台保留订单的人工确认状态，资金由平台外收款渠道处理。2.0.0 起按正式商户资料接入 SDK，并以服务端验签后的渠道结果及查单、对账为依据。</p>
+<p>原 M-Q02 询问能否在无商户订单时唤起外部支付 App。现行版本口径由<a href="../%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1/%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1.md#manual-payment-v1">1.0.0 人工确认及 2.0.0 起 SDK 支付</a>替代。</p>
 <h2 id="data-heading">五、<span id="data">数据库与接口约束</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <p>采用 <a href="https://go.dev/"><strong>Go</strong></a> 后端、文件原子快照与可选 <a href="https://www.postgresql.org/"><strong>PostgreSQL</strong></a> 聚合事务。商城商品、订单、支付／评价和幂等收据构成实际运行模型；字段字典与事务约束见<a href="../%E6%95%B0%E6%8D%AE%E5%BA%93%E8%AE%BE%E8%AE%A1/%E6%95%B0%E6%8D%AE%E5%BA%93%E8%AE%BE%E8%AE%A1.md">数据库设计</a>。</p>
 <table>
@@ -309,8 +311,8 @@
 </tr>
 <tr>
 <td>MC-04</td>
-<td>双渠道模拟付款、关闭不付款、重复点击不重收</td>
-<td>API与客户端测试，明确mock标记</td>
+<td>既有演示的双渠道模拟付款、关闭不付款、重复点击不重收</td>
+<td>API 与客户端测试，明确 mock 标记；1.0.0 人工确认验收见<a href="../%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1/%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1.md#manual-payment-v1">主评审</a></td>
 </tr>
 <tr>
 <td>MC-05</td>

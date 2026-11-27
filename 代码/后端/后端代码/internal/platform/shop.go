@@ -75,30 +75,37 @@ type ShopEvent struct {
 	Created    string `json:"created_at"`
 }
 type ShopOrder struct {
-	ID                   string       `json:"id"`
-	OwnerID              string       `json:"owner_id"`
-	Product              Product      `json:"product_snapshot"`
-	Quantity             int          `json:"quantity"`
-	Amount               int64        `json:"amount_minor"`
-	Currency             string       `json:"currency"`
-	Status               string       `json:"status"`
-	Fulfillment          string       `json:"fulfillment_status"`
-	SellerStatus         string       `json:"seller_status"`
-	Version              int          `json:"version"`
-	Created              string       `json:"created_at"`
-	Updated              string       `json:"updated_at"`
-	Paid                 string       `json:"paid_at,omitempty"`
-	Delivered            string       `json:"delivered_at,omitempty"`
-	Completed            string       `json:"completed_at,omitempty"`
-	DeliveryText         string       `json:"delivery_text"`
-	Payment              *ShopPayment `json:"payment"`
-	Review               *ShopReview  `json:"review"`
-	Events               []ShopEvent  `json:"events"`
-	Requirements         string       `json:"requirements"`
-	Contact              string       `json:"contact"`
-	DeliveryRequirements string       `json:"delivery_requirements"`
-	Accepted             string       `json:"accepted_at"`
-	Editable             bool         `json:"editable"`
+	ID                   string             `json:"id"`
+	OwnerID              string             `json:"owner_id"`
+	Product              Product            `json:"product_snapshot"`
+	Quantity             int                `json:"quantity"`
+	Amount               int64              `json:"amount_minor"`
+	Currency             string             `json:"currency"`
+	Status               string             `json:"status"`
+	Fulfillment          string             `json:"fulfillment_status"`
+	SellerStatus         string             `json:"seller_status"`
+	Version              int                `json:"version"`
+	Created              string             `json:"created_at"`
+	Updated              string             `json:"updated_at"`
+	Paid                 string             `json:"paid_at,omitempty"`
+	Delivered            string             `json:"delivered_at,omitempty"`
+	Completed            string             `json:"completed_at,omitempty"`
+	DeliveryText         string             `json:"delivery_text"`
+	Payment              *ShopPayment       `json:"payment"`
+	PaymentStatus        string             `json:"payment_status,omitempty"`
+	CoordinatorID        string             `json:"coordinator_id,omitempty"`
+	PaymentProof         *ShopPaymentProof  `json:"payment_proof,omitempty"`
+	PaymentProofs        []ShopPaymentProof `json:"payment_proofs,omitempty"`
+	Received             string             `json:"received_at,omitempty"`
+	Remarks              []ShopRemark       `json:"remarks,omitempty"`
+	Course               *ShopCourse        `json:"course,omitempty"`
+	Review               *ShopReview        `json:"review"`
+	Events               []ShopEvent        `json:"events"`
+	Requirements         string             `json:"requirements"`
+	Contact              string             `json:"contact"`
+	DeliveryRequirements string             `json:"delivery_requirements"`
+	Accepted             string             `json:"accepted_at"`
+	Editable             bool               `json:"editable"`
 }
 type ShopReceipt struct {
 	Hash         string `json:"hash"`
@@ -124,6 +131,11 @@ type ShopAction struct {
 	Requirements         string `json:"requirements"`
 	Contact              string `json:"contact"`
 	DeliveryRequirements string `json:"delivery_requirements"`
+	ConversationID       string `json:"conversation_id,omitempty"`
+	MessageID            string `json:"message_id,omitempty"`
+	Visible              *bool  `json:"visible,omitempty"`
+	Teacher              string `json:"teacher,omitempty"`
+	Schedule             string `json:"schedule,omitempty"`
 }
 
 func defaultProducts() map[string]*Product {
@@ -153,10 +165,22 @@ func cloneProduct(p *Product) *Product {
 	out.Sections = slices.Clone(p.Sections)
 	return &out
 }
-func publicShopOrder(o *ShopOrder) *ShopOrder {
+func (e *Engine) publicShopOrder(o *ShopOrder, u User) *ShopOrder {
 	b, _ := json.Marshal(o)
 	var out ShopOrder
 	_ = json.Unmarshal(b, &out)
+	out.PaymentStatus, out.CoordinatorID = e.shopManualStatus(o), e.shopOrderCoordinator(o)
+	if out.Course == nil && out.PaymentStatus == "pending_payment" && out.Product.Kind == "course" {
+		out.Course = newShopCourse()
+	}
+	role := shopParticipantRole(u, o, out.CoordinatorID)
+	if role == "" {
+		out.PaymentProof = nil
+		out.PaymentProofs = nil
+	}
+	out.Remarks = slices.DeleteFunc(out.Remarks, func(remark ShopRemark) bool {
+		return role == "" || (remark.AuthorRole != role && !remark.Visible)
+	})
 	out.SellerStatus = out.Status
 	out.Editable = shopOrderEditable(o)
 	switch out.Status {
@@ -304,15 +328,18 @@ func (e *Engine) SaveProduct(ctx context.Context, u User, id, key string, in Pro
 	})
 	return out, err
 }
-func shopCanSee(u User, o *ShopOrder) bool {
+func (e *Engine) shopCanSee(u User, o *ShopOrder) bool {
+	if e.shopIsolatedDemo && o.PaymentStatus != "" {
+		return false
+	}
 	return u.Role == "admin" || (u.Role == "customer" && u.ID == o.OwnerID)
 }
 func (e *Engine) ShopOrders(ctx context.Context, u User) ([]*ShopOrder, error) {
 	out := []*ShopOrder{}
 	err := e.Store.View(ctx, func(s *State) error {
 		for _, o := range s.ShopOrders {
-			if shopCanSee(u, o) {
-				out = append(out, publicShopOrder(o))
+			if e.shopCanSee(u, o) {
+				out = append(out, e.publicShopOrder(o, u))
 			}
 		}
 		slices.SortFunc(out, func(a, b *ShopOrder) int { return strings.Compare(b.Created, a.Created) })
@@ -324,10 +351,10 @@ func (e *Engine) ShopOrder(ctx context.Context, u User, id string) (*ShopOrder, 
 	var out *ShopOrder
 	err := e.Store.View(ctx, func(s *State) error {
 		o := s.ShopOrders[id]
-		if o == nil || !shopCanSee(u, o) {
+		if o == nil || !e.shopCanSee(u, o) {
 			return missing()
 		}
-		out = publicShopOrder(o)
+		out = e.publicShopOrder(o, u)
 		return nil
 	})
 	return out, err
@@ -350,10 +377,10 @@ func (e *Engine) CreateShopOrder(ctx context.Context, u User, key string, in Sho
 				return err
 			}
 			o := s.ShopOrders[r.ResourceID]
-			if o == nil || !shopCanSee(u, o) {
+			if o == nil || !e.shopCanSee(u, o) {
 				return missing()
 			}
-			out = publicShopOrder(o)
+			out = e.publicShopOrder(o, u)
 			return nil
 		}
 		p := s.Products[in.ProductID]
@@ -368,11 +395,17 @@ func (e *Engine) CreateShopOrder(ctx context.Context, u User, key string, in Sho
 		}
 		now := e.Now()
 		o := &ShopOrder{ID: uuid(), OwnerID: u.ID, Product: *cloneProduct(p), Quantity: 1, Amount: p.Price, Currency: p.Currency, Status: "pending_payment", Fulfillment: "pending", Version: 1, Created: timestamp(now), Updated: timestamp(now), Events: []ShopEvent{}}
+		if e.PaymentMode == "manual" {
+			o.PaymentStatus, o.CoordinatorID = "pending_payment", e.shopDefaultCoordinator()
+			if o.Product.Kind == "course" {
+				o.Course = newShopCourse()
+			}
+		}
 		o.Requirements, o.Contact, o.DeliveryRequirements = strings.TrimSpace(in.Requirements), strings.TrimSpace(in.Contact), strings.TrimSpace(in.DeliveryRequirements)
 		o.Events = append(o.Events, shopEvent(s, u, o.ID, "create_order", p.Name, "", o.Status, now))
 		s.ShopOrders[o.ID] = o
 		s.ShopReceipts[receiptName(u, key)] = ShopReceipt{h, "order", o.ID, "create_order", u.ID, timestamp(now)}
-		out = publicShopOrder(o)
+		out = e.publicShopOrder(o, u)
 		return nil
 	})
 	return out, err
@@ -380,6 +413,13 @@ func (e *Engine) CreateShopOrder(ctx context.Context, u User, key string, in Sho
 func (e *Engine) ActShopOrder(ctx context.Context, u User, id, key string, in ShopAction) (*ShopOrder, error) {
 	if err := checkKey(key); err != nil {
 		return nil, err
+	}
+	switch in.Action {
+	case "mark_paid", "confirm_received", "save_remark":
+		return e.actShopManualPayment(ctx, u, id, key, in)
+	}
+	if isShopCourseAction(in.Action) {
+		return e.actShopManualPayment(ctx, u, id, key, in)
 	}
 	if in.Action == "start" || in.Action == "deliver" {
 		if u.Role != "admin" {
@@ -406,14 +446,14 @@ func (e *Engine) ActShopOrder(ctx context.Context, u User, id, key string, in Sh
 				return err
 			}
 			o := s.ShopOrders[r.ResourceID]
-			if o == nil || !shopCanSee(u, o) {
+			if o == nil || !e.shopCanSee(u, o) {
 				return missing()
 			}
-			out = publicShopOrder(o)
+			out = e.publicShopOrder(o, u)
 			return nil
 		}
 		o := s.ShopOrders[id]
-		if o == nil || !shopCanSee(u, o) {
+		if o == nil || !e.shopCanSee(u, o) {
 			return missing()
 		}
 		if o.Version != in.ExpectedVersion {
@@ -437,20 +477,26 @@ func (e *Engine) ActShopOrder(ctx context.Context, u User, id, key string, in Sh
 			if in.Channel != "alipay" && in.Channel != "wechat" {
 				return invalid("请选择支付宝或微信支付")
 			}
-			if e.PaymentMode != "mock" {
+			if e.PaymentMode != "mock" || o.PaymentStatus != "" {
 				return &Problem{503, "payment_unavailable", "真实支付渠道尚未配置，订单保持待付款"}
 			}
 			o.Payment = &ShopPayment{ID: uuid(), Mode: "mock", Channel: in.Channel, Status: "succeeded", Amount: o.Amount, Currency: o.Currency, Reference: "MOCK-" + uuid(), Created: timestamp(now)}
 			o.Paid = timestamp(now)
 			o.Status = "pending_completion"
 		case "start":
-			if o.Status != "pending_completion" || o.Fulfillment != "pending" {
+			if coordinator := e.shopOrderCoordinator(o); coordinator != "" && coordinator != u.ID {
+				return denied()
+			}
+			if o.Status != "pending_completion" || o.Fulfillment != "pending" || !shopCourseReadyToStart(o) {
 				return conflict("订单当前不可开始服务")
 			}
 			o.Fulfillment = "in_progress"
 			o.Accepted = timestamp(now)
 		case "deliver":
-			if o.Status != "pending_completion" || o.Fulfillment == "delivered" {
+			if coordinator := e.shopOrderCoordinator(o); coordinator != "" && coordinator != u.ID {
+				return denied()
+			}
+			if o.Status != "pending_completion" || o.Fulfillment == "delivered" || !shopCourseReadyToStart(o) {
 				return conflict("订单当前不可交付")
 			}
 			if strings.TrimSpace(in.Text) == "" {
@@ -478,7 +524,7 @@ func (e *Engine) ActShopOrder(ctx context.Context, u User, id, key string, in Sh
 			o.Review = &ShopReview{in.Rating, strings.TrimSpace(in.Text), timestamp(now)}
 			o.Status = "completed"
 		case "cancel":
-			if o.Status != "pending_payment" || o.Payment != nil {
+			if o.Status != "pending_payment" || o.Payment != nil || len(o.PaymentProofs) != 0 {
 				return conflict("仅未付款订单可直接取消")
 			}
 			o.Status = "cancelled"
@@ -487,7 +533,7 @@ func (e *Engine) ActShopOrder(ctx context.Context, u User, id, key string, in Sh
 		o.Updated = timestamp(now)
 		o.Events = append(o.Events, shopEvent(s, u, o.ID, in.Action, in.Text, before, o.Status+":"+o.Fulfillment, now))
 		s.ShopReceipts[receiptName(u, key)] = ShopReceipt{h, "order", o.ID, in.Action, u.ID, timestamp(now)}
-		out = publicShopOrder(o)
+		out = e.publicShopOrder(o, u)
 		return nil
 	})
 	return out, err
@@ -524,10 +570,10 @@ func (e *Engine) ShopOperation(ctx context.Context, u User, key string) (ShopRec
 			banner = &copy
 		} else {
 			o := s.ShopOrders[receipt.ResourceID]
-			if o == nil || !shopCanSee(u, o) {
+			if o == nil || !e.shopCanSee(u, o) {
 				return missing()
 			}
-			order = publicShopOrder(o)
+			order = e.publicShopOrder(o, u)
 		}
 		return nil
 	})

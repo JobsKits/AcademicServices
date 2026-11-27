@@ -262,64 +262,53 @@ try {
         Start-JobsTerminalStyle $__jobsTerminalStyleState
     }
 # BEGIN JOBS_TERMINAL_STYLE_ORIGINAL_BODY
+# Keep control sequences out of redirected output and PowerShell information records.
 function Test-JobsEnterChoiceColor {
-    if ((Test-Path Env:NO_COLOR) -or $env:TERM -ieq 'dumb' -or $env:PLAIN_OUTPUT -eq '1') { return $false }
-    $consoleType = [Console]
-    if ($null -eq $consoleType.GetProperty('IsInputRedirected') -or $null -eq $consoleType.GetProperty('IsOutputRedirected')) { return $false }
-    return ($Host.Name -ceq 'ConsoleHost' -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected)
-}
-# Older hosts keep native colors without sending unsupported bold escape sequences.
-function Test-JobsEnterChoiceBold {
-    $property = $Host.UI.PSObject.Properties['SupportsVirtualTerminal']
-    return ($null -ne $property -and [bool]$property.Value)
-}
-# Separate ordinary question text from Enter and arbitrary-input options without changing words.
-function Get-JobsEnterChoiceParts {
-    param([string]$Text)
-    $red = '(?:(?:\u8f93\u5165)?(?:\u4efb\u610f(?:\u975e\u7a7a)?(?:\u5b57\u7b26|\u5185\u5bb9|\u6587\u5b57|\u8f93\u5165)?|\u975e\u7a7a(?:\u8f93\u5165|\u5b57\u7b26|\u5185\u5bb9)?|(?:\u5176\u5b83|\u5176\u4ed6)(?:\u975e\u7a7a)?(?:\u8f93\u5165|\u5185\u5bb9|\u5b57\u7b26)?))|(?:any\s+(?:(?:other|non[- ]empty)\s+)?(?:input|text|characters?)|non[- ]empty\s+input)'
-    $green = '(?:(?:\u76f4\u63a5|\u53ea\u9700|\u4ec5(?:\u9700)?|\u6309(?:\u4e0b)?|\u7a7a)?\s*\u56de\u8f66|(?:press\s+)?\bEnter\b(?!\s+(?:YES|REPAIR|CLEAN|CONTINUE)\b))'
-    $pattern = '(?is)(?<red>(?:' + $red + ')[^;\uFF1B\r\n]*?(?=[;\uFF1B\r\n]|\z))|(?<green>(?:' + $green + ')[^;\uFF1B\r\n]*?(?=(?:' + $red + ')|[;\uFF1B\r\n]|\z))'
-    $offset = 0
-    foreach ($match in [regex]::Matches($Text, $pattern)) {
-        if ($match.Index -gt $offset) { [pscustomobject]@{ Text = $Text.Substring($offset, $match.Index - $offset); Color = '' } }
-        $prefix = [regex]::Split($Text.Substring(0, $match.Index), '[;\uFF1B\r\n]')[-1]
-        $typed = $prefix -match '(?i)(?:\u8f93\u5165|\u952e\u5165|type|enter)\s*(?:\u5927\u5199\s*)?(?:YES|REPAIR|CLEAN|CONTINUE)\b|\u7cbe\u786e\u8f93\u5165|\u8f93\u5165[^;\uFF1B\r\n]*[\u540e\u518d]\s*$'
-        $color = if ($match.Groups['red'].Success) { 'Red' } elseif ($typed) { '' } else { 'Green' }
-        [pscustomobject]@{ Text = $match.Value; Color = $color }
-        $offset = $match.Index + $match.Length
+    if ($null -ne [Environment]::GetEnvironmentVariable('NO_COLOR', 'Process') -or
+        $env:TERM -ieq 'dumb' -or
+        ($env:OS -ne 'Windows_NT' -and -not $env:TERM) -or
+        $env:PLAIN_OUTPUT -eq '1' -or $env:IS_SOURCETREE_RUNTIME -eq '1') { return $false }
+    if ($Host.Name -cne 'ConsoleHost' -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        return $false
     }
-    if ($offset -lt $Text.Length) { [pscustomobject]@{ Text = $Text.Substring($offset); Color = '' } }
+    foreach ($name in [Environment]::GetEnvironmentVariables('Process').Keys) {
+        if ($name -match '^(SOURCETREE|SOURCE_TREE)') { return $false }
+    }
+    return $true
 }
-# Native host text remains plain in information streams and logs; bold control is console-only.
+
 function Write-JobsEnterChoiceText {
-    [CmdletBinding()]
-    param([Parameter(Position=0)][AllowNull()][object]$Object, [switch]$NoNewline, [ConsoleColor]$ForegroundColor, [ConsoleColor]$BackgroundColor, [object]$Separator = ' ')
-    $text = if ($Object -is [array]) { $Object -join [string]$Separator } else { [string]$Object }
+    param([Parameter(Position=0)][string]$Text, [switch]$NoNewline)
     if (-not (Test-JobsEnterChoiceColor)) {
-        Write-Host $Object -NoNewline:$NoNewline -Separator $Separator
+        if ($Host.Name -ne 'ConsoleHost') {
+            Write-Host $Text -NoNewline:$NoNewline
+        } elseif ($NoNewline) {
+            [Console]::Write($Text)
+        } else {
+            [Console]::WriteLine($Text)
+        }
         return
     }
-    $normal = @{}
-    if ($PSBoundParameters.ContainsKey('ForegroundColor')) { $normal.ForegroundColor = $ForegroundColor }
-    if ($PSBoundParameters.ContainsKey('BackgroundColor')) { $normal.BackgroundColor = $BackgroundColor }
-    foreach ($part in @(Get-JobsEnterChoiceParts $text)) {
-        if (-not $part.Color) { Write-Host $part.Text -NoNewline @normal; continue }
-        $bold = Test-JobsEnterChoiceBold
-        if ($bold) { [Console]::Write(([string][char]27) + '[1m') }
-        try { Write-Host $part.Text -ForegroundColor $part.Color -NoNewline }
-        finally { if ($bold) { [Console]::Write(([string][char]27) + '[0m') } }
+    $capability = $Host.UI.PSObject.Properties['SupportsVirtualTerminal']
+    if ($null -ne $capability -and [bool]$capability.Value) {
+        $escape = [string][char]27
+        [Console]::Write($escape + '[1;31m' + $Text + $escape + '[0m')
+        if (-not $NoNewline) { [Console]::WriteLine() }
+    } else {
+        Write-Host $Text -ForegroundColor Red -NoNewline:$NoNewline
     }
-    if (-not $NoNewline) { Write-Host }
 }
-# Delegate the original reader, including secure input and EOF behavior, after prompt display.
+
+# Read-Host retains its original input mode, cancellation and result type.
 function Read-JobsEnterChoiceHost {
     [CmdletBinding()]
     param([Parameter(Position=0)][string]$Prompt, [switch]$AsSecureString, [switch]$MaskInput)
-    if ($AsSecureString -or $MaskInput -or -not (Test-JobsEnterChoiceColor) -or @((Get-JobsEnterChoiceParts $Prompt) | Where-Object { $_.Color }).Count -eq 0) {
+    if ($Host.Name -ne 'ConsoleHost' -or -not $Prompt) {
         return (Read-Host @PSBoundParameters)
     }
     Write-JobsEnterChoiceText ($Prompt + ': ') -NoNewline
-    return (Read-Host)
+    $null = $PSBoundParameters.Remove('Prompt')
+    return (Read-Host @PSBoundParameters)
 }
 
 
@@ -328,9 +317,9 @@ $CodeRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../代码'))
 $DeployRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $ServerRoot = Join-Path $CodeRoot '后端/后端代码'
 $LogFile = Join-Path $ServerRoot ('.runtime/logs/deploy-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
-$GoVersion = 'go1.27.3'
 $GoExe = ''
-$DeployMode = ''; $CloudflaredExe = ''; $LocalUrl = ''
+$DeployMode = ''; $CloudflaredExe = ''; $LocalUrl = ''; $LanAddress = ''; $LanPort = 0
+$DebugCaDirectory = ''; $DebugTlsStage = ''; $DebugTlsDirectory = ''
 $OwnServer = $null; $OwnTunnel = $null
 $OriginLock = $null
 # 打印自述并等待执行确认。
@@ -823,9 +812,11 @@ function Restore-DependencyCache([string]$Root) {
 
 function Show-Intro {
     Write-Host "知序服务 | Windows 部署" -ForegroundColor Red
-    Write-JobsEnterChoiceText '1、自述回车后fzf选择本地部署＋内网穿透或服务器部署，Esc取消。' -ForegroundColor Blue
+    $intro = '1、自述回车后选择本地部署或服务器部署。本地默认仅本机／模拟器，另可选择局域网或临时公网穿透。'
+    if (Test-JobsEnterChoiceColor) { Write-Host $intro -ForegroundColor Blue }
+    else { Write-Host $intro }
     Write-Host '静态锁仅Bootstrap；选模式后查官方最新稳定Go/fzf，本地另查cloudflared；摘要及健康通过后采用项目外版本缓存。' -ForegroundColor Blue
-    Write-Host '本地模式为Demo：模拟支付，登录页公开本次真实测试账号密码；服务器模式关闭Demo、不公开凭据。'
+    Write-Host '默认回环和局域网不启动隧道。临时公网穿透为Demo，服务器部署只运行后端。'
     Write-Host '2、记录部署原点，再写 .runtime、data 和项目外专属缓存；原.tools只读复用，专属新缓存按原点撤回，不改全局PATH、系统服务或防火墙。'
     Write-Host '3、编译成功后在当前窗口运行；Ctrl+C停止，业务数据保留。'
     Write-Host '4、Go模块默认goproxy.cn，失败回退官方；GOPROXY可覆盖，仅当前进程生效。'
@@ -864,17 +855,22 @@ function Ensure-Go {
     $discovered = Get-Command go -ErrorAction SilentlyContinue
     if ($discovered -and (Test-Go $discovered.Source)) { return }
     if ($discovered) { Write-Host "现有Go未通过Bootstrap最低版本与健康检查；保留系统安装，改用项目外引导SDK。" }
-    $legacyGo = Join-Path $ServerRoot ".tools/$GoVersion/bin/go.exe"
+    $manifest = Join-Path $DeployRoot 'deploy-tools.lock.tsv'
+    if (-not (Test-Path -LiteralPath $manifest -PathType Leaf) -or ((Get-Item -LiteralPath $manifest).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '缺少可信 Go 引导锁清单。' }
+    $goRows = @(Import-Csv -LiteralPath $manifest -Delimiter "`t" | Where-Object { $_.tool -ceq 'go' -and $_.os -ceq 'windows' -and $_.arch -ceq $arch })
+    if ($goRows.Count -ne 1) { throw 'Go 引导锁缺少当前架构的唯一有效归档。' }
+    $record = $goRows[0]
+    $version = $record.version
+    $archive = $record.filename
+    $sha = $record.sha256
+    $uri = $record.url
+    if ($version -cnotmatch '^[0-9]+[.][0-9]+[.][0-9]+$' -or $record.kind -cne 'zip' -or
+        $archive -cne "go$version.windows-$arch.zip" -or $uri -cne "https://go.dev/dl/$archive" -or
+        $sha -cnotmatch '^[a-f0-9]{64}$') { throw 'Go 引导锁的版本、文件、SHA256 或官方来源不匹配。' }
+    $legacyGo = Join-Path $ServerRoot ".tools/go$version/bin/go.exe"
     if (Test-Go $legacyGo) { return } # 只读复用旧工程SDK，不迁移。
-    $localGo = Join-Path $DependencyCacheRoot ".tools/go/windows-$arch/$($GoVersion.Substring(2))/bin/go.exe"
+    $localGo = Join-Path $DependencyCacheRoot ".tools/go/windows-$arch/$version/bin/go.exe"
     if (Test-Go $localGo) { return }
-    $architecture = Get-ToolArchitecture
-    switch ($architecture) {
-        'amd64' { $archive = "$GoVersion.windows-amd64.zip"; $sha = 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff' }
-        'arm64' { $archive = "$GoVersion.windows-arm64.zip"; $sha = 'c507872ff21f8a7cd3c1c217b059c6f7271a4a9d8e692810ef9dd3e1f601197c' }
-        default { throw '仅支持64位x64和ARM64 Windows。' }
-    }
-    $uri = "https://go.dev/dl/$archive"
     $destination = Join-Path $DependencyCacheRoot ".tools/$archive"
     Write-Host "来源 | Go SDK | $uri -> $destination" -ForegroundColor Cyan
     Write-Host '按已确认模式准备本地Go，不更改系统安装。'
@@ -884,7 +880,7 @@ function Ensure-Go {
         Receive-Dependency $uri $destination
     } finally { [Net.ServicePointManager]::SecurityProtocol = $previousTls }
     if ((Get-FileHash $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) { throw '下载摘要不匹配，未解压。' }
-    $target = Join-Path $DependencyCacheRoot ".tools/go/windows-$arch/$($GoVersion.Substring(2))"
+    $target = Join-Path $DependencyCacheRoot ".tools/go/windows-$arch/$version"
     if (Test-Path $target) { throw 'SDK目录存在但不健康；保留原目录，移走后重试。' }
     $stage = Join-Path $DependencyCacheRoot ('.tools/sdk-stage-' + [guid]::NewGuid().ToString('N'))
     Expand-Archive -LiteralPath $destination -DestinationPath $stage
@@ -918,7 +914,7 @@ function Configure-Server {
     $existingConfig = Get-Item -Force -LiteralPath $config -ErrorAction SilentlyContinue
     if ($existingConfig -and ($existingConfig.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '拒绝读取或写入链接配置。' }
     if (-not (Test-Path $config)) {
-        $listen = Read-Host '监听地址 [127.0.0.1:8080]'
+        $listen = if ($DeployMode -eq 'lan') { "127.0.0.1:$LanPort" } else { Read-JobsEnterChoiceHost '监听地址 [127.0.0.1:8080]' }
         if (-not $listen) { $listen = '127.0.0.1:8080' }
         $admin = Read-Password '管理员admin密码（至少12字符）'
         $customer = Read-Password '客户customer密码（至少12字符）'
@@ -938,7 +934,7 @@ function Configure-Server {
         $admin = $null; $customer = $null; $database = $null; $lines = $null
     }
     if ((Get-Item -LiteralPath $config).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '拒绝符号链接配置。' }
-    $allowed = @('APP_ENV','LISTEN_ADDR','ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','DATABASE_URL','CORS_ORIGINS','GOPROXY','PUBLIC_BASE_URL')
+    $allowed = @('APP_ENV','LISTEN_ADDR','ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','DATABASE_URL','CORS_ORIGINS','GOPROXY','PUBLIC_BASE_URL','JOBS_IM_BASE_URL','JOBS_IM_HOST_CHAT_TOKEN','SHOP_PAYMENT_QR')
     foreach ($line in [IO.File]::ReadAllLines($config)) {
         if (-not $line -or $line.StartsWith('#')) { continue }
         $pair = $line.Split(@('='),2)
@@ -959,8 +955,7 @@ function Build-Server {
     Write-Host "来源 | Go依赖 | $source | go.mod/go.sum固定版本 | 缓存 $env:GOMODCACHE"
     Push-Location $ServerRoot
     try {
-        Build-LockedModule $ServerRoot (Join-Path $ServerRoot '.runtime/bin/server.next.exe') './cmd/server'
-        if ($LASTEXITCODE -ne 0) { throw '编译失败，原程序与数据保留。' }
+        Build-LockedModule $ServerRoot (Join-Path $ServerRoot '.runtime/bin/server.next.exe') './cmd/server' '后端'
         Move-Item -Force -LiteralPath (Join-Path $ServerRoot '.runtime/bin/server.next.exe') -Destination (Join-Path $ServerRoot '.runtime/bin/server.exe')
     } finally { Pop-Location }
 }
@@ -973,8 +968,7 @@ function Build-AccessQr {
     try {
         Push-Location (Join-Path $DeployRoot '公共组件/地址二维码')
         try {
-            Build-LockedModule (Join-Path $DeployRoot '公共组件/地址二维码') "$QrBinary.next.exe" '.'
-            if ($LASTEXITCODE -ne 0) { throw '辅助工具编译失败。' }
+            Build-LockedModule (Join-Path $DeployRoot '公共组件/地址二维码') "$QrBinary.next.exe" '.' '二维码工具'
         } finally { Pop-Location }
         Move-Item -LiteralPath "$QrBinary.next.exe" -Destination $QrBinary -Force
         New-Item -ItemType Directory -Path $QrOutput | Out-Null
@@ -991,17 +985,24 @@ function Expire-AccessQr {
     }
 }
 # 仅编码访问URL；纯文本终端使用离线HTML/SVG/PNG兜底。
-function Show-AccessQr([string]$BaseUrl,[string]$Title) {
+function Show-AccessQr([string]$BaseUrl,[string]$Title,[string]$UserLabel = '用户端（复制下方整行）') {
     $base = $BaseUrl.TrimEnd('/')
-    Write-Host "用户端（复制整行）`n$base/client/"
-    Write-Host "管理端（复制整行）`n$base/admin/"
-    if (-not $script:QrReady) { return }
+    Write-AccessUrl $UserLabel "$base/client/"
+    Write-AccessUrl '管理端（复制下方整行）' "$base/admin/"
+    if (-not $script:QrReady -or ([uri]$base).IsLoopback -or ([uri]$base).Host -eq '0.0.0.0') { return }
     try {
         $qrArgs = @('--output-dir',$QrOutput,'--title',$Title,'--entry',"用户端|$base/client/",'--entry',"管理端|$base/admin/",'--terminal-width','0')
         if (Test-Path -LiteralPath (Join-Path $QrOutput 'index.html')) { Expire-AccessQr }
         & $QrBinary @qrArgs
         if ($LASTEXITCODE -ne 0) { throw '二维码参数或写入失败。' }
     } catch { Expire-AccessQr; Write-Host '警告：二维码未生成；原URL仍可复制，服务继续运行。' -ForegroundColor Yellow }
+}
+function Write-AccessUrl([string]$Label,[string]$Url) {
+    Write-Host $Label
+    if (-not [Console]::IsOutputRedirected -and $Host.UI.SupportsVirtualTerminal -and -not (Test-Path Env:NO_COLOR) -and $env:TERM -ne 'dumb') {
+        [Console]::Write(([char]27).ToString() + '[1;32;4m')
+        try { Write-Host $Url } finally { [Console]::Write(([char]27).ToString() + '[0m') }
+    } else { Write-Host $Url }
 }
 # 外部入口需显式配置；回环地址明确标注不能用手机访问。
 function Show-ServerAccess {
@@ -1011,7 +1012,8 @@ function Show-ServerAccess {
         $port = ($env:LISTEN_ADDR -split ':')[-1]
         if ($port -match '^\d+$') {
             Write-Host '仅本机：回环地址不能供手机扫码访问；请配置PUBLIC_BASE_URL为实际HTTPS域名后重新部署。'
-            Show-AccessQr "http://127.0.0.1:$port" '知序｜仅本机访问（手机不可用）'
+            Write-AccessUrl '仅本机｜用户端' "http://127.0.0.1:$port/client/"
+            Write-AccessUrl '仅本机｜管理端' "http://127.0.0.1:$port/admin/"
         }
     }
 }
@@ -1049,7 +1051,12 @@ function Test-LocalTool([string]$Name,[string]$Candidate) {
         if ($Name -eq 'fzf') { $help = & $Candidate --help 2>$null; $flag = '--accept-nth' }
         else { $help = & $Candidate tunnel --help 2>$null; $flag = '--url' }
         if ($LASTEXITCODE -ne 0 -or -not (($help -join "`n").Contains($flag))) { return $false }
-        if ($Name -eq 'cloudflared' -and (-not (($help -join "`n").Contains('--config')) -or -not (($help -join "`n").Contains('--no-autoupdate')))) { return $false }
+        if ($Name -eq 'cloudflared') {
+            $helpText = $help -join "`n"
+            foreach ($requiredFlag in @('--config','--no-autoupdate','--origin-ca-pool')) {
+                if (-not $helpText.Contains($requiredFlag)) { return $false }
+            }
+        }
         return $true
     } catch { return $false }
     finally { if ($Name -eq 'fzf') { foreach ($key in $probeKeys) { [Environment]::SetEnvironmentVariable($key,$probeEnvironment[$key],'Process') } } }
@@ -1101,9 +1108,8 @@ function Ensure-LocalTool([string]$Name) {
     if (-not (Test-LocalTool $Name $local)) { throw '工具发布复检失败。' }
     return $local
 }
-# fzf接收UTF8显示文本，仅输出local/server内部ID；局部编码和选项随后恢复。
-function Select-DeploymentMode {
-    $fzf = Ensure-LocalTool 'fzf'
+# fzf接收UTF8显示文本；局部编码和选项随后恢复。
+function Select-DeploymentOption([string]$Fzf,[string]$Prompt,[string[]]$Choices) {
     $savedOutput = $OutputEncoding
     $savedConsoleInput = [Console]::InputEncoding
     $savedConsoleOutput = [Console]::OutputEncoding
@@ -1116,7 +1122,7 @@ function Select-DeploymentMode {
         [Console]::InputEncoding = $utf8
         [Console]::OutputEncoding = $utf8
         $env:FZF_DEFAULT_OPTS = ''; $env:FZF_DEFAULT_OPTS_FILE = ''; $env:FZF_DEFAULT_COMMAND = ''
-        $selected = @("local`t本地部署＋内网穿透（免费临时HTTPS）", "server`t服务器部署（仅运行后端）") | & $fzf --height=45% --layout=reverse --border --no-multi "--delimiter=`t" --with-nth=2 --accept-nth=1 '--prompt=部署方式 > ' '--header=回车选择；Esc取消，不启动后端'
+        $selected = $Choices | & $Fzf --height=45% --layout=reverse --border --no-multi "--delimiter=`t" --with-nth=2 --accept-nth=1 "--prompt=$Prompt > " '--header=回车选择；Esc取消，不启动后端'
         $selectorCode = $LASTEXITCODE
     } finally {
         $OutputEncoding = $savedOutput
@@ -1124,18 +1130,58 @@ function Select-DeploymentMode {
         [Console]::OutputEncoding = $savedConsoleOutput
         $env:FZF_DEFAULT_OPTS = $savedOpts; $env:FZF_DEFAULT_OPTS_FILE = $savedOptsFile; $env:FZF_DEFAULT_COMMAND = $savedCommand
     }
-    if ($selectorCode -eq 1 -or $selectorCode -eq 130) { throw '已取消；未准备Go、改配置或启动后端。' }
+    if ($selectorCode -eq 1 -or $selectorCode -eq 130) { throw [OperationCanceledException]::new('已取消；未准备Go、改配置或启动后端。') }
     if ($selectorCode -ne 0) { throw "fzf失败（$selectorCode），未启动业务。" }
     if (@($selected).Count -ne 1 -or $selected -isnot [string]) { throw '选择结果必须为单一内部ID。' }
-    if ($selected -ceq 'local') { $script:DeployMode = 'local' }
-    elseif ($selected -ceq 'server') { $script:DeployMode = 'server' }
-    else { throw '选择结果为空、多行或不受支持；未启动业务。' }
+    return $selected
+}
+function Get-PrivateLanAddresses {
+    Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred -ErrorAction Stop | ForEach-Object {
+        if ($_.IPAddress -match '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)') { $_.IPAddress }
+    } | Sort-Object -Unique
+}
+function Confirm-LanAccess([string]$Fzf) {
+    $addresses = @(Get-PrivateLanAddresses)
+    if (-not $addresses.Count) { throw '局域网调试未启动：找不到本机接口已分配的私网 IPv4。' }
+    $script:LanAddress = if ($addresses.Count -eq 1) { $addresses[0] } else { Select-DeploymentOption $Fzf '选择和手机同网的 IPv4' @($addresses | ForEach-Object { "$_`t$_" }) }
+    if ($addresses -cnotcontains $LanAddress) { throw '所选地址未分配给本机接口。' }
+    $config = Join-Path $ServerRoot '.runtime/config.env'
+    Assert-PlainPath $config
+    $portText = '8080'
+    if (Test-Path -LiteralPath $config -PathType Leaf) {
+        $listenLine = Get-Content -LiteralPath $config | Where-Object { $_.StartsWith('LISTEN_ADDR=') } | Select-Object -Last 1
+        if ($listenLine) { $portText = ($listenLine -split ':')[-1] }
+    }
+    $port = 0
+    if ($portText -notmatch '^\d{1,5}$' -or -not [int]::TryParse($portText,[ref]$port) -or $port -lt 1 -or $port -gt 65535) { throw '局域网调试端口必须为1至65535。' }
+    $script:LanPort = $port
+    Write-Host "本轮仅在私网地址 ${LanAddress}:$LanPort 提供 HTTPS 调试入口；请使用可信网络和合成资料。"
+    Write-TerminalLifetimeNotice
+    $answer = Read-JobsEnterChoiceHost '确认本次仅局域网访问，直接回车继续；其它输入取消'
+    if ($null -eq $answer -or $answer.Length -ne 0) { throw [OperationCanceledException]::new('已取消局域网部署。') }
+}
+function Select-DeploymentMode {
+    $fzf = Ensure-LocalTool 'fzf'
+    $selected = Select-DeploymentOption $fzf '部署方式' @("local`t本地部署", "server`t服务器部署（仅运行后端）")
+    switch -CaseSensitive ($selected) {
+        'server' { $script:DeployMode = 'server' }
+        'local' {
+            $scope = Select-DeploymentOption $fzf '本地访问范围' @("private`t仅本机／模拟器（默认）", "lan`t同一 Wi-Fi 真机调试（局域网）", "quick`t临时公网穿透（另行确认公开）")
+            switch -CaseSensitive ($scope) {
+                'private' { $script:DeployMode = 'private' }
+                'lan' { Confirm-LanAccess $fzf; $script:DeployMode = 'lan' }
+                'quick' { $script:DeployMode = 'local' }
+                default { throw '无法识别本地访问范围，未启动业务。' }
+            }
+        }
+        default { throw '无法识别部署方式，未启动业务。' }
+    }
     Write-Host "部署模式 | $DeployMode"
 }
 # 计划与检查仅读取路径和平台，不创建日志或联网。
 function Show-Plan {
-    Write-JobsEnterChoiceText '计划：自述回车 -> Bootstrap fzf -> 两模式选择 -> 官方最新稳定工具核验 -> 业务依赖更新报告 -> 密码配置/只读锁构建。'
-    Write-Host '本地：DEMO_MODE=1、PAYMENT_MODE=mock，登录页公开测试账号密码；production + loopback + 同源，后端健康后建立Cloudflare Quick随机HTTPS；公网前另确认。'
+    Write-Host '计划：自述回车 -> Bootstrap fzf -> 两模式选择 -> 官方最新稳定工具核验 -> 业务依赖更新报告 -> 密码配置/只读锁构建。'
+    Write-Host '本地默认回环仅供本机／模拟器，不生成二维码。局域网须确认本机私网地址，健康后显示手机网页、API及二维码；两者均不使用隧道。临时公网穿透须另选并确认。'
     Write-Host '服务器：DEMO_MODE=0、不公开凭据；保留原配置，仅运行后端；不建立隧道。'
     Write-Host '静态锁部署/deploy-tools.lock.tsv仅作Bootstrap；正常选模式后查官方最新Go/fzf，本地另查cloudflared。已有工具须健康且版本达标，显式旧路径停止；下载验摘要后采用项目外版本缓存。'
     Write-Host '官方最新无对应原生资产时只接受显式指定且已验证的同平台新版本，否则停止，不混用架构。业务依赖只报告当前模块路径更新，独立回归后另行更新；客户端SDK不由后端部署升级。'
@@ -1152,15 +1198,24 @@ function Write-TerminalLifetimeNotice {
 # 两模式显式设置Demo开关；本地模拟支付，只覆盖本次进程环境，不覆盖已有文件。
 function Prepare-SelectedMode {
     $env:DEMO_MODE = '0'
-    if ($DeployMode -ne 'local') { return }
+    Remove-Item Env:LAN_DEBUG_HTTP,Env:LAN_DEBUG_HTTPS,Env:LOCAL_TLS_CERT,Env:LOCAL_TLS_KEY,Env:LOCAL_DEBUG_PASSWORDS -ErrorAction SilentlyContinue
+    if ($DeployMode -eq 'lan') {
+        if (@(Get-PrivateLanAddresses) -cnotcontains $LanAddress) { throw '所选私网地址在确认后变化，请重新运行。' }
+        $env:APP_ENV = 'production'; $env:PAYMENT_MODE = 'mock'; $env:CORS_ORIGINS = ''; $env:LAN_DEBUG_HTTPS = '1'
+        $env:LISTEN_ADDR = "${LanAddress}:$LanPort"
+        $script:LocalUrl = "https://$env:LISTEN_ADDR"
+        return
+    }
+    if ($DeployMode -notin @('local','private')) { return }
     $env:DEMO_MODE = '1'
     $env:PAYMENT_MODE = 'mock'
-    $script:CloudflaredExe = Ensure-LocalTool 'cloudflared'
     $portText = ($env:LISTEN_ADDR -split ':')[-1]
     $portNumber = 0
     if (-not [int]::TryParse($portText,[ref]$portNumber) -or $portNumber -lt 1 -or $portNumber -gt 65535) { throw '本地监听端口必须为1至65535。' }
     $env:APP_ENV = 'production'; $env:LISTEN_ADDR = "127.0.0.1:$portNumber"; $env:CORS_ORIGINS = ''
-    $script:LocalUrl = "http://$env:LISTEN_ADDR"
+    $script:LocalUrl = "https://$env:LISTEN_ADDR"
+    if ($DeployMode -eq 'private') { Write-TerminalLifetimeNotice; return }
+    $script:CloudflaredExe = Ensure-LocalTool 'cloudflared'
     Write-Host '当前为Demo：登录页公开管理员和客户测试账号密码，可复制；支付为模拟成功。仅使用专用演示账户和合成数据。'
     Write-Host '本次将创建可公网访问的临时HTTPS入口；必须使用非默认账户密码和合成测试数据。' -ForegroundColor Yellow
     Write-Host '不改系统代理、防火墙、电源、自启。Ctrl+C撤回本次入口，保留数据；网址重建会变化。'
@@ -1170,6 +1225,36 @@ function Prepare-SelectedMode {
 # Windows CreateProcess参数引用，兼容中文、空格、反斜杠及双引号。
 function ConvertTo-NativeArgument([string]$Value) {
     return '"' + [regex]::Replace([regex]::Replace($Value,'(\\*)"','$1$1\"'),'(\\+)$','$1$1') + '"'
+}
+# 仅给确认后的本地模式签发会话证书，根目录沿用运行资料的原点清单。
+function Initialize-DebugTls {
+    if ($DeployMode -notin @('private','lan','local')) { return }
+    if (-not (Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue)) { throw '严格核验本地 HTTPS 需要 curl.exe。' }
+    $script:DebugCaDirectory = Join-Path $ServerRoot '.runtime/local-https-ca'
+    $script:DebugTlsStage = Join-Path $ServerRoot ('.runtime/tls-session-' + [guid]::NewGuid().ToString('N'))
+    Assert-PlainPath $DebugCaDirectory
+    Assert-PlainPath $DebugTlsStage
+    $null = New-Item -ItemType Directory -Path $DebugTlsStage
+    Protect-Origin $DebugTlsStage
+    $script:DebugTlsDirectory = Join-Path $DebugTlsStage 'session'
+    $caSource = $DebugCaDirectory
+    if (-not (Test-Path -LiteralPath $caSource)) { $caSource = Join-Path $DebugTlsStage 'root.pending' }
+    $arguments = @('-prepare-debug-tls',$DebugTlsDirectory,'-local-ca-dir',$caSource)
+    if ($DeployMode -eq 'lan') { $arguments += @('-lan-ip',$LanAddress) }
+    & (Join-Path $ServerRoot '.runtime/bin/server.exe') @arguments
+    if ($LASTEXITCODE -ne 0) { throw '本地 HTTPS 证书准备失败。' }
+    if ($caSource -cne $DebugCaDirectory) {
+        Protect-Origin $caSource
+        [IO.Directory]::Move($caSource,$DebugCaDirectory)
+    }
+    $env:LOCAL_TLS_CERT = Join-Path $DebugTlsDirectory 'server.pem'
+    $env:LOCAL_TLS_KEY = Join-Path $DebugTlsDirectory 'server.key'
+}
+function Clear-DebugTls {
+    if ($DebugTlsStage -and (Test-Path -LiteralPath $DebugTlsStage)) {
+        Assert-PlainPath $DebugTlsStage
+        Remove-Item -LiteralPath $DebugTlsStage -Recurse -Force
+    }
 }
 # 捕获本次Process对象和独立日志，不按进程名或端口杀进程。
 function Start-OwnedProcess([string]$File,[string[]]$Arguments,[string]$Prefix) {
@@ -1197,32 +1282,66 @@ function Stop-OwnedProcesses {
 function Test-LocalPort {
     $client = New-Object Net.Sockets.TcpClient
     try {
-        $pending = $client.BeginConnect('127.0.0.1',[int](($env:LISTEN_ADDR -split ':')[-1]),$null,$null)
+        $address = [uri]$LocalUrl
+        $pending = $client.BeginConnect($address.Host,$address.Port,$null,$null)
         if (-not $pending.AsyncWaitHandle.WaitOne(1000)) { return $false }
         $client.EndConnect($pending)
         return $true
     } catch { return $false }
     finally { $client.Close() }
 }
-# 后端健康且本次进程仍活着，才启动隧道；任一退出回收另一进程。
-function Start-LocalTunnel {
+function Test-LocalHttps([string]$Path,[int]$TimeoutMs) {
+    try {
+        $curl = (Get-Command curl.exe -CommandType Application -ErrorAction Stop).Source
+        $ca = Join-Path $DebugCaDirectory 'root-ca.pem'
+        $seconds = [string][Math]::Ceiling($TimeoutMs / 1000)
+        $code = & $curl --disable --noproxy '*' --fail --silent --connect-timeout 1 --max-time $seconds --cacert $ca --output NUL --write-out '%{http_code}' "$LocalUrl$Path" 2>$null
+        return $LASTEXITCODE -eq 0 -and $code -eq '200'
+    } catch { return $false }
+}
+# 验证本轮后端及监听，才显示访问地址或启动可选穿透。
+function Start-HealthyLocalServer {
     if (Test-LocalPort) { throw '本地端口已被占用；未复用、停止或公开该服务。' }
-    $serverPrefix = "$LogFile.server"; $tunnelPrefix = "$LogFile.tunnel"
+    $serverPrefix = "$LogFile.server"
     $script:OwnServer = Start-OwnedProcess (Join-Path $ServerRoot '.runtime/bin/server.exe') @() $serverPrefix
     $healthy = $false
     for ($attempt=0; $attempt -lt 30; $attempt++) {
         $OwnServer.Refresh()
         if ($OwnServer.HasExited) { throw "本次后端已退出；见 $serverPrefix.stderr.log" }
-        try { $null = Invoke-WebRequest -Uri "$LocalUrl/healthz" -UseBasicParsing -TimeoutSec 1; $healthy = $true } catch { $healthy = $false }
+        $healthy = Test-LocalHttps '/healthz' 1000
         if ($healthy) {
             $OwnServer.Refresh()
-            if ($OwnServer.HasExited) { throw '健康响应时本次后端已退出，未启动隧道。' }
+            if ($OwnServer.HasExited) { throw '健康响应时本次后端已退出。' }
             break
         }
         Start-Sleep -Seconds 1
     }
     if (-not $healthy) { throw "后端健康检查超时；见 $serverPrefix.stderr.log" }
+    Remove-Item -LiteralPath $env:LOCAL_TLS_KEY -Force
     Write-Host "后端健康 | $LocalUrl | 本次PID $($OwnServer.Id)"
+    $publicCa = Join-Path $DebugTlsDirectory 'root-ca.cer'
+    Write-Host ('首次在浏览器或手机使用前请信任本部署专用根证书｜' + $publicCa)
+    Write-Host ('根证书 SHA-256｜' + (Get-FileHash -LiteralPath $publicCa -Algorithm SHA256).Hash)
+}
+function Start-LocalDebug {
+    Start-HealthyLocalServer
+    if ($DeployMode -eq 'lan') {
+        if (-not (Test-LocalHttps '/client/' 4000)) { throw '用户端页面无法访问，未公布手机调试地址。' }
+        Write-Host '同一 Wi-Fi 真机调试｜手机和部署主机连接同一网络，使用本轮实际地址。'
+        Show-AccessQr $LocalUrl '知序｜同一 Wi-Fi 真机调试' '手机浏览器｜用户端（复制下方整行）'
+        Write-AccessUrl 'Flutter 真机｜API_BASE_URL（复制下方整行）' "$LocalUrl/api/v1"
+    } else {
+        Write-AccessUrl '仅本机／模拟器｜用户端（复制下方整行）' "$LocalUrl/client/"
+        Write-AccessUrl '仅本机／模拟器｜API_BASE_URL（复制下方整行）' "$LocalUrl/api/v1"
+    }
+    Write-TerminalLifetimeNotice
+    while (-not $OwnServer.WaitForExit(1000)) { }
+    if ($OwnServer.ExitCode -ne 0) { throw "服务退出码 $($OwnServer.ExitCode)" }
+}
+# 经显式确认且后端验证通过后，始终只为本轮进程建立隧道。
+function Start-LocalTunnel {
+    Start-HealthyLocalServer
+    $tunnelPrefix = "$LogFile.tunnel"
     $quickConfig = Join-Path $ServerRoot ('.runtime/logs/quick-config-' + [guid]::NewGuid().ToString('N') + '.yml')
     $quickStream = [IO.File]::Open($quickConfig,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
     try { $emptyMap = [Text.Encoding]::UTF8.GetBytes("{}`n"); $quickStream.Write($emptyMap,0,$emptyMap.Length) } finally { $quickStream.Dispose() }
@@ -1230,7 +1349,7 @@ function Start-LocalTunnel {
     foreach ($item in Get-ChildItem Env:TUNNEL_*) { $tunnelEnvironment[$item.Name] = $item.Value }
     try {
         foreach ($key in $tunnelEnvironment.Keys) { Remove-Item -LiteralPath "Env:$key" -ErrorAction Stop }
-        $script:OwnTunnel = Start-OwnedProcess $CloudflaredExe @('tunnel','--config',$quickConfig,'--no-autoupdate','--url',$LocalUrl) $tunnelPrefix
+        $script:OwnTunnel = Start-OwnedProcess $CloudflaredExe @('tunnel','--config',$quickConfig,'--no-autoupdate','--url',$LocalUrl,'--origin-ca-pool',(Join-Path $DebugCaDirectory 'root-ca.pem')) $tunnelPrefix
     } finally { foreach ($key in $tunnelEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key,$tunnelEnvironment[$key],'Process') } }
     $deadline = 45
     if ($env:TUNNEL_START_TIMEOUT) {
@@ -1313,9 +1432,8 @@ function Prepare-DependencyResolver {
     $mod = Join-Path $DependencyRunDir 'resolver.mod'
     Copy-Item -LiteralPath (Join-Path $source 'go.mod') -Destination $mod
     $oldWork = $env:GOWORK; $oldChain = $env:GOTOOLCHAIN
-    try { $env:GOWORK='off'; $env:GOTOOLCHAIN='local'; Push-Location $source
-        try { & $GoExe build -mod=readonly "-modfile=$mod" -trimpath -o $DependencyResolver .; if ($LASTEXITCODE -ne 0) { throw '依赖查询器构建失败，未修改源模块锁。' } }
-        finally { Pop-Location }
+    try { $env:GOWORK='off'; $env:GOTOOLCHAIN='local'
+        Invoke-TimedGoBuild '版本解析器' $source @('-mod=readonly',"-modfile=$mod",'-trimpath','-o',$DependencyResolver,'.')
     } finally { $env:GOWORK=$oldWork; $env:GOTOOLCHAIN=$oldChain }
 }
 # 查询失败只有75属于可重试网络；其它错误必须停止，不静默回退旧锁。
@@ -1396,8 +1514,56 @@ function Prepare-LatestDependencies {
     if ($DeployMode -eq 'local') { $script:CloudflaredExe = Ensure-LatestDependency 'cloudflared' }
     $script:DependencyLatestReady = $true
 }
+# 通过已拥有的进程对象等待 Go，按实际运行时间显示阶段。
+function Invoke-TimedGoBuild([string]$Stage,[string]$Source,[string[]]$BuildArguments) {
+    $logs = "$LogFile.build-" + [guid]::NewGuid().ToString('N')
+    $arguments = @('build','-buildvcs=false') + $BuildArguments
+    $quoted = ($arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $process = $null
+    try {
+        Write-Host "编译阶段｜$Stage｜开始"
+        $process = Start-Process -FilePath $GoExe -ArgumentList $quoted -WorkingDirectory $Source -NoNewWindow -PassThru -RedirectStandardOutput "$logs.stdout.log" -RedirectStandardError "$logs.stderr.log"
+        $next = 5
+        while (-not $process.WaitForExit(250)) {
+            $elapsed = [math]::Floor($clock.Elapsed.TotalSeconds)
+            if (-not [Console]::IsOutputRedirected -and $elapsed -ge $next) {
+                Write-Host "编译阶段｜$Stage｜进行中，已用 ${elapsed}s"
+                $next = $elapsed + 5
+            }
+        }
+        $elapsed = [math]::Floor($clock.Elapsed.TotalSeconds)
+        $code = $process.ExitCode
+        if ($code -ne 0) {
+            $failure = [InvalidOperationException]::new("编译阶段｜$Stage｜失败（退出码 $code），用时 ${elapsed}s；见 $logs.stderr.log")
+            $failure.Data['NativeBuildExitCode'] = $code
+            throw $failure
+        }
+        Write-Host "编译阶段｜$Stage｜完成，用时 ${elapsed}s"
+    } finally {
+        if ($null -ne $process) {
+            if (-not $process.HasExited) {
+                $stop = [Diagnostics.ProcessStartInfo]::new()
+                $stop.FileName = Join-Path $env:SystemRoot 'System32/taskkill.exe'
+                $stop.Arguments = "/PID $($process.Id) /T /F"
+                $stop.UseShellExecute = $false
+                $stop.CreateNoWindow = $true
+                $stop.RedirectStandardOutput = $true
+                $stop.RedirectStandardError = $true
+                try {
+                    $killer = [Diagnostics.Process]::Start($stop)
+                    try { $null = $killer.WaitForExit(5000) } finally { $killer.Dispose() }
+                } catch { if (-not $process.HasExited) { $process.Kill() } }
+                $null = $process.WaitForExit(5000)
+                $elapsed = [math]::Floor($clock.Elapsed.TotalSeconds)
+                Write-Host "编译阶段｜$Stage｜已取消，用时 ${elapsed}s"
+            }
+            $process.Dispose()
+        }
+    }
+}
 # 构建使用临时锁副本，结束核对源锁字节；不执行go get/tidy。
-function Build-LockedModule([string]$Source,[string]$Output,[string]$Package) {
+function Build-LockedModule([string]$Source,[string]$Output,[string]$Package,[string]$Stage) {
     $mod = Join-Path $DependencyRunDir ('build-' + [guid]::NewGuid().ToString('N') + '.mod')
     $sum = [IO.Path]::ChangeExtension($mod,'.sum')
     $originalMod = [IO.File]::ReadAllBytes((Join-Path $Source 'go.mod'))
@@ -1405,9 +1571,8 @@ function Build-LockedModule([string]$Source,[string]$Output,[string]$Package) {
     $sourceSum = Join-Path $Source 'go.sum'; $originalSum=$null
     if (Test-Path -LiteralPath $sourceSum) { $originalSum=[IO.File]::ReadAllBytes($sourceSum); [IO.File]::WriteAllBytes($sum,$originalSum) }
     $oldWork=$env:GOWORK; $oldChain=$env:GOTOOLCHAIN
-    try { $env:GOWORK='off'; $env:GOTOOLCHAIN='local'; Push-Location $Source
-        try { & $GoExe build -mod=readonly "-modfile=$mod" -trimpath -o $Output $Package; if ($LASTEXITCODE -ne 0) { throw '按锁构建失败，原程序保留。' } }
-        finally { Pop-Location }
+    try { $env:GOWORK='off'; $env:GOTOOLCHAIN='local'
+        Invoke-TimedGoBuild $Stage $Source @('-mod=readonly',"-modfile=$mod",'-trimpath','-o',$Output,$Package)
     } finally {
         $env:GOWORK=$oldWork; $env:GOTOOLCHAIN=$oldChain
         if ([Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $Source 'go.mod'))) -cne [Convert]::ToBase64String($originalMod)) { throw '源go.mod发生漂移，未采用构建结果。' }
@@ -1436,7 +1601,7 @@ function Main {
     if ($Check -and $Plan) { throw 'Check和Plan不能同时使用。' }
     if ($Check) { Write-Host '检查通过；未编译、安装或启动。'; return }
     if ($Plan) { Show-Plan; return }
-    $environmentKeys = @('APP_ENV','LISTEN_ADDR','ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','DATABASE_URL','CORS_ORIGINS','GOPROXY','DATA_DIR','ADMIN_STATIC_DIR','CLIENT_STATIC_DIR','GOTELEMETRY','GOMODCACHE','GOCACHE','CGO_ENABLED','GOTOOLCHAIN','PUBLIC_BASE_URL','DEMO_MODE','PAYMENT_MODE')
+    $environmentKeys = @('APP_ENV','LISTEN_ADDR','ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','DATABASE_URL','CORS_ORIGINS','GOPROXY','DATA_DIR','ADMIN_STATIC_DIR','CLIENT_STATIC_DIR','GOTELEMETRY','GOMODCACHE','GOCACHE','CGO_ENABLED','GOTOOLCHAIN','PUBLIC_BASE_URL','DEMO_MODE','PAYMENT_MODE','LAN_DEBUG_HTTP','LAN_DEBUG_HTTPS','LOCAL_TLS_CERT','LOCAL_TLS_KEY','LOCAL_DEBUG_PASSWORDS','JOBS_IM_BASE_URL','JOBS_IM_HOST_CHAT_TOKEN','SHOP_PAYMENT_QR')
     $savedEnvironment = @{}
     foreach ($key in $environmentKeys) { $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
     $script:OriginLock = Enter-OriginLock $ServerRoot
@@ -1453,10 +1618,17 @@ function Main {
         Prepare-SelectedMode # 本地模式工具与公网发布确认。
         Show-BusinessDependencyUpdates # 只报告现有模块路径更新，独立回归后更新。
         Build-Server # 临时modfile、readonly构建，源锁不变。
-        Build-AccessQr # 构建离线二维码，失败保留URL。
-        if ($DeployMode -eq 'local') { Start-LocalTunnel } else { Start-Server }
+        Initialize-DebugTls
+        if ($DeployMode -in @('local','lan') -or ($DeployMode -eq 'server' -and $env:PUBLIC_BASE_URL)) { Build-AccessQr }
+        switch ($DeployMode) {
+            'local' { Start-LocalTunnel }
+            'private' { Start-LocalDebug }
+            'lan' { Start-LocalDebug }
+            'server' { Start-Server }
+        }
     } finally {
         Stop-OwnedProcesses
+        try { Clear-DebugTls } catch { Write-Warning '本轮证书临时目录未能清理。' }
         Expire-AccessQr
         try { Stop-Transcript | Out-Null } catch { Write-Host '日志记录尚未启动或已结束。' }
         try { if ($script:DependencyCacheStarted) { Complete-Origin $DependencyCacheRoot '' }; if ($originStarted) { Complete-Origin $ServerRoot $env:DATABASE_URL } }
@@ -1469,7 +1641,11 @@ function Main {
         }
     }
 }
-try { Main } catch [OperationCanceledException] { Write-Host $_.Exception.Message; exit 130 } catch { Write-Host $_.Exception.Message -ForegroundColor Red; exit 1 }
+try { Main } catch [OperationCanceledException] { Write-Host $_.Exception.Message; exit 130 } catch {
+    Write-Host $_.Exception.Message -ForegroundColor Red
+    if ($_.Exception.Data.Contains('NativeBuildExitCode')) { exit [int]$_.Exception.Data['NativeBuildExitCode'] }
+    exit 1
+}
 
 # END JOBS_TERMINAL_STYLE_ORIGINAL_BODY
 } finally {

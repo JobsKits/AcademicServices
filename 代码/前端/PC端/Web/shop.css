@@ -6,4 +6,38 @@
 @media(max-width:760px){header{gap:10px;padding:12px 16px;flex-wrap:wrap}.brand{font-size:22px}header>button{margin-left:auto}nav{order:3;flex-basis:100%;justify-content:space-between;gap:0}nav a{font-size:14px;padding:10px 6px}main{padding:24px 16px 45px}.hero{grid-template-columns:1fr;gap:16px;margin-bottom:25px}.hero h1{font-size:34px;max-width:100%}.hero img{aspect-ratio:2.3}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.card img{height:115px}.card-body{padding:14px}.card h2{font-size:18px}.card-bottom{align-items:flex-start;flex-direction:column}.price{font-size:22px}dialog{padding:20px}.order{padding:17px}footer{padding:14px;font-size:14px}}
 @media(max-width:380px){.grid{grid-template-columns:1fr}.card img{height:auto;aspect-ratio:2.6}.hero h1{font-size:29px}.filters button{flex:1 1 40%}.order .row button{flex:1 1 40%}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+
+.course-facts {
+  display: grid;
+  grid-template-columns: minmax(80px, max-content) minmax(0, 1fr);
+  gap: .35rem .85rem;
+  margin-block: .8rem;
+}
+.course-facts dt { color: var(--muted); }
+.course-facts dd { margin: 0; overflow-wrap: anywhere; }
+.manual-qr {
+  display: block;
+  width: min(100%, 18rem);
+  max-height: min(52vh, 26rem);
+  margin-inline: auto;
+  object-fit: contain;
+}
+.manual-qr[hidden] { display: none; }
+.chat-order-actions {
+  border-top: 1px solid var(--line);
+  padding: .65rem 0;
+  overflow-wrap: anywhere;
+}
+.chat-order-actions .row { gap: .5rem; margin-block: .5rem; }
+.chat-order-actions form { margin-block: .5rem; }
+.chat-order-actions textarea { min-height: 3rem; }
+.chat-order-actions .remark-visibility {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 44px;
+}
+.chat-order-actions .remark-visibility input { width: auto; }
+.chat-order-error:empty { display: none; }
+.chat-order-error { color: var(--error); }
 #carousel{min-width:0}.banner-visual img{display:block}.banner-dots{display:flex;justify-content:center;gap:2px}.banner-dots button{display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;background:transparent}.banner-dots span{width:9px;height:9px;border:1px solid var(--accent);border-radius:50%;background:transparent}.banner-dots button[aria-pressed=true] span{background:var(--accent)}

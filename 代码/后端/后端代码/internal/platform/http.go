@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -36,7 +37,14 @@ type Config struct {
 	AdminPassword    string
 	CustomerPassword string
 	PaymentMode      string
+	ShopPaymentQR    string
+	JobsIMBaseURL    string
+	JobsIMHostToken  string
+	JobsIMDebugRoots *x509.CertPool
 	DemoMode         bool
+	LANDebugHTTPS    bool
+	LocalTLSCert     string
+	LocalTLSKey      string
 	SMTPHost         string
 	SMTPPort         string
 	SMTPUsername     string
@@ -47,7 +55,11 @@ type Config struct {
 
 func LoadConfig() (Config, error) {
 	c := Config{Environment: env("APP_ENV", "development"), Listen: env("LISTEN_ADDR", "127.0.0.1:8080"), DataDir: env("DATA_DIR", "./data"), DatabaseURL: os.Getenv("DATABASE_URL"), AdminStaticDir: env("ADMIN_STATIC_DIR", "./admin-web"), ClientStaticDir: env("CLIENT_STATIC_DIR", defaultClientStaticDir()), AdminPassword: env("ADMIN_PASSWORD", "demo-admin-change-me"), CustomerPassword: env("DEMO_CUSTOMER_PASSWORD", "demo-customer")}
-	c.PaymentMode = env("PAYMENT_MODE", "mock")
+	defaultPaymentMode := "mock"
+	if c.Environment == "production" || c.Environment == "debug" {
+		defaultPaymentMode = "manual"
+	}
+	c.PaymentMode = env("PAYMENT_MODE", defaultPaymentMode)
 	switch env("DEMO_MODE", "0") {
 	case "0":
 	case "1":
@@ -56,8 +68,20 @@ func LoadConfig() (Config, error) {
 	default:
 		return c, errors.New("DEMO_MODE must be 0 or 1")
 	}
-	if c.PaymentMode != "mock" && c.PaymentMode != "real" {
-		return c, errors.New("PAYMENT_MODE must be mock or real")
+	if c.PaymentMode != "mock" && c.PaymentMode != "manual" && c.PaymentMode != "real" {
+		return c, errors.New("PAYMENT_MODE must be mock, manual or real")
+	}
+	c.ShopPaymentQR = os.Getenv("SHOP_PAYMENT_QR")
+	c.JobsIMBaseURL, c.JobsIMHostToken = os.Getenv("JOBS_IM_BASE_URL"), os.Getenv("JOBS_IM_HOST_CHAT_TOKEN")
+	if err := validateJobsIMConfig(c.Environment, c.JobsIMBaseURL, c.JobsIMHostToken); err != nil {
+		return c, err
+	}
+	if path := os.Getenv("JOBS_IM_CA_FILE"); path != "" {
+		var err error
+		c.JobsIMDebugRoots, err = loadJobsIMDebugRoots(c.Environment, c.JobsIMBaseURL, path)
+		if err != nil {
+			return c, err
+		}
 	}
 	if c.DemoMode {
 		c.AdminPassword = "1234"
@@ -73,16 +97,54 @@ func LoadConfig() (Config, error) {
 			c.Origins = append(c.Origins, strings.TrimSpace(s))
 		}
 	}
-	if c.Environment != "development" && c.Environment != "test" && c.Environment != "production" {
-		return c, errors.New("APP_ENV must be development, test or production")
+	if c.Environment != "development" && c.Environment != "test" && c.Environment != "debug" && c.Environment != "production" {
+		return c, errors.New("APP_ENV must be development, test, debug or production")
+	}
+	host, _, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return c, fmt.Errorf("LISTEN_ADDR: %w", err)
+	}
+	c.LocalTLSCert, c.LocalTLSKey = os.Getenv("LOCAL_TLS_CERT"), os.Getenv("LOCAL_TLS_KEY")
+	if (c.LocalTLSCert == "") != (c.LocalTLSKey == "") {
+		return c, errors.New("LOCAL_TLS_CERT and LOCAL_TLS_KEY must be supplied together")
+	}
+	if env("LAN_DEBUG_HTTP", "0") != "0" {
+		return c, errors.New("LAN debugging requires HTTPS; use LAN_DEBUG_HTTPS and the local certificate pair")
+	}
+	switch env("LAN_DEBUG_HTTPS", "0") {
+	case "0":
+	case "1":
+		ip := net.ParseIP(host)
+		if (c.Environment != "production" && c.Environment != "debug") || c.DemoMode || strings.Contains(host, ":") || ip.To4() == nil || !ip.IsPrivate() {
+			return c, errors.New("LAN_DEBUG_HTTPS requires a non-demo production or debug listener on a private IPv4 address")
+		}
+		c.LANDebugHTTPS = true
+	default:
+		return c, errors.New("LAN_DEBUG_HTTPS must be 0 or 1")
+	}
+	if (c.Environment == "debug" || c.DemoMode && c.Environment != "test" || c.LANDebugHTTPS) && c.LocalTLSCert == "" {
+		return c, errors.New("local debugging requires an HTTPS certificate and key")
+	}
+	if c.Environment == "debug" {
+		if c.DemoMode || c.PaymentMode != "manual" || c.DatabaseURL != "" || !filepath.IsAbs(c.DataDir) || c.ShopPaymentQR != "" {
+			return c, errors.New("debug requires a dedicated absolute DATA_DIR, manual payment and no production database or payment QR")
+		}
+		if !(host == "localhost" || net.ParseIP(host).IsLoopback() || c.LANDebugHTTPS) {
+			return c, errors.New("debug listener must be loopback or an explicitly selected private IPv4 address")
+		}
+		if c.JobsIMBaseURL == "" {
+			return c, errors.New("debug requires the independently started JobsIM loopback service")
+		}
+		if !validDebugCredentials(c.AdminPassword, c.CustomerPassword) || len(c.Origins) != 0 {
+			return c, errors.New("debug requires distinct temporary passwords of at least 12 characters and same-origin browser access")
+		}
+		// A joint debug run uses synthetic accounts and never delivers real email.
+		c.SMTPHost = ""
 	}
 	if c.Environment == "production" {
 		minimumPasswordLength := 12
-		if os.Getenv("LOCAL_DEBUG_PASSWORDS") == "1" {
-			host, _, err := net.SplitHostPort(c.Listen)
-			if err == nil && net.ParseIP(host).IsLoopback() {
-				minimumPasswordLength = 4
-			}
+		if os.Getenv("LOCAL_DEBUG_PASSWORDS") == "1" && net.ParseIP(host).IsLoopback() {
+			minimumPasswordLength = 4
 		}
 		if (!c.DemoMode && (utf8.RuneCountInString(c.AdminPassword) < minimumPasswordLength || c.AdminPassword == "demo-admin-change-me")) || utf8.RuneCountInString(c.CustomerPassword) < minimumPasswordLength || c.CustomerPassword == "demo-customer" || c.AdminPassword == c.CustomerPassword {
 			return c, fmt.Errorf("production requires distinct ADMIN_PASSWORD and DEMO_CUSTOMER_PASSWORD, at least %d characters, and no demo defaults", minimumPasswordLength)
@@ -93,10 +155,12 @@ func LoadConfig() (Config, error) {
 			}
 		}
 	}
-	if _, _, e := net.SplitHostPort(c.Listen); e != nil {
-		return c, fmt.Errorf("LISTEN_ADDR: %w", e)
-	}
 	return c, nil
+}
+
+func validDebugCredentials(adminPassword, buyerPassword string) bool {
+	return utf8.RuneCountInString(adminPassword) >= 12 && utf8.RuneCountInString(buyerPassword) >= 12 &&
+		adminPassword != "demo-admin-change-me" && buyerPassword != "demo-customer" && adminPassword != buyerPassword
 }
 func env(k, d string) string {
 	if v := os.Getenv(k); v != "" {
@@ -165,6 +229,17 @@ func NewAPI(engine *Engine, c Config) *API {
 	}
 	if c.PaymentMode != "" {
 		engine.PaymentMode = c.PaymentMode
+	} else if c.Environment == "production" || c.Environment == "debug" {
+		engine.PaymentMode = "manual"
+	}
+	engine.shopIsolatedDemo = c.DemoMode || c.LANDebugHTTPS && c.Environment != "debug"
+	if engine.shopIsolatedDemo {
+		engine.JobsIM = nil
+	} else if c.JobsIMBaseURL != "" && c.JobsIMHostToken != "" {
+		engine.JobsIM = newJobsIMBridge(c.JobsIMBaseURL, c.JobsIMHostToken)
+		if c.JobsIMDebugRoots != nil {
+			engine.JobsIM.trustDebugCA(c.JobsIMDebugRoots)
+		}
 	}
 	a := &API{engine: engine, config: c, credentials: map[string]credential{}, sessions: map[string]session{}, rates: map[string]loginRate{}, emailCodes: map[string]emailChallenge{}, emailRates: map[string]loginRate{}}
 	a.sendEmail = a.deliverEmail
@@ -379,7 +454,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !allowed {
 			parsed, err := url.Parse(origin)
 			loopback := err == nil && (parsed.Hostname() == "localhost" || net.ParseIP(parsed.Hostname()).IsLoopback())
-			allowed = err == nil && parsed.Host == r.Host && parsed.User == nil && parsed.Path == "" && parsed.RawQuery == "" && parsed.Fragment == "" && (parsed.Scheme == "https" || parsed.Scheme == "http" && (a.config.Environment != "production" || loopback))
+			allowHTTP := a.config.LocalTLSCert == "" && r.TLS == nil && (a.config.Environment != "production" || loopback)
+			allowed = err == nil && parsed.Host == r.Host && parsed.User == nil && parsed.Path == "" && parsed.RawQuery == "" && parsed.Fragment == "" && (parsed.Scheme == "https" || parsed.Scheme == "http" && allowHTTP)
 		}
 		if !allowed {
 			fail(w, denied())
@@ -401,7 +477,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		respond(w, 200, map[string]any{"status": "ok", "version": "0.2.0", "environment": a.config.Environment, "payment_mode": a.engine.PaymentMode, "demo_mode": a.config.DemoMode})
+		respond(w, 200, map[string]any{"status": "ok", "version": shopRuntimeVersion, "environment": a.config.Environment, "payment_mode": a.engine.PaymentMode, "demo_mode": a.config.DemoMode, "debug_mode": a.config.Environment == "debug"})
 		return
 	}
 	if r.URL.Path == "/" && r.Method == "GET" {

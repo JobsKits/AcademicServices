@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:jobsim_host_chat/jobsim_host_chat.dart';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,6 +20,7 @@ import 'carousel.dart';
 import 'navigation.dart';
 import 'browser_link.dart';
 import 'auth.dart';
+import 'manual_order.dart';
 
 int? parseShopPrice(String value) {
   if (!RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(value)) return null;
@@ -191,10 +193,14 @@ class ShopApp extends StatefulWidget {
     this.adminMode = false,
     this.repository,
     this.initialLocation,
+    this.chatOpeningMode = JobsIMOpeningMode.samePage,
+    this.onChatNavigate,
   });
   final bool adminMode;
   final ShopRepository? repository;
   final String? initialLocation;
+  final JobsIMOpeningMode chatOpeningMode;
+  final Future<void> Function(BuildContext, JobsIMChatTarget)? onChatNavigate;
   @override
   State<ShopApp> createState() => _ShopAppState();
 }
@@ -212,6 +218,8 @@ class _ShopAppState extends State<ShopApp> {
       mode: mode,
       onPreferences: _preferences,
       navigation: navigation,
+      chatOpeningMode: widget.chatOpeningMode,
+      onChatNavigate: widget.onChatNavigate,
     ),
   );
   late final routeProvider = PlatformRouteInformationProvider(
@@ -301,6 +309,8 @@ class ShopWorkspace extends StatefulWidget {
     required this.mode,
     required this.onPreferences,
     required this.navigation,
+    this.chatOpeningMode = JobsIMOpeningMode.samePage,
+    this.onChatNavigate,
   });
   final ShopRepository repo;
   final ShopNavigation navigation;
@@ -308,6 +318,8 @@ class ShopWorkspace extends StatefulWidget {
   final String language;
   final ThemeMode mode;
   final Future<void> Function(String, ThemeMode) onPreferences;
+  final JobsIMOpeningMode chatOpeningMode;
+  final Future<void> Function(BuildContext, JobsIMChatTarget)? onChatNavigate;
   @override
   State<ShopWorkspace> createState() => _ShopWorkspaceState();
 }
@@ -356,6 +368,17 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     initialPage: shopCategories.indexOf(category),
   );
   String? operationError;
+  final _chatController = JobsIMHostController();
+  late int _chatSession;
+  late String _chatLocation;
+  bool _openingOrderChat = false;
+  String get _chatScope => '$page:${location.orderId}:${location.productId}';
+  bool get _manualPayment => repo.shopConfig['payment_mode'] == 'manual';
+  bool get _showCoordinatorEntry =>
+      !widget.adminMode &&
+      page == 0 &&
+      productId == null &&
+      (_manualPayment || repo.shopConfig['jobsim_enabled'] == true);
   String savedCategory = 'graduation', savedOrderFilter = 'all';
   void _selectDestination(int destination) => _navigate(
     ShopLocation(
@@ -373,6 +396,10 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
   }
 
   void _routeChanged() {
+    if (_chatLocation != _chatScope) {
+      _chatLocation = _chatScope;
+      _chatController.close();
+    }
     if (!widget.adminMode && page != 0 && repo.user == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_loginForPrivateRoute());
@@ -436,6 +463,8 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
   @override
   void initState() {
     super.initState();
+    _chatSession = repo.chatSession;
+    _chatLocation = _chatScope;
     repo.addListener(_changed);
     savedCategory = category;
     savedOrderFilter = filter;
@@ -475,6 +504,10 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
   }
 
   void _changed() {
+    if (_chatSession != repo.chatSession) {
+      _chatSession = repo.chatSession;
+      _chatController.close();
+    }
     if (mounted) setState(() {});
   }
 
@@ -484,6 +517,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     widget.navigation.removeListener(_routeChanged);
     categoryTabs.dispose();
     categoryPages.dispose();
+    _chatController.dispose();
     super.dispose();
   }
 
@@ -551,6 +585,134 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
       if (mounted) setState(() => busy = false);
     }
   }
+
+  String _chatText(String key) => t(switch (key) {
+    'refresh' => 'chatRefresh',
+    'empty' => 'chatEmpty',
+    'loading' => 'chatLoading',
+    'selectImage' => 'chatSelectImage',
+    'attach' => 'chatAttach',
+    'message' => 'chatMessage',
+    'send' => 'chatSend',
+    'retryImage' => 'retry',
+    'close' => 'dismiss',
+    _ => key,
+  });
+
+  Future<JobsIMImage?> _pickChatImage() async {
+    final file = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: ['png', 'jpg', 'jpeg', 'webp'],
+    );
+    if (file == null) return null;
+    final extension = file.extension?.toLowerCase();
+    final type = switch (extension) {
+      'png' => 'image/png',
+      'jpg' || 'jpeg' => 'image/jpeg',
+      'webp' => 'image/webp',
+      _ => null,
+    };
+    if (type == null) throw ApiFailure('chatImageSize');
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty || bytes.length > 4 * 1024 * 1024) {
+      throw ApiFailure('chatImageSize');
+    }
+    return JobsIMImage(bytes: bytes, filename: file.name, contentType: type);
+  }
+
+  Future<JobsIMChatTarget?> _chatTarget([String? orderId]) async {
+    if (repo.user == null) await _login();
+    if (!mounted || repo.user == null) return null;
+    final session = repo.chatSession;
+    final scope = _chatScope;
+    final transport = await repo.openChat(orderId: orderId);
+    if (!mounted || session != repo.chatSession || scope != _chatScope) {
+      return null;
+    }
+    return JobsIMChatTarget(
+      label: t('contactCoordinator'),
+      transport: transport,
+      pickImage: _pickChatImage,
+      text: _chatText,
+      actions: orderId == null
+          ? null
+          : (_, proofId) => ListenableBuilder(
+              listenable: repo,
+              builder: (context, _) {
+                final order = repo.orders
+                    .where((item) => item['id'] == orderId)
+                    .firstOrNull;
+                if (session != repo.chatSession || order == null) {
+                  return Text(t('resourceUnavailable'));
+                }
+                return ManualOrderActions(
+                  key: ValueKey(orderId),
+                  repo: repo,
+                  order: order,
+                  t: t,
+                  conversationId: transport.conversationId,
+                  selectedImageId: proofId,
+                  loadProof: transport.loadImage,
+                );
+              },
+            ),
+    );
+  }
+
+  Future<void> _navigateChat(JobsIMChatTarget target) async {
+    final navigate = widget.onChatNavigate;
+    if (navigate != null) {
+      await navigate(context, target);
+      return;
+    }
+    final session = repo.chatSession;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) => Scaffold(
+          appBar: AppBar(title: Text(t('contactCoordinator'))),
+          body: SafeArea(
+            child: ListenableBuilder(
+              listenable: repo,
+              builder: (context, _) => session == repo.chatSession
+                  ? JobsIMChatPanel(target: target)
+                  : Center(child: Text(t('signInFirst'))),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openOrderChat(Json order) async {
+    if (_openingOrderChat) return;
+    _openingOrderChat = true;
+    try {
+      final target = await _chatTarget('${order['id']}');
+      if (mounted && target != null) {
+        await _chatController.open(
+          target,
+          mode: widget.chatOpeningMode,
+          onNavigate: _navigateChat,
+        );
+      }
+    } catch (error) {
+      _tell(error is ApiFailure ? error : ApiFailure('chatUnavailable'));
+    } finally {
+      _openingOrderChat = false;
+    }
+  }
+
+  Widget _chatSurface(Widget body) => JobsIMHostChat(
+    controller: _chatController,
+    showLauncher: _showCoordinatorEntry,
+    contactLabel: t('contactCoordinator'),
+    resolveTarget: () => _chatTarget(),
+    openingMode: widget.chatOpeningMode,
+    onNavigate: _navigateChat,
+    onError: (error) =>
+        _tell(error is ApiFailure ? error : ApiFailure('chatUnavailable')),
+    child: body,
+  );
 
   @override
   Widget build(BuildContext context) => DisplayFeatureSubScreen(
@@ -723,30 +885,32 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                     ),
                   ),
                 Expanded(
-                  child: Row(
-                    children: [
-                      if (webWide && widget.adminMode && repo.admin)
-                        _merchantNavigation(),
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.topCenter,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 1200),
-                            child: widget.adminMode && !repo.admin
-                                ? _adminGate()
-                                : page == 0
-                                ? _catalogue()
-                                : page == 1
-                                ? _orders()
-                                : widget.adminMode
-                                ? _banners()
-                                : repo.user == null
-                                ? _privateGate()
-                                : _profile(),
+                  child: _chatSurface(
+                    Row(
+                      children: [
+                        if (webWide && widget.adminMode && repo.admin)
+                          _merchantNavigation(),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.topCenter,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 1200),
+                              child: widget.adminMode && !repo.admin
+                                  ? _adminGate()
+                                  : page == 0
+                                  ? _catalogue()
+                                  : page == 1
+                                  ? _orders()
+                                  : widget.adminMode
+                                  ? _banners()
+                                  : repo.user == null
+                                  ? _privateGate()
+                                  : _profile(),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ],
@@ -1752,6 +1916,8 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     final p = object(order['product_snapshot']);
     final status = '${order['status']}';
     final fulfill = '${order['fulfillment_status']}';
+    final manual = order['payment_status'] is String;
+    final payNow = manual ? canPayManually(order) : !_manualPayment;
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Card(
@@ -1785,7 +1951,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                   ),
                 ],
               ),
-              if (order['payment'] is Map)
+              if (!manual && order['payment'] is Map)
                 Text(
                   '${t('mockRecord')} · ${t('${order['payment']['channel']}')} · ${money(order['payment']['amount_minor'])}',
                 ),
@@ -1826,6 +1992,14 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                   ShopLocation(page: 1, orderId: order['id'], status: filter),
                   (go) => TextButton(onPressed: go, child: Text(t('details'))),
                 ),
+              if (manual)
+                ManualOrderActions(
+                  key: ValueKey('payment-${order['id']}'),
+                  repo: repo,
+                  order: order,
+                  t: t,
+                  openChat: () => _openOrderChat(order),
+                ),
               Wrap(
                 spacing: 10,
                 runSpacing: 10,
@@ -1846,22 +2020,39 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                       label: Text(t('editRequirements')),
                     ),
                   if (!repo.admin && status == 'pending_payment') ...[
-                    FilledButton(
-                      onPressed: busy ? null : () => _checkout(order),
-                      child: Text(t('checkout')),
-                    ),
-                    OutlinedButton(
-                      onPressed: busy
-                          ? null
-                          : () => _run(() async {
-                              await repo.action(order, 'cancel');
-                            }),
-                      child: Text(t('cancel')),
-                    ),
+                    if (payNow)
+                      FilledButton(
+                        onPressed: busy
+                            ? null
+                            : () => manual
+                                  ? showShopPaymentQr(
+                                      context: context,
+                                      order: order,
+                                      repo: repo,
+                                      t: t,
+                                      openChat: () => _openOrderChat(order),
+                                    )
+                                  : _checkout(order),
+                        child: Text(t('checkout')),
+                      ),
+                    if (!manual ||
+                        (courseDetails(order) == null &&
+                            order['payment_status'] == 'pending_payment'))
+                      OutlinedButton(
+                        onPressed: busy
+                            ? null
+                            : () => _run(() async {
+                                await repo.action(order, 'cancel');
+                              }),
+                        child: Text(t('cancel')),
+                      ),
                   ],
                   if (repo.admin &&
                       status == 'pending_completion' &&
-                      fulfill == 'pending')
+                      fulfill == 'pending' &&
+                      (courseDetails(order) == null ||
+                          '${courseDetails(order)?['schedule'] ?? ''}'
+                              .isNotEmpty))
                     FilledButton(
                       onPressed: busy
                           ? null
@@ -1872,7 +2063,10 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                     ),
                   if (repo.admin &&
                       status == 'pending_completion' &&
-                      fulfill != 'delivered')
+                      fulfill != 'delivered' &&
+                      (courseDetails(order) == null ||
+                          '${courseDetails(order)?['schedule'] ?? ''}'
+                              .isNotEmpty))
                     FilledButton(
                       onPressed: busy
                           ? null

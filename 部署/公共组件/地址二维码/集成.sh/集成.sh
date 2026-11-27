@@ -6,7 +6,7 @@ qr_prepare() {
   QR_OUTPUT=''
   QR_BIN="$SERVER_ROOT/.runtime/bin/deployqr"
   log "来源｜二维码编码依赖｜github.com/skip2/go-qrcode｜固定 da1b6568686e + go.sum｜缓存 $GOMODCACHE"
-  if build_locked_module "$DEPLOY_ROOT/公共组件/地址二维码" "$QR_BIN.next" . >> "$LOG_FILE" 2>&1 && mv "$QR_BIN.next" "$QR_BIN"; then
+  if build_locked_module "$DEPLOY_ROOT/公共组件/地址二维码" "$QR_BIN.next" . 二维码工具 && mv "$QR_BIN.next" "$QR_BIN"; then
     QR_OUTPUT="$(mktemp -d "$SERVER_ROOT/.runtime/access-qr.XXXXXX")" || { log '警告：二维码目录未创建，继续显示URL。'; return 0; }
     QR_READY=1
   else
@@ -17,6 +17,9 @@ qr_prepare() {
 qr_display() {
   [ "${QR_READY:-0}" = 1 ] || return 0
   qr_base="${1%/}"
+  qr_host="${qr_base#*://}"
+  qr_host="${qr_host%%/*}"
+  case "$qr_host" in 127.*|localhost|localhost:*|\[::1\]|\[::1\]:*|0.0.0.0|0.0.0.0:*) return 0 ;; esac
   qr_width=0
   set -- --output-dir "$QR_OUTPUT" --title "$2" --entry "用户端|$qr_base/client/" --entry "管理端|$qr_base/admin/"
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
@@ -57,6 +60,5 @@ qr_server_access() {
     log '仅本机入口｜回环地址不能供手机扫码访问；请配置PUBLIC_BASE_URL为实际HTTPS域名后重新部署。'
     log_access_url '仅本机｜用户端' "$qr_server_base/client/"
     log_access_url '仅本机｜管理端' "$qr_server_base/admin/"
-    qr_display "$qr_server_base" '知序｜仅本机访问（手机不可用）'
   fi
 }

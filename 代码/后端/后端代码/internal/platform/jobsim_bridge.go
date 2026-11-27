@@ -1,0 +1,309 @@
+// Created by Jobs on 2026年11月27日，星期五.
+package platform
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+const jobsIMUploadLimit = 12 << 20
+
+type JobsIMBridge struct {
+	baseURL string
+	token   string
+	client  *http.Client
+}
+
+type jobsIMChatInput struct {
+	Action         string `json:"action"`
+	OrderID        string `json:"order_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	MessageID      string `json:"message_id,omitempty"`
+	ClientID       string `json:"client_id,omitempty"`
+	Text           string `json:"text,omitempty"`
+	ContentType    string `json:"content_type,omitempty"`
+	Data           string `json:"data_base64,omitempty"`
+	Filename       string `json:"filename,omitempty"`
+}
+
+type jobsIMChatRequest struct {
+	jobsIMChatInput
+	ActorID string `json:"actor_id"`
+	PeerID  string `json:"peer_id"`
+}
+
+func validateJobsIMConfig(environment, baseURL, token string) error {
+	if baseURL == "" && token == "" {
+		return nil
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+		return errors.New("JOBS_IM_BASE_URL must be an origin")
+	}
+	loopback := parsed.Hostname() == "localhost" || net.ParseIP(parsed.Hostname()).IsLoopback()
+	if environment == "debug" && !loopback {
+		return errors.New("debug JobsIM must use its separately started loopback service")
+	}
+	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && loopback && environment != "production") {
+		return errors.New("JOBS_IM_BASE_URL requires HTTPS; development and tests may use loopback HTTP")
+	}
+	if len(token) < 32 || strings.ContainsAny(token, " \t\r\n\x00") {
+		return errors.New("JOBS_IM_HOST_CHAT_TOKEN requires at least 32 non-whitespace characters")
+	}
+	return nil
+}
+
+func loadJobsIMDebugRoots(environment, baseURL, path string) (*x509.CertPool, error) {
+	if environment != "debug" || !strings.HasPrefix(baseURL, "https://") {
+		return nil, errors.New("JOBS_IM_CA_FILE is only supported for the debug JobsIM HTTPS service")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("unable to open JobsIM debug CA")
+	}
+	defer file.Close()
+	const limit = 1 << 20
+	pem, err := io.ReadAll(io.LimitReader(file, limit+1))
+	roots := x509.NewCertPool()
+	if err != nil || len(pem) > limit || !roots.AppendCertsFromPEM(pem) {
+		return nil, errors.New("invalid JobsIM debug CA")
+	}
+	return roots, nil
+}
+
+func newJobsIMBridge(baseURL, token string) *JobsIMBridge {
+	return &JobsIMBridge{
+		baseURL: strings.TrimSuffix(baseURL, "/"),
+		token:   token,
+		client: &http.Client{
+			Timeout: 12 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+}
+
+func (bridge *JobsIMBridge) trustDebugCA(roots *x509.CertPool) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	bridge.client.Transport = transport
+}
+
+func (bridge *JobsIMBridge) request(ctx context.Context, request jobsIMChatRequest) (*http.Response, error) {
+	if bridge == nil {
+		return nil, jobsIMUnavailable()
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return nil, jobsIMUnavailable()
+	}
+	outbound, err := http.NewRequestWithContext(ctx, http.MethodPost, bridge.baseURL+"/api/host-chat", bytes.NewReader(body))
+	if err != nil {
+		return nil, jobsIMUnavailable()
+	}
+	outbound.Header.Set("Content-Type", "application/json")
+	outbound.Header.Set("Authorization", "Bearer "+bridge.token)
+	response, err := bridge.client.Do(outbound)
+	if err != nil {
+		return nil, jobsIMUnavailable()
+	}
+	return response, nil
+}
+
+func (bridge *JobsIMBridge) verifyImage(ctx context.Context, actorID, peerID, conversationID, messageID string) error {
+	response, err := bridge.request(ctx, jobsIMChatRequest{
+		jobsIMChatInput: jobsIMChatInput{Action: "verify", ConversationID: conversationID, MessageID: messageID},
+		ActorID:         actorID,
+		PeerID:          peerID,
+	})
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusNotFound, http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity:
+		return invalid("无法核对订单对话中由付款人发送的图片")
+	default:
+		return jobsIMUnavailable()
+	}
+}
+
+func (bridge *JobsIMBridge) widget(ctx context.Context, w http.ResponseWriter) error {
+	if bridge == nil {
+		return jobsIMUnavailable()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bridge.baseURL+"/JobsIMHostChat.js", nil)
+	if err != nil {
+		return jobsIMUnavailable()
+	}
+	response, err := bridge.client.Do(req)
+	if err != nil {
+		return jobsIMUnavailable()
+	}
+	defer response.Body.Close()
+	contentType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode != http.StatusOK || (contentType != "application/javascript" && contentType != "text/javascript" && contentType != "application/ecmascript") {
+		return jobsIMUnavailable()
+	}
+	const limit = 512 << 10
+	payload, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || len(payload) == 0 || len(payload) > limit {
+		return jobsIMUnavailable()
+	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(payload)
+	return nil
+}
+
+func (e *Engine) jobsIMPeer(ctx context.Context, user User, orderID string) (string, error) {
+	if orderID == "" {
+		if user.Role != "customer" || user.ID == "" {
+			return "", denied()
+		}
+		return e.shopDefaultCoordinator(), nil
+	}
+	var peerID string
+	err := e.Store.View(ctx, func(state *State) error {
+		order := state.ShopOrders[orderID]
+		if order == nil || !e.shopCanSee(user, order) {
+			return missing()
+		}
+		coordinator := e.shopOrderCoordinator(order)
+		if coordinator == "" {
+			coordinator = e.shopDefaultCoordinator()
+		}
+		switch shopParticipantRole(user, order, coordinator) {
+		case "payer":
+			peerID = coordinator
+		case "coordinator":
+			peerID = order.OwnerID
+		default:
+			return denied()
+		}
+		return nil
+	})
+	return peerID, err
+}
+
+func (a *API) jobsIMChat(w http.ResponseWriter, r *http.Request, ctx context.Context, user User) error {
+	var input jobsIMChatInput
+	if err := decodeLimit(w, r, &input, jobsIMUploadLimit); err != nil {
+		return err
+	}
+	switch input.Action {
+	case "open":
+	case "messages", "send_text", "send_image", "image":
+		if !validShopIMID(input.ConversationID) {
+			return invalid("请先打开当前订单的对话")
+		}
+	default:
+		return invalid("未知会话操作")
+	}
+	peerID, err := a.engine.jobsIMPeer(ctx, user, input.OrderID)
+	if err != nil {
+		return err
+	}
+	if a.engine.JobsIM == nil {
+		return jobsIMUnavailable()
+	}
+	if input.Action == "send_image" {
+		messageID, err := a.engine.reserveShopImageSend(ctx, user, peerID, input)
+		if err != nil {
+			return err
+		}
+		if messageID != "" {
+			respond(w, http.StatusOK, map[string]string{"id": messageID})
+			return nil
+		}
+	}
+	input.OrderID = ""
+	response, err := a.engine.JobsIM.request(ctx, jobsIMChatRequest{jobsIMChatInput: input, ActorID: user.ID, PeerID: peerID})
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		switch response.StatusCode {
+		case http.StatusNotFound, http.StatusForbidden:
+			return &Problem{http.StatusNotFound, "jobsim_chat_missing", "会话不存在或尚未开通，请联系协调人员"}
+		case http.StatusBadRequest, http.StatusConflict, http.StatusUnprocessableEntity:
+			return invalid("JobsIM 无法处理这次会话操作，请核对图片、消息或会话")
+		case http.StatusRequestEntityTooLarge:
+			return &Problem{http.StatusRequestEntityTooLarge, "jobsim_image_limit", "图片超过会话服务上传体积限制"}
+		default:
+			return jobsIMUnavailable()
+		}
+	}
+	if input.Action == "image" {
+		return writeJobsIMImage(w, response.Body)
+	}
+	const jsonLimit = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(response.Body, jsonLimit+1))
+	if err != nil || len(body) > jsonLimit {
+		return jobsIMUnavailable()
+	}
+	if input.Action == "messages" {
+		var list struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if json.Unmarshal(body, &list) != nil {
+			return jobsIMUnavailable()
+		}
+		if list.Items == nil {
+			list.Items = []json.RawMessage{}
+		}
+		respond(w, http.StatusOK, map[string]any{"messages": list.Items})
+		return nil
+	}
+	field := "id"
+	if input.Action == "open" {
+		field = "conversation_id"
+	}
+	var result map[string]string
+	if json.Unmarshal(body, &result) != nil || !validShopIMID(result[field]) {
+		return jobsIMUnavailable()
+	}
+	if input.Action == "send_image" {
+		if err := a.engine.finishShopImageSend(ctx, user, input.ClientID, result[field]); err != nil {
+			return err
+		}
+	}
+	respond(w, http.StatusOK, map[string]string{field: result[field]})
+	return nil
+}
+
+func writeJobsIMImage(w http.ResponseWriter, body io.Reader) error {
+	const imageLimit = 10 << 20
+	image, err := io.ReadAll(io.LimitReader(body, imageLimit+1))
+	if err != nil || len(image) == 0 || len(image) > imageLimit {
+		return jobsIMUnavailable()
+	}
+	contentType := http.DetectContentType(image)
+	switch contentType {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+	default:
+		return jobsIMUnavailable()
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(image)
+	return nil
+}

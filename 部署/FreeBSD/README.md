@@ -55,20 +55,26 @@ sh './【FreeBSD】部署.sh/【FreeBSD】部署.sh' --plan
 sh './【FreeBSD】部署.sh/【FreeBSD】部署.sh'
 ```
 
-正常运行顺序：阅读脚本自述并回车 → 准备健康的fzf → 在两项菜单中选“本地部署＋内网穿透”或“服务器部署”。选择器显示中文，内部只接受 `local` / `server` 两个ID；Esc、空结果、错误输出均停止，不能当作默认选项。取消选择时不会下载Go、改业务配置或启动后端。初始回车授权必要的引导工具准备；静态锁只用于Bootstrap。模式确认后正常部署每次查询官方最新稳定Go／fzf，本地模式另查cloudflared；达到该版本且健康的工具可复用，否则在项目外版本缓存校验后采用，不覆盖全局安装。
+阅读自述并回车，用 fzf 选择「本地部署」或「服务器部署」。本地默认「仅本机／模拟器」，也可另选「同一 Wi-Fi 真机调试（局域网）」或「临时公网穿透」。Esc、空结果和选择异常均停止。初始回车授权必要的引导工具准备；静态锁只用于Bootstrap。模式确认后正常部署每次查询官方最新稳定Go／fzf，临时公网穿透另查cloudflared；达到该版本且健康的工具可复用，否则在项目外版本缓存校验后采用，不覆盖全局安装。
 
-“本地部署＋内网穿透”：首次设置两组密码，确认本次公网发布后编译；本次进程强制production、回环监听与同源策略，不覆盖已有配置文件。脚本先拒绝已占用端口，再启动本次后端，健康检查成功且该子进程仍存活才创建Cloudflare Quick免费随机HTTPS；终端显示实际 `/client/` 与 `/admin/` URL。无需Cloudflare账号、自有域名或先购买套餐。大陆网络可能无法连接，不能承诺一次即通；45秒无随机地址即停止并回收本次进程，查看日志或使用下述cpolar备选。可仅为当前进程设置 `TUNNEL_START_TIMEOUT` 为1至300秒，不代表延长服务商可用性保证。
 
-“服务器部署”：保留原监听/数据库配置，编译并前台运行后端，不启动隧道、不开放防火墙。要手动使用cpolar或命名Tunnel时选这一项，再按本节原生客户端步骤另开隧道，避免同时重复创建默认Quick Tunnel。
+**仅本机／模拟器（默认）**　提供回环 HTTPS。首次打开浏览器前，核对并信任终端显示的公开 CA。回环地址以可复制文字显示。[证书信任步骤](../README.md#debug-https)
+
+**编译用时**　版本解析器、后端与需要时构建的二维码工具分别显示开始、每约 5 秒的已用时间、结束用时及结果。构建失败见本轮日志，按 Ctrl+C 可取消。
+
+<span id="lan-debug"></span>**同一 Wi-Fi 真机调试（局域网）**　确认本机接口已分配、与手机同网的私有 IPv4 地址和端口。MacOS 之外，如有多张网卡，先按 fzf 列表选择与手机同网的地址。健康检查通过后终端给出用户端、API 和二维码。默认端口为 `8080`，例如 Safari 使用 `https://192.168.1.15:8080/client/`，Flutter 调试使用 `--dart-define=API_BASE_URL=https://192.168.1.15:8080/api/v1`；以终端实际输出为准。该模式用于可信内网的合成测试数据。首次访问时先在手机上信任公开 CA。[证书信任步骤](../README.md#debug-https)
+“临时公网穿透”：首次设置两组密码，确认本次公网发布后编译；本次进程强制production、回环监听与同源策略，不覆盖已有配置文件。脚本先拒绝已占用端口，再启动本次后端，回环 HTTPS 通过严格验证且该子进程仍存活后才创建 Cloudflare Quick Tunnel，隧道使用公开 CA 验证回环 HTTPS 源站；终端显示实际 `/client/` 与 `/admin/` URL。无需Cloudflare账号、自有域名或先购买套餐。大陆网络可能无法连接，不能承诺一次即通；45秒无随机地址即停止并回收本次进程，查看日志或使用下述cpolar备选。可仅为当前进程设置 `TUNNEL_START_TIMEOUT` 为1至300秒，不代表延长服务商可用性保证。
+
+“服务器部署”：保留原监听/数据库配置，编译并前台运行后端，不启动隧道、不开放防火墙。部署方配置反向代理或固定域名入口时使用该模式，并按实际正式方案配置源站与 TLS。
 
 自动Quick路线会在 `../../代码/后端/后端代码/.runtime/logs/` 创建本次会话的 `{}` 空YAML，显式传给 `--config`，不读取或改写个人 `.cloudflared/config.yml`，也不复用已有命名Tunnel配置；实际cloudflared子进程局部移除继承的 `TUNNEL_*` 环境，防止已有名称/域名/Token设置改变本次Quick模式，父环境保留。fzf健康探针与实际菜单都局部清空默认命令/选项，随后恢复宿主环境。
 
 可通过当前进程 `GO_BIN`、`FZF_BIN`、`CLOUDFLARED_BIN` 指向已验证的原生工具；正常部署仍比较本次官方最新稳定版本，显式旧路径不合要求时停止而不擅自覆盖。平台是否有当前正式资产以本次官方元数据为准；缺包返回unsupported，不下载另一架构或拿旧锁冒充最新。仅已安装原生工具达到该正式版本且健康时可继续；否则按平台说明另行准备后重试。Alpine仍检查musl执行兼容，不混装edge或glibc。
 
-首次配置时使用 `127.0.0.1:8080`，数据库连接串留空即为单实例文件模式；管理员与客户各设置不同的非默认密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。再次启动会复用 `../../代码/后端/后端代码/.runtime/config.env`，应先确认它的监听、账户与数据目标；不要为了重新输入密码删除现有数据或配置。默认文件模式不需要先安装 PostgreSQL。窗口保持运行，再开一个终端做健康检查。本地模式已经自动管理隧道；下面手动客户端段落用于替代路线与固定地址。
+首次配置时使用 `127.0.0.1:8080`，数据库连接串留空即为单实例文件模式；管理员与客户各设置不同的非默认密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。再次启动会复用 `../../代码/后端/后端代码/.runtime/config.env`，应先确认它的监听、账户与数据目标；不要为了重新输入密码删除现有数据或配置。默认文件模式不需要先安装 PostgreSQL。窗口保持运行，再开一个终端做健康检查。只有选择公网穿透才自动启动 Quick Tunnel。下面手动客户端段落用于替代路线与固定地址。
 
 ```shell
-curl --fail http://127.0.0.1:8080/healthz
+curl --fail --cacert '/本轮公开CA目录/root-ca.pem' 'https://127.0.0.1:8080/healthz'
 ```
 
 本机 `/healthz` 应返回成功，`/client/` 和 `/admin/` 应加载本次部署的 Web 产物。只复制 Go 源码不会生成 Flutter 网页；若产物缺失，先按客户端说明构建，再将构建产物随 `代码/后端/` 和根目录 `部署/` 一起分发，保留原相对层级。不能用前端“本地演示”页面冒充后端运行成功。
@@ -94,7 +100,7 @@ tar -xf './cpolar-stable-freebsd-amd64.zip'
 
 ### 3.3、<span id="local-tunnel-two-projects">同一主机上的两个项目</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-| 隧道名称 | 本地目标 | 对外组织 |
+| 手工 cpolar 隧道 | 服务器模式内部回环源站 | 对外 HTTPS |
 | --- | --- | --- |
 | `academic` | `http://127.0.0.1:8080` | 陈泉羽项目的页面、`/api/v1/`、私有文件共用一个 HTTPS 主机名 |
 | `repair` | `http://127.0.0.1:8098` | 李林哲项目整站使用另一个 HTTPS 主机名；先在其项目中启动对应后端 |
@@ -153,7 +159,7 @@ pkg search -x cloudflared
 
 有候选时再由管理员执行 `pkg install cloudflared`，之后 `cloudflared --version`；无候选则停止，不拿Linux包代替。版本、系统支持和ARM64可用性以目标机仓库为准，尚未实机验收。
 
-默认本地模式已自动执行Quick路线，不再运行第二份。需要自己管理客户端时，先选服务器模式，确认后端健康；有可用 `cloudflared` 后，可在另一终端只为学术项目创建临时测试入口：
+自动穿透由部署入口管理。需要手动调试 Quick Tunnel 时，在单项目入口选择「仅本机／模拟器」，确认回环 HTTPS 健康后，使用终端所示公开 CA 同目录的 `root-ca.pem` 和实际 HTTPS 地址。
 
 ```shell
 quick_config="$(mktemp './cloudflared-quick.XXXXXX')"
@@ -161,12 +167,13 @@ printf '{}\n' > "$quick_config"
 cloudflared tunnel \
   --config "$quick_config" \
   --no-autoupdate \
-  --url http://127.0.0.1:8080
+  --origin-ca-pool "/本轮公开CA目录/root-ca.pem" \
+  --url https://127.0.0.1:8080
 ```
 
-若同时临时测试维修项目，另开终端把目标改为 `http://127.0.0.1:8098`，保留两个不同的随机地址。[Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)无需账户或自有域名，但随机 URL 每次创建会变化、停止客户端即失效；仅用于测试开发，无可用性保证，最多200个在途请求且不支持 SSE。大陆不同运营商的实际访问需用目标网络测试，不将免费链路写成大陆加速或稳定性承诺。
+若同时临时测试维修项目，另开终端并使用该项目自己的公开 CA 与回环 HTTPS 地址，默认端口 8098，两个项目保留各自的随机地址。[Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)无需账户或自有域名，但随机 URL 每次创建会变化、停止客户端即失效；仅用于测试开发，无可用性保证，最多200个在途请求且不支持 SSE。大陆不同运营商的实际访问需用目标网络测试，不将免费链路写成大陆加速或稳定性承诺。
 
-需要固定域名时，选择[账号中的命名 Tunnel](https://developers.cloudflare.com/tunnel/get-started/)，先准备托管在 Cloudflare 的域名。创建一个 Tunnel 后分别添加学术、维修两个公网主机名，服务地址填上述两个 `http://127.0.0.1` 目标，路径留空整站转发，不设置 HTTP Host Header 覆写。按控制台当前平台的原生客户端命令在前台连接，Token/凭据保存在工程外的私有配置中。需要自启动时再单独审阅服务安装步骤；不能因控制台给出安装命令就默认修改系统常驻。Tunnel费用、域名续费及内容/流量限制按所选计划复核。
+需要固定域名时，选择[账号中的命名 Tunnel](https://developers.cloudflare.com/tunnel/get-started/)，先准备托管在 Cloudflare 的域名。创建一个 Tunnel 后分别添加学术、维修两个公网主机名，服务地址填写各自实际配置且可验证的回环 HTTPS 源站，路径留空整站转发，不设置 HTTP Host Header 覆写。按控制台当前平台的原生客户端命令在前台连接，Token/凭据保存在工程外的私有配置中。需要自启动时再单独审阅服务安装步骤；不能因控制台给出安装命令就默认修改系统常驻。Tunnel费用、域名续费及内容/流量限制按所选计划复核。
 
 ### 3.6、<span id="local-tunnel-acceptance">公网验收、运行与停止</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 

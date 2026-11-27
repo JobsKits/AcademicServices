@@ -17,6 +17,7 @@
 | `auth_account_test.go` | 邮箱注册、两种账号登录、资料、头像、验证码用途／过期／错误次数／重放、找回密码撤销会话、SMTP缺失与正式门禁、Demo admin/1234、账户重启持久化；同属go组 |
 | `engine_test.go`、`http_test.go` | 状态、资金、幂等、存储与 HTTP 单元／并发测试，`--group go`；临时 overlay 保留同包访问 |
 | `shop_test.go` | 商品后台与版本、下架／缺货、商品快照、双渠道mock、买卖双方交付评价、幂等／并发／写失败回滚、文件重启和商城真实回环HTTP；同属go组 |
+| `shop_manual_test.go` | 人工付款与核款角色、试听／正式款截图分开、备注可见性、跨订单及阶段拒绝、重启同请求恢复、回环接口与 Demo 隔离；同属 go 组 |
 | `banner_order_edit_test.go` | 显式Demo账号配置及正式凭据保护、默认轮播入库可编辑／空库补种与既有配置保留、图片／URL／权限／版本／重启／静态兜底、买方需求编辑与商户接单并发锁定；同属go组 |
 | `file_store_lock_darwin_test.go` | MacOS 文件锁：真实子进程互斥、强制退出后遗锁恢复与数据保留、活旧进程及不明锁拒绝、guard文件保留；同属 `--group go`，其它系统不执行 |
 | `接口/test_http.py` | 启动临时 Go 服务，验证真实回环 HTTP 业务及重启读回，`--group http` |

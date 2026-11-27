@@ -4,9 +4,11 @@ import json
 import os
 import pty
 import select
+import shlex
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -40,6 +42,33 @@ class ModeTests(unittest.TestCase):
         self.tools.mkdir()
         self.calls = Path(self.temp.name) / 'calls'
         self.calls.write_text('')
+        self.write_tool('networksetup', """
+import sys
+assert sys.argv[1:] == ['-listallhardwareports']
+print('Hardware Port: Wi-Fi')
+print('Device: en77')
+""")
+        self.write_tool('ipconfig', """
+import os, sys
+assert sys.argv[1:] == ['getifaddr', 'en77']
+print(os.environ.get('FIXTURE_WIFI_ADDRESS', '192.168.77.42'))
+""")
+        self.write_tool('curl', """
+import os, sys, urllib.parse
+args = sys.argv[1:]
+for arg in args:
+    if arg.startswith('https://192.168.77.42:'):
+        address = urllib.parse.urlsplit(arg)
+        index = 1 if args[0] == '--disable' else 0
+        args[index:index] = ['--connect-to', f'{address.hostname}:{address.port}:127.0.0.1:{address.port}']
+        break
+os.execv('/usr/bin/curl', ['curl', *args])
+""")
+        fixture_entry = self.deploy_root / MAC_ENTRY
+        entry_source = fixture_entry.read_text()
+        for utility in ('networksetup', 'ipconfig'):
+            entry_source = entry_source.replace('/usr/sbin/' + utility, shlex.quote(str(self.tools / utility)))
+        fixture_entry.write_text(entry_source)
         self.write_tool('fzf', """
 import json, os, sys
 if os.environ.get('FZF_DEFAULT_OPTS') or os.environ.get('FZF_DEFAULT_OPTS_FILE') or os.environ.get('FZF_DEFAULT_COMMAND'): sys.exit(91)
@@ -47,25 +76,43 @@ if '--version' in sys.argv: print('0.75.0 fixture'); sys.exit(0)
 if '--help' in sys.argv: print('--height --accept-nth'); sys.exit(0)
 sys.stdin.read()
 with open(os.environ['CALLS'], 'a') as f: f.write('fzf:' + json.dumps([os.environ.get('FZF_DEFAULT_OPTS'), os.environ.get('FZF_DEFAULT_OPTS_FILE')]) + '\\n')
-print(os.environ.get('FZF_OUT', 'local'))
+mode = os.environ.get('FZF_OUT', 'local')
+if any(arg.startswith('--prompt=调试访问范围') for arg in sys.argv):
+    print(mode)
+elif mode in ('integration-private', 'integration-lan'):
+    print('debug')
+elif any(arg.startswith('--prompt=本地访问范围') for arg in sys.argv):
+    print('quick' if mode == 'local' else mode)
+else:
+    print('local' if mode in ('private', 'lan') else mode)
 sys.exit(int(os.environ.get('FZF_EXIT', '0')))
 """)
         self.write_tool('go', """
-import os, shutil, sys
+import os, shutil, sys, time
 if sys.argv[1:] == ['version']: print('go version go1.27.4 darwin/arm64'); sys.exit(0)
+assert '-buildvcs=false' in sys.argv
 with open(os.environ['CALLS'], 'a') as f: f.write('build\\n')
 if os.path.basename(os.getcwd()) == '依赖版本': source = os.environ['RESOLVER_TEMPLATE']
 elif os.path.basename(os.getcwd()) == '地址二维码':
     if os.environ.get('QR_BUILD_FAIL') == '1': sys.exit(29)
     source = os.environ['QR_TEMPLATE']
-else: source = os.environ['SERVER_TEMPLATE']
+else:
+    if os.environ.get('BACKEND_BUILD_DELAY'):
+        with open(os.environ['CALLS'], 'a') as f: f.write('building:' + str(os.getpid()) + '\\n')
+        time.sleep(int(os.environ['BACKEND_BUILD_DELAY']))
+    if os.environ.get('BACKEND_BUILD_CODE'): sys.exit(int(os.environ['BACKEND_BUILD_CODE']))
+    source = os.environ['SERVER_TEMPLATE']
 shutil.copy2(source, sys.argv[sys.argv.index('-o') + 1])
 """)
         self.write_tool('cloudflared', """
-import os, signal, sys, time
+import os, pathlib, signal, sys, time
 if '--version' in sys.argv: print('cloudflared version 2026.11.0 fixture'); sys.exit(0)
-if '--help' in sys.argv: print('--url --config --no-autoupdate'); sys.exit(0)
+if '--help' in sys.argv: print('--url --config --no-autoupdate --origin-ca-pool --origin-server-name'); sys.exit(0)
 assert '--config' in sys.argv
+assert sys.argv[sys.argv.index('--url') + 1].startswith('https://127.0.0.1:')
+ca = pathlib.Path(sys.argv[sys.argv.index('--origin-ca-pool') + 1])
+assert ca.name == 'root-ca.pem' and ca.read_bytes().startswith(b'-----BEGIN CERTIFICATE-----')
+assert '--no-tls-verify' not in sys.argv
 assert not any(key.startswith('TUNNEL_') for key in os.environ)
 with open(sys.argv[sys.argv.index('--config') + 1]) as config: assert config.read() == '{}\\n'
 with open(os.environ['CALLS'], 'a') as f: f.write('tunnel:' + str(os.getpid()) + '\\n')
@@ -76,8 +123,53 @@ if os.environ.get('FIXTURE_TUNNEL_EXIT') == '1': time.sleep(.3); sys.exit(17)
 while True: time.sleep(.1)
 """)
         self.write_tool('server-template', """
-import http.server, os, signal, socketserver, sys, time
+import http.server, os, pathlib, secrets, shutil, signal, socketserver, ssl, subprocess, sys, time
+
+def openssl(*arguments):
+    subprocess.run(['/usr/bin/openssl', *map(str, arguments)], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+if sys.argv[1:2] == ['-prepare-debug-tls']:
+    session = pathlib.Path(sys.argv[2])
+    root = pathlib.Path(sys.argv[sys.argv.index('-local-ca-dir') + 1])
+    session.mkdir(mode=0o700)
+    root.mkdir(mode=0o700, exist_ok=True)
+    root_pem, root_key = root / 'root-ca.pem', root / 'root-ca.key'
+    if not root_pem.is_file():
+        openssl('req', '-x509', '-newkey', 'rsa:2048',
+                '-nodes', '-days', '1', '-subj', '/CN=Academic fixture root',
+                '-addext', 'basicConstraints=critical,CA:TRUE',
+                '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
+                '-addext', 'subjectKeyIdentifier=hash', '-keyout', root_key, '-out', root_pem)
+    request = session / 'leaf.csr'
+    extensions = session / 'extensions.cnf'
+    extensions.write_text('basicConstraints=critical,CA:FALSE\\nextendedKeyUsage=serverAuth\\n'
+                          'authorityKeyIdentifier=keyid,issuer\\n'
+                          'subjectAltName=DNS:localhost,IP:127.0.0.1,IP:192.168.77.42\\n')
+    openssl('req', '-new', '-newkey', 'rsa:2048',
+            '-nodes', '-subj', '/CN=localhost', '-keyout', session / 'server.key', '-out', request)
+    openssl('x509', '-req', '-in', request, '-CA', root_pem, '-CAkey', root_key,
+            '-set_serial', secrets.randbits(63) + 1, '-days', '1', '-extfile', extensions,
+            '-out', session / 'server.pem')
+    openssl('x509', '-in', root_pem, '-outform', 'DER', '-out', session / 'root-ca.cer')
+    shutil.copyfile(root_pem, session / 'root-ca.pem')
+    request.unlink()
+    extensions.unlink()
+    sys.exit(0)
+
 with open(os.environ['CALLS'], 'a') as f: f.write('server:' + str(os.getpid()) + '\\n')
+if os.environ.get('APP_ENV') == 'debug':
+    assert os.environ['DEMO_MODE'] == '0' and os.environ['PAYMENT_MODE'] == 'manual'
+    assert 'DATABASE_URL' not in os.environ and not os.environ['CORS_ORIGINS']
+    assert 'SHOP_PAYMENT_QR' not in os.environ and 'SMTP_HOST' not in os.environ
+    assert os.environ['JOBS_IM_BASE_URL'].startswith('https://127.0.0.1:')
+    assert os.environ['JOBS_IM_HOST_CHAT_TOKEN'] == 'fixture-token-for-private-debug-service'
+    assert os.environ['DATA_DIR'].endswith('/academic')
+    with open(os.environ['CALLS'], 'a') as f: f.write('debug-datadir:' + os.environ['DATA_DIR'] + '\\n')
+elif os.environ.get('LAN_DEBUG_HTTPS') == '1':
+    assert os.environ['APP_ENV'] == 'production' and os.environ['DEMO_MODE'] == '0' and os.environ['PAYMENT_MODE'] == 'mock'
+    assert 'LOCAL_DEBUG_PASSWORDS' not in os.environ and not os.environ['CORS_ORIGINS']
+    with open(os.environ['CALLS'], 'a') as f: f.write('lan-bind:' + os.environ['LISTEN_ADDR'] + '\\n')
 if os.environ.get('SERVER_EXIT') == '1':
     print('data directory is already locked; fixture startup failure', flush=True)
     print('credentials: ' + os.environ['ADMIN_PASSWORD'] + ' ' + os.environ['DEMO_CUSTOMER_PASSWORD'], flush=True)
@@ -88,7 +180,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.end_headers(); self.wfile.write(b'{"status":"ok"}')
     def log_message(self, *args): pass
 class Server(socketserver.TCPServer): allow_reuse_address=True
-with Server(('127.0.0.1', int(os.environ['LISTEN_ADDR'].split(':')[-1])), Handler) as server: server.serve_forever(poll_interval=.1)
+with Server(('127.0.0.1', int(os.environ['LISTEN_ADDR'].split(':')[-1])), Handler) as server:
+    if os.environ.get('LOCAL_TLS_CERT'):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(os.environ['LOCAL_TLS_CERT'], os.environ['LOCAL_TLS_KEY'])
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.serve_forever(poll_interval=.1)
 """)
         self.write_tool('qr-template', """
 import os, pathlib, sys
@@ -115,6 +212,7 @@ if '--compare' in args:
     print('1' if result else '0'); sys.exit(0 if result else 1)
 name=args[args.index('--tool')+1]
 if name!='go' and '--minimum-go' in args: sys.exit(2)
+with open(os.environ['CALLS'], 'a') as f: f.write('resolve:' + name + '\\n')
 os_name=args[args.index('--os')+1]; arch=args[args.index('--arch')+1]
 version={'go':'1.27.4','fzf':'0.75.0','cloudflared':'2026.11.0'}[name]
 print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/fixture','binary']))
@@ -122,6 +220,7 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
         self.env = {**os.environ, 'GO_BIN': str(self.tools / 'go'), 'FZF_BIN': str(self.tools / 'fzf'),
                     'CLOUDFLARED_BIN': str(self.tools / 'cloudflared'), 'CALLS': str(self.calls),
                     'SERVER_TEMPLATE': str(self.tools / 'server-template'), 'QR_TEMPLATE': str(self.tools / 'qr-template'), 'RESOLVER_TEMPLATE': str(self.tools / 'resolver-template'), 'HOME': str(Path(self.temp.name).resolve() / 'home'), 'XDG_CACHE_HOME': str(Path(self.temp.name).resolve() / 'cache'), 'TERM': 'xterm',
+                    'PATH': str(self.tools) + os.pathsep + os.environ['PATH'],
                     'FZF_DEFAULT_OPTS': '--filter=server --bind=start:execute(touch invalid)',
                     'FZF_DEFAULT_OPTS_FILE': '/not/a/real/file', 'TUNNEL_START_TIMEOUT': '15', 'TUNNEL_NAME': 'must-not-reach-cloudflared',
                     'TUNNEL_HOSTNAME': 'fixture.invalid', 'TUNNEL_TOKEN': 'synthetic-test-value', 'TUNNEL_CONFIG': '/not/a/user/file'}
@@ -141,11 +240,13 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
         target.write_text('#!' + self.python_bin + '\n' + source)
         target.chmod(0o755)
 
-    def start(self, mode='local', *, controlling_terminal=False, terminal_parent=False, **changes):
+    def start(self, mode='local', *, controlling_terminal=False, terminal_parent=False, initial_input=b'\n\n', standalone=True, **changes):
         master, slave = pty.openpty()
         self.master = master
         env = {**self.env, 'FZF_OUT': mode, **changes}
         command = ['zsh', str(self.deploy_root / MAC_ENTRY)]
+        if standalone:
+            command.append('--standalone')
         if controlling_terminal:
             command = [sys.executable, '-c',
                        'import fcntl, os, sys, termios; '
@@ -161,7 +262,7 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
                                         stdin=slave, stdout=slave, stderr=slave, cwd='/', env=env,
                                         start_new_session=True)
         os.close(slave)
-        os.write(master, b'\n\n')
+        os.write(master, initial_input)
         self.sessions.append((self.process, master))
         return self.process
 
@@ -182,12 +283,12 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
 
     def assert_children_stopped(self):
         for line in self.calls.read_text().splitlines():
-            if line.startswith(('server:', 'tunnel:')):
+            if line.startswith(('server:', 'tunnel:', 'jobsim-worker:')):
                 with self.assertRaises(ProcessLookupError, msg=line): os.kill(int(line.split(':')[1]), 0)
 
     def child_pids(self):
         return [int(line.split(':')[1]) for line in self.calls.read_text().splitlines()
-                if line.startswith(('server:', 'tunnel:'))]
+                if line.startswith(('server:', 'tunnel:', 'jobsim-worker:'))]
 
     def wait_until(self, predicate, description, timeout=20):
         deadline = time.monotonic() + timeout
@@ -204,7 +305,8 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
         return result.returncode == 0 and not result.stdout.strip().startswith('Z')
 
     def assert_health(self):
-        with urllib.request.urlopen(f'http://127.0.0.1:{self.port}/healthz', timeout=2) as response:
+        context = ssl.create_default_context(cafile=self.root / '.runtime/local-https-ca/root-ca.pem')
+        with urllib.request.urlopen(f'https://127.0.0.1:{self.port}/healthz', context=context, timeout=2) as response:
             self.assertEqual(response.status, 200)
 
     def close_master(self):
@@ -220,7 +322,7 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
         for line in self.calls.read_text().splitlines():
-            if line.startswith(('server:', 'tunnel:')):
+            if line.startswith(('server:', 'tunnel:', 'jobsim-worker:')):
                 try: os.kill(int(line.split(':')[1]), signal.SIGKILL)
                 except ProcessLookupError: pass
         # 失败清理也只终止本临时工程记录且身份仍匹配的会话进程。
@@ -251,6 +353,111 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(before, sorted(str(p.relative_to(self.code_root)) for p in self.code_root.rglob('*')))
         self.assertEqual(self.calls.read_text(), '')
+
+    def install_jobsim_fixture(self):
+        repo = Path(self.temp.name) / 'JobsIM 独立中文 (副本)'
+        launcher = repo / '部署/MacOS/Deployment/【MacOS】部署JobsIM.command/【MacOS】部署JobsIM.command'
+        module = repo / '代码/后端/Go/go.mod'
+        widget = repo / '代码/前端/Web/Public/JobsIMHostChat.js'
+        for resource in (launcher, module, widget):
+            resource.parent.mkdir(parents=True)
+        module.write_text('module jobsim/backend\n')
+        widget.write_text('export const fixture = true;\n')
+        self.write_tool('jobsim-template', """
+import http.server, json, os, pathlib, ssl, subprocess, sys
+
+assert sys.argv[1:4] == ['host-run', '--yes', '--state']
+assert all(key not in os.environ for key in ('APP_ENV', 'DATABASE_URL', 'ADMIN_PASSWORD', 'DEMO_CUSTOMER_PASSWORD'))
+state = pathlib.Path(sys.argv[4])
+assert not any(state.iterdir())
+tls = state / 'TLS'
+tls.mkdir()
+key, ca = tls / 'server.key', tls / 'ca.crt'
+subprocess.run(['/usr/bin/openssl', 'req', '-x509', '-nodes', '-days', '1', '-newkey', 'rsa:2048',
+                '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+                '-keyout', str(key), '-out', str(ca)], check=True,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+token = 'fixture-token-for-private-debug-service'
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        content = self.rfile.read(int(self.headers['Content-Length']))
+        valid = (self.path == '/api/host-chat' and content == b'{"action":"health"}'
+                 and self.headers['Authorization'] == 'Bearer ' + token)
+        self.send_response(204 if valid else 403)
+        self.end_headers()
+
+    def do_GET(self):
+        self.send_response(200 if self.path == '/JobsIMHostChat.js' else 404)
+        self.send_header('Content-Type', 'text/javascript; charset=utf-8')
+        self.end_headers()
+        self.wfile.write(b'export const fixture = true;')
+
+
+with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(ca, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    receipt = state / 'host-chat-ready.json'
+    draft = state / 'receipt.next'
+    with draft.open('w') as output:
+        json.dump({'url': f'https://127.0.0.1:{server.server_port}', 'caFile': str(ca), 'bearer': token}, output)
+    draft.chmod(0o600)
+    draft.rename(receipt)
+    with open(os.environ['CALLS'], 'a') as output:
+        output.write('jobsim-worker:' + str(os.getpid()) + '\\n')
+    server.serve_forever(poll_interval=.1)
+""")
+        launcher.write_text('exec ' + shlex.quote(str(self.tools / 'jobsim-template')) + ' "$@"\n')
+        launcher.chmod(0o755)
+        return repo
+
+    def test_jobsim_empty_project_path_leaves_existing_config_and_processes(self):
+        before = (self.root / '.runtime/config.env').read_bytes()
+        self.start(standalone=False)
+        self.read_until(timeout=10)
+        self.assertEqual(self.process.returncode, 130, self.output)
+        self.assertIn('从 Finder 拖入独立 JobsIM 项目根目录', self.output)
+        self.assertEqual(self.calls.read_text(), '')
+        self.assertEqual((self.root / '.runtime/config.env').read_bytes(), before)
+        self.assertFalse((self.root / '.deployment-state').exists())
+
+    def test_jobsim_online_rejects_non_https_before_build(self):
+        jobsim = self.install_jobsim_fixture()
+        initial_input = ('\n' + str(jobsim) + '\n').encode()
+        self.start('online', standalone=False, initial_input=initial_input, JOBS_IM_BASE_URL='http://127.0.0.1:8443')
+        self.read_until(timeout=10)
+        self.assertNotEqual(self.process.returncode, 0, self.output)
+        self.assertIn('请输入有效的 JobsIM HTTPS 根地址', self.output)
+        self.assertNotIn('build', self.calls.read_text())
+        self.assertEqual(self.child_pids(), [])
+
+    def test_jobsim_debug_independent_tls_and_guard_reap_on_wrapper_death(self):
+        jobsim = self.install_jobsim_fixture()
+        temporary = Path(self.temp.name) / 'private states'
+        temporary.mkdir()
+        before = (self.root / '.runtime/config.env').read_bytes()
+        initial_input = ('\n' + shlex.quote(str(jobsim)) + '\n').encode()
+        self.start('integration-private', standalone=False, initial_input=initial_input,
+                   TMPDIR=str(temporary), ACADEMIC_DEBUG_PORT=str(self.port))
+        self.read_until('仅本机／模拟器｜API_BASE_URL', timeout=30)
+        self.assertIn('独立 JobsIM 调试已就绪', self.output)
+        self.assertIn('已识别 JobsIM 工程', self.output)
+        self.assertIn('付款人 customer', self.output)
+        self.assertNotIn('fixture-token-for-private-debug-service', self.output)
+        self.assertEqual((self.root / '.runtime/config.env').read_bytes(), before)
+        self.assertFalse((self.root / 'data').exists())
+        children = self.child_pids()
+        self.assertEqual(len(children), 2)
+        self.assert_health()
+        os.kill(self.process.pid, signal.SIGKILL)
+        self.process.wait(timeout=5)
+        self.wait_until(lambda: all(not self.process_running(pid) for pid in children),
+                        'The Academic session guard must stop both debug processes')
+        self.wait_until(lambda: not (self.root / '.deployment-state/operation-lock').exists(),
+                        'Verified process cleanup must release the Academic deployment lock')
 
     def test_02_cancel_empty_unknown_multiline_and_failure(self):
         for mode, code in [('', '0'), ('unexpected', '0'), ('local\nserver', '0'), ('local', '130'), ('local', '2')]:
@@ -344,6 +551,86 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
         self.read_until(timeout=8)
         self.assert_children_stopped()
 
+    def test_lan_only_shows_real_port_and_leaves_config_unchanged(self):
+        config = self.root / '.runtime/config.env'
+        config_before = config.read_bytes()
+        address = f'https://192.168.77.42:{self.port}'
+        self.start('lan')
+        self.read_until('本地二维码页面')
+        self.assertIn(address + '/client/', self.output)
+        self.assertIn(address + '/api/v1', self.output)
+        self.assertIn(f'lan-bind:192.168.77.42:{self.port}', self.calls.read_text())
+        self.assertNotIn('tunnel:', self.calls.read_text())
+        self.assertNotIn('cloudflared', self.calls.read_text())
+        qr = next((self.root / '.runtime').glob('access-qr.*/index.html'))
+        self.assertIn('用户端|' + address + '/client/', qr.read_text())
+        self.assertEqual(config.read_bytes(), config_before)
+        os.kill(self.process.pid, signal.SIGHUP)
+        self.read_until(timeout=10)
+        self.assertEqual(self.process.returncode, 130, self.output)
+        self.assertEqual(qr.read_text(), 'expired')
+        self.assert_children_stopped()
+        with socket.socket() as probe:
+            self.assertNotEqual(probe.connect_ex(('127.0.0.1', self.port)), 0)
+
+    def test_private_loopback_has_no_qr_and_shows_timed_progress(self):
+        self.start('private', BACKEND_BUILD_DELAY='6')
+        self.read_until('仅本机／模拟器｜API_BASE_URL')
+        self.assertIn('编译阶段｜后端｜进行中，已用', self.output)
+        self.assertIn('编译阶段｜后端｜完成，用时', self.output)
+        self.assertIn(f'https://127.0.0.1:{self.port}/client/', self.output)
+        self.assertIn(f'https://127.0.0.1:{self.port}/api/v1', self.output)
+        self.assertNotIn('cloudflared', self.calls.read_text())
+        self.assertNotIn('二维码工具', self.output)
+        self.assertFalse(list((self.root / '.runtime').glob('access-qr.*')))
+        self.assert_health()
+        os.kill(self.process.pid, signal.SIGINT)
+        self.read_until(timeout=10)
+        self.assert_children_stopped()
+
+    def test_build_failure_reports_elapsed_and_preserves_exit_code(self):
+        self.start('private', BACKEND_BUILD_CODE='17')
+        self.read_until(timeout=25)
+        self.assertEqual(self.process.returncode, 17, self.output)
+        self.assertIn('编译阶段｜后端｜失败（退出码 17），用时', self.output)
+        self.assertNotIn('server:', self.calls.read_text())
+
+    def test_build_interrupt_reaps_child_and_reports_elapsed(self):
+        self.start('private', BACKEND_BUILD_DELAY='25')
+        self.read_until('编译阶段｜后端｜进行中，已用')
+        building = next(line for line in self.calls.read_text().splitlines() if line.startswith('building:'))
+        pid = int(building.split(':')[1])
+        os.kill(self.process.pid, signal.SIGTERM)
+        self.read_until(timeout=10)
+        self.assertEqual(self.process.returncode, 130, self.output)
+        self.assertIn('编译阶段｜后端｜已取消，用时', self.output)
+        self.assertFalse(self.process_running(pid))
+        self.assertNotIn('server:', self.calls.read_text())
+
+    def test_lan_refuses_nonprivate_wifi_address(self):
+        self.start('lan', FIXTURE_WIFI_ADDRESS='203.0.113.9')
+        self.read_until(timeout=10)
+        self.assertNotEqual(self.process.returncode, 0, self.output)
+        self.assertIn('没有可用的私网 IPv4', self.output)
+        self.assertNotIn('server:', self.calls.read_text())
+        self.assertNotIn('tunnel:', self.calls.read_text())
+
+    def test_cancelling_lan_confirmation_preserves_previous_session(self):
+        self.start('local')
+        self.read_until('地址已生成不等于公网验收')
+        previous = self.process
+        old_children = self.child_pids()
+        self.output = ''
+        self.start('lan', initial_input=b'\ncancel\n')
+        self.read_until(timeout=10)
+        self.assertEqual(self.process.returncode, 130, self.output)
+        self.assertEqual(old_children, self.child_pids())
+        self.assertIsNone(previous.poll())
+        self.assert_health()
+        os.kill(previous.pid, signal.SIGINT)
+        previous.wait(timeout=10)
+        self.assert_children_stopped()
+
 
     def test_qr_address_change_replaces_previous_page(self):
         self.start(QR_CHANGE='1')
@@ -389,10 +676,25 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
     def test_10_quick_child_isolates_environment_parent_retained(self):
         config = self.root / '.runtime/empty-quick.yml'
         config.write_text('{}\n')
+        session = self.root / '.runtime/manual-session'
+        session.mkdir()
+        subprocess.run([str(self.tools / 'server-template'), '-prepare-debug-tls', str(session / 'lan-tls'),
+                        '-local-ca-dir', str(self.root / '.runtime/local-https-ca')], env=self.env, check=True)
         prefix = (DEPLOY / MAC_ENTRY).read_text().rsplit('main "$@"', 1)[0]
         script = self.root / 'child-env-fixture.zsh'
-        script.write_text(prefix + '\nCLOUDFLARED_EXE="$CLOUDFLARED_BIN"\nquick_config="$QUICK_CONFIG"\nLOCAL_URL=http://127.0.0.1:1\nstart_isolated_quick_child >/dev/null 2>&1 &\nchild_pid=$!\nwait "$child_pid" || [ "$?" -eq 17 ]\n[ "$TUNNEL_NAME" = must-not-reach-cloudflared ] && [ "$TUNNEL_CONFIG" = /not/a/user/file ] && [ "$TUNNEL_TOKEN" = synthetic-test-value ]\n')
-        result = subprocess.run(['zsh', str(script)], env={**self.env, 'FIXTURE_TUNNEL_EXIT': '1', 'QUICK_CONFIG': str(config)}, capture_output=True, text=True, timeout=30)
+        script.write_text(prefix + '''
+CLOUDFLARED_EXE="$CLOUDFLARED_BIN"
+quick_config="$QUICK_CONFIG"
+SESSION_DIR="$FIXTURE_SESSION"
+LOCAL_URL=https://127.0.0.1:1
+start_isolated_quick_child >/dev/null 2>&1 &
+child_pid=$!
+wait "$child_pid" || [ "$?" -eq 17 ]
+[ "$TUNNEL_NAME" = must-not-reach-cloudflared ] && [ "$TUNNEL_CONFIG" = /not/a/user/file ] && [ "$TUNNEL_TOKEN" = synthetic-test-value ]
+''')
+        result = subprocess.run(['zsh', str(script)],
+                                env={**self.env, 'FIXTURE_TUNNEL_EXIT': '1', 'QUICK_CONFIG': str(config),
+                                     'FIXTURE_SESSION': str(session)}, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('tunnel:', self.calls.read_text())
         self.assert_children_stopped()
@@ -404,6 +706,8 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
         previous_children = self.child_pids()
         previous_qr = next((self.root / '.runtime').glob('access-qr.*/index.html'))
         config_before = (self.root / '.runtime/config.env').read_bytes()
+        trust_root = self.root / '.runtime/local-https-ca/root-ca.pem'
+        previous_root = trust_root.read_bytes()
         marker = self.root / 'data/customer-data.txt'
         marker.write_text('retained business data')
         self.output = ''
@@ -415,6 +719,7 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
                         'Previous service and tunnel must stop before restart completes')
         self.assertEqual(previous_qr.read_text(), 'expired')
         self.assertEqual(config_before, (self.root / '.runtime/config.env').read_bytes())
+        self.assertEqual(previous_root, trust_root.read_bytes())
         self.assertEqual(marker.read_text(), 'retained business data')
         self.assert_health()
         os.kill(self.process.pid, signal.SIGINT)

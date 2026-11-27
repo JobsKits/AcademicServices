@@ -350,6 +350,68 @@ func TestConfigLocalDebugPasswordPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestLANDebugRequiresHTTPSAndAllowsSameOrigin(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("DEMO_MODE", "0")
+	t.Setenv("ADMIN_PASSWORD", "fixture-admin-password")
+	t.Setenv("DEMO_CUSTOMER_PASSWORD", "fixture-customer-password")
+	t.Setenv("CORS_ORIGINS", "")
+	t.Setenv("LAN_DEBUG_HTTP", "")
+	t.Setenv("LAN_DEBUG_HTTPS", "1")
+	t.Setenv("LOCAL_TLS_CERT", "")
+	t.Setenv("LOCAL_TLS_KEY", "")
+	for _, denied := range []string{"0.0.0.0:8080", "127.0.0.1:8080", "203.0.113.1:8080", "[fd00::1]:8080"} {
+		t.Setenv("LISTEN_ADDR", denied)
+		if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "private IPv4") {
+			t.Fatalf("listener %s: expected private IPv4 rejection, got %v", denied, err)
+		}
+	}
+	const address = "192.168.77.42:8080"
+	t.Setenv("LISTEN_ADDR", address)
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "HTTPS certificate") {
+		t.Fatalf("private IPv4 without TLS: %v", err)
+	}
+	t.Setenv("LOCAL_TLS_CERT", "/fixture/server.pem")
+	t.Setenv("LOCAL_TLS_KEY", "/fixture/server.key")
+	for _, tc := range []struct {
+		name, enabled, host, origin string
+		status                      int
+	}{
+		{"exact Wi-Fi same origin", "1", address, "https://" + address, http.StatusNoContent},
+		{"same-host HTTP", "1", address, "http://" + address, http.StatusForbidden},
+		{"cross origin", "1", address, "https://192.168.77.43:8080", http.StatusForbidden},
+		{"normal mode private HTTP", "0", address, "http://" + address, http.StatusForbidden},
+		{"normal mode same-origin HTTPS", "0", address, "https://" + address, http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LAN_DEBUG_HTTPS", tc.enabled)
+			config, err := LoadConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := NewAPI(NewEngine(NewMemoryStore()), config)
+			request := httptest.NewRequest(http.MethodOptions, "https://"+tc.host+"/api/v1/auth/login", nil)
+			request.Header.Set("Origin", tc.origin)
+			response := httptest.NewRecorder()
+			api.ServeHTTP(response, request)
+			if response.Code != tc.status {
+				t.Fatalf("expected status %d, got %d", tc.status, response.Code)
+			}
+			if tc.name == "exact Wi-Fi same origin" {
+				credentials := strings.NewReader(`{"account":"customer","password":"fixture-customer-password"}`)
+				login := httptest.NewRequest(http.MethodPost, "https://"+tc.host+"/api/v1/auth/login", credentials)
+				login.Header.Set("Content-Type", "application/json")
+				login.Header.Set("Origin", tc.origin)
+				result := httptest.NewRecorder()
+				api.ServeHTTP(result, login)
+				if result.Code != http.StatusOK || !strings.Contains(result.Body.String(), `"token"`) {
+					t.Fatalf("same-origin customer login failed with status %d", result.Code)
+				}
+			}
+		})
+	}
+}
 func TestStaticSPAAndPrivateDirectoryBoundary(t *testing.T) {
 	dir := t.TempDir()
 	outside := t.TempDir()

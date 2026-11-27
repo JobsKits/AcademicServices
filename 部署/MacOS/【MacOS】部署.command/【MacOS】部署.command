@@ -223,7 +223,7 @@ JOBS_STYLE_APPLIED
     if ! (umask 077; {
         printf '#!/bin/sh\n'
         printf '[ -t 0 ] && [ "$(tty)" = '\''%s'\'' ] || { printf '\''请在原终端运行恢复入口。\\n'\'' >&2; exit 1; }\n' "$jobs_style_tty"
-        printf 'printf '\''本操作会覆盖此终端当前配色。确认恢复脚本启动前的配色，请输入 YES：'\'' >&2\n'
+        printf 'printf '\''本操作会覆盖此终端当前配色。确认恢复脚本启动前的配色，请输入全大写 YES（区分大小写）：'\'' >&2\n'
         printf 'IFS= read -r jobs_restore_choice\n[ "$jobs_restore_choice" = YES ] || exit 1\n'
         printf 'printf '\''%%s\\033[0m'\'' '\''%s'\'' > /dev/tty\n' "$jobs_style_saved"
     } > "$jobs_style_recovery"); then
@@ -331,139 +331,57 @@ jobs_terminal_style_bootstrap "$0" "$@"
 # <<< Jobs terminal style protection v1 <<<
 
 # JOBS_INPUT_CHOICE_STYLE_BEGIN
-# 只展示提示选项；不读取答案、不改变默认值、返回码或业务环境。
+# 只负责显示，不读取答案或改变业务模式。
 jobs_prompt_color_ready() {
   [ -z "${NO_COLOR+x}" ] && [ -n "${TERM:-}" ] && [ "${TERM:-}" != dumb ] &&
-    [ "${PLAIN_OUTPUT:-0}" != 1 ] && [ "${IS_SOURCETREE_RUNTIME:-0}" != 1 ]
+    [ "${PLAIN_OUTPUT:-0}" != 1 ] && [ "${IS_SOURCETREE_RUNTIME:-0}" != 1 ] &&
+    ! env | LC_ALL=C grep -iE '^(SOURCETREE|SOURCE_TREE)' >/dev/null
 }
-# 原生 awk 分段着色；任意/非空输入优先，括号内外沿用同一个选项。
+# 仅显式等待输入的提示加粗；普通终端消息保留原有颜色。
 jobs_prompt_format() {
-  /usr/bin/awk -v color="${1:-0}" -v lines="${2:-0}" -v keep="${3:-0}" '
-    function typedEnter(value, start, prefix) {
-      prefix = substr(value, 1, start - 1)
-      gsub(/[“”‘’「」『』"]/, "", prefix)
-      gsub(sprintf("%c", 39), "", prefix)
-      if (prefix ~ /(空格|[Ss][Pp][Aa][Cc][Ee])[[:space:]]*(后|再|并|[Tt][Hh][Ee][Nn])?[[:space:]]*$/) return 1
-      return prefix ~ /(输入|键入|填写|[Tt]ype)[^；;|]*[[:alnum:]_+-]+[[:space:]]*(后|再|并)?[[:space:]]*$/
-    }
-    function greenPosition(value, token, start) {
-      if (match(value, /(直接|仅|只需|只|按下|按)?[[:space:]]*(回车|回車)/)) {
-        start = RSTART
-        return typedEnter(value, start) ? 0 : start
-      }
-      if (!match(value, /(^|[^[:alnum:]_])([Ee][Nn][Tt][Ee][Rr]|[Rr][Ee][Tt][Uu][Rr][Nn])([^[:alnum:]_]|$)/)) return 0
-      start = RSTART
-      token = substr(value, RSTART, RLENGTH)
-      match(token, /[Ee][Nn][Tt][Ee][Rr]|[Rr][Ee][Tt][Uu][Rr][Nn]/)
-      start += RSTART - 1
-      return typedEnter(value, start) ? 0 : start
-    }
-    function segment(value, inherited, start, kind, prefix, body, red, green, connector, left, right, splitAt) {
-      if (value == "") return value
-      kind = inherited
-      start = 1
-      if (!kind) {
-        if (match(value, /(输入)?(任意|任何)(非空)?(字符|内容|输入|键)|非空(字符|内容|输入)?|其它输入|其他输入|[Tt]ype (anything|any[^ ]*)|[Pp]ress any key/)) {
-          red = RSTART
-        }
-        green = greenPosition(value)
-        if (red && green && green < red) {
-          left = substr(value, 1, red - 1)
-          right = substr(value, red)
-          connector = ""
-          if (match(left, /(或者|或)[[:space:]]*$/)) {
-            connector = substr(left, RSTART)
-            left = substr(left, 1, RSTART - 1)
-          }
-          return segment(left, 0) connector segment(right, 31)
-        }
-        if (red && green && red < green && match(value, /或[[:space:]]*(直接|仅|只需|只|按下|按)?(回车|回車)/)) {
-          splitAt = RSTART
-          return segment(substr(value, 1, splitAt - 1), 31) "或" segment(substr(value, splitAt + length("或")), 0)
-        }
-        if (red) {
-          kind = 31
-          start = red
-        } else if (green) {
-          kind = 32
-          start = green
-        }
-      }
-      if (!kind || !color) return value
-      prefix = substr(value, 1, start - 1)
-      body = substr(value, start)
-      return prefix esc "[1;" kind "m" body esc "[0m"
-    }
-    function render(value, output, part, boundary, inherited, kind, consumed, depth, original) {
-      original = value
-      gsub(esc "\\[[0-9;]*m", "", value)
-      if (color && keep && !greenPosition(value) && value !~ /(任意|任何|非空|其它输入|其他输入|[Tt]ype (anything|any[^ ]*)|[Pp]ress any key)/) return original
-      output = ""
-      inherited = 0
-      depth = 0
-      while (match(value, /[；;\/|，,、？?：:=＝（）()\[\]【】]/)) {
-        part = substr(value, 1, RSTART - 1)
-        boundary = substr(value, RSTART, RLENGTH)
-        consumed = RSTART + RLENGTH
-        output = output segment(part, inherited) boundary
-        if (boundary ~ /[（(\[【]/) {
-          depth++
-          if (part ~ /(任意|任何|非空|其它输入|其他输入|[Tt]ype (anything|any[^ ]*)|[Pp]ress any key)/) inherited = 31
-          else if (greenPosition(part)) inherited = 32
-        } else if (boundary ~ /[）)\]】]/) {
-          if (depth) depth--
-        } else if (boundary ~ /[：:=＝]/) {
-          if (!inherited) {
-            if (part ~ /(任意|任何|非空|其它输入|其他输入)/) inherited = 31
-            else if (greenPosition(part)) inherited = 32
-          }
-        } else if (!depth) inherited = 0
-        value = substr(value, consumed)
-      }
-      return output segment(value, inherited)
+  /usr/bin/awk -v mode="${1:-plain}" -v frame="${2:-0}" '
+    function render(text) {
+      if (mode == "original") return text
+      gsub(esc "\\[[0-9;:]*m", "", text)
+      if (mode == "prompt" && length(text)) return esc "[1;31m" text esc "[0m"
+      return text
     }
     BEGIN { esc = sprintf("%c", 27); first = 1 }
     {
-      if (lines == 2) {
+      if (frame == 1) {
         if (!first) printf "%s\n", render(pending)
         pending = $0
-        first = 0
-        next
+      } else {
+        if (!first) printf "\n"
+        printf "%s", render($0)
       }
-      if (!lines && !first) printf "\n"
-      printf "%s", render($0)
-      if (lines) printf "\n"
       first = 0
     }
     END {
-      if (lines == 2 && !first) {
+      if (frame == 1 && !first) {
         sub(sprintf("%c", 1) "$", "", pending)
         printf "%s", render(pending)
       }
     }
   '
 }
-# read 的命令替换会使 stdout 成为管道，按输入与提示所在 stderr 判断终端。
+# read 的提示输出到 stderr；命令替换内 stdout 是管道。
 jobs_prompt_render() {
-  local jobs_prompt_color=0
-  if [ -t 0 ] && [ -t 2 ] && jobs_prompt_color_ready; then jobs_prompt_color=1; fi
-  printf "%s" "$1" | jobs_prompt_format "$jobs_prompt_color" 0
+  local mode=plain
+  if [ -t 0 ] && [ -t 2 ] && jobs_prompt_color_ready; then mode=prompt; fi
+  printf '%s' "$1" | jobs_prompt_format "$mode"
 }
-# 仅放在显示链末端；tee 在此函数之前接收纯文本，不把 ANSI 写入日志。
-jobs_prompt_stream() {
-  local jobs_prompt_color=0
-  if [ -t 1 ] && jobs_prompt_color_ready; then jobs_prompt_color=1; fi
-  jobs_prompt_format "$jobs_prompt_color" 1 1
-}
-# 显示管道保留原末尾换行；只删除本轮追加的最后一个结束标记。
+# 保留原末尾换行，过滤器只消费本轮追加的最后一个结束标记。
 jobs_prompt_filter() {
-  local jobs_prompt_color=0
-  if [ -t 1 ] && jobs_prompt_color_ready; then jobs_prompt_color=1; fi
-  { /bin/cat; printf '\001'; } | jobs_prompt_format "$jobs_prompt_color" 2 1
+  local mode=plain
+  if [ -t 1 ] && jobs_prompt_color_ready; then mode="${1:-prompt}"; fi
+  { /bin/cat; printf '\001'; } | jobs_prompt_format "$mode" 1
 }
 # 仅包装原 printf/echo/print 展示，原参数、尾换行与显示命令退出码保持不变。
 jobs_prompt_output() {
   local jobs_prompt_status=0 jobs_prompt_stderr=0 jobs_prompt_arg="" jobs_prompt_previous=""
+  local jobs_prompt_mode=plain
+  if [ -t 0 ]; then jobs_prompt_mode=prompt; fi
   if [ "${1:-}" = print ]; then
     for jobs_prompt_arg in "$@"; do
       case "$jobs_prompt_arg" in -?*u2*|-u2) jobs_prompt_stderr=1 ;; esac
@@ -474,33 +392,33 @@ jobs_prompt_output() {
   fi
   if [ -n "${ZSH_VERSION:-}" ]; then
     if [ "$jobs_prompt_stderr" = 1 ]; then
-      "$@" 2>&1 | jobs_prompt_filter >&2
+      "$@" 2>&1 | jobs_prompt_filter "$jobs_prompt_mode" >&2
       jobs_prompt_status=$(( ${pipestatus[1]} != 0 ? ${pipestatus[1]} : ${pipestatus[2]} ))
     else
-      "$@" | jobs_prompt_filter
+      "$@" | jobs_prompt_filter "$jobs_prompt_mode"
       jobs_prompt_status=$(( ${pipestatus[1]} != 0 ? ${pipestatus[1]} : ${pipestatus[2]} ))
     fi
   elif [ -n "${BASH_VERSION:-}" ]; then
-    "$@" | jobs_prompt_filter
+    "$@" | jobs_prompt_filter "$jobs_prompt_mode"
     jobs_prompt_status=$(( ${PIPESTATUS[0]} != 0 ? ${PIPESTATUS[0]} : ${PIPESTATUS[1]} ))
   else
-    "$@" | jobs_prompt_filter
+    "$@" | jobs_prompt_filter "$jobs_prompt_mode"
     jobs_prompt_status=$?
   fi
   return "$jobs_prompt_status"
 }
-# 仅替换日志 primitive 的 tee：磁盘同步追加纯文，终端保留非选项原色。
+# 同步保留纯文本日志与终端普通消息颜色。
 jobs_prompt_tee() {
   local jobs_prompt_log="$1" jobs_prompt_line="" jobs_prompt_newline=0
   while :; do
     jobs_prompt_line=""
     if IFS= read -r jobs_prompt_line; then jobs_prompt_newline=1; else jobs_prompt_newline=0; [ -n "$jobs_prompt_line" ] || break; fi
     if [ "$jobs_prompt_newline" = 1 ]; then
-      { printf '%s\n' "$jobs_prompt_line"; printf '\001'; } | jobs_prompt_format 0 2 >> "$jobs_prompt_log" || return $?
-      printf '%s\n' "$jobs_prompt_line" | jobs_prompt_filter || return $?
+      { printf '%s\n' "$jobs_prompt_line"; printf '\001'; } | jobs_prompt_format plain 1 >> "$jobs_prompt_log" || return $?
+      printf '%s\n' "$jobs_prompt_line" | jobs_prompt_filter original || return $?
     else
-      { printf '%s' "$jobs_prompt_line"; printf '\001'; } | jobs_prompt_format 0 2 >> "$jobs_prompt_log" || return $?
-      printf '%s' "$jobs_prompt_line" | jobs_prompt_filter || return $?
+      { printf '%s' "$jobs_prompt_line"; printf '\001'; } | jobs_prompt_format plain 1 >> "$jobs_prompt_log" || return $?
+      printf '%s' "$jobs_prompt_line" | jobs_prompt_filter original || return $?
     fi
   done
 }
@@ -514,19 +432,25 @@ LOG_FILE=""
 GO_EXE=""
 TARGET_OS="darwin"
 PLATFORM_ID="MacOS"
-GO_VERSION="go1.27.3"
 FZF_EXE=""
 CLOUDFLARED_EXE=""
 DEPLOY_MODE=""
+LAN_ADDRESS=""
+LAN_PORT=""
 OWN_SERVER_PID=""
 OWN_TUNNEL_PID=""
+OWN_JOBSIM_PID=""
 OWN_GUARD_PID=""
 SESSION_DIR=""
+JOBSIM_PROJECT=""
+JOBSIM_ENTRY=""
+JOBSIM_STATE=""
+STANDALONE_COMPAT=0
 RESTART_LOCK_HELD=0
 # BEGIN JOBS DEPLOYMENT LIFECYCLE
 # 输出当前结果；经确认后的反部署同时留下纯文本审计。
 lc_message() {
-  jobs_prompt_output printf '%s\n' "$*" >&2
+  printf '%s\n' "$*" >&2
   if [ "${LC_AUDIT_ACTIVE:-0}" = 1 ]; then
     printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LC_STATE/operations.log" || return 1
   fi
@@ -659,7 +583,7 @@ lc_copy_originals() {
 # 在启动后立即登记实际进程身份。
 lc_record_process() {
   [ -n "${LC_STATE:-}" ] && [ -d "$LC_STATE" ] || return 1
-  case "$1" in wrapper|server|tunnel) ;; *) return 1;; esac
+  case "$1" in wrapper|server|tunnel|jobsim) ;; *) return 1;; esac
   case "$2" in ''|*[!0-9]*) return 1;; esac
   mkdir -p "$LC_STATE/processes" || return 1
   lc_identity "$2" > "$LC_STATE/processes/$1.identity" || return 1
@@ -880,7 +804,7 @@ lc_validate_owner() {
 # 只停止仍与登记身份完全匹配的本次进程。
 lc_stop_recorded() {
   local lc_role lc_pid lc_now lc_saved lc_count
-  for lc_role in wrapper server tunnel; do
+  for lc_role in wrapper server tunnel jobsim; do
     [ -f "$LC_STATE/processes/$lc_role.pid" ] || continue
     lc_pid="$(cat "$LC_STATE/processes/$lc_role.pid")"
     case "$lc_pid" in ''|*[!0-9]*) lc_error '进程记录PID无效。'; return 1;; esac
@@ -1210,7 +1134,7 @@ show_script_intro_and_wait() {
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[1;31m'; fi
   printf '\n知序服务｜MacOS 部署\n'
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[0;34m'; fi
-  jobs_prompt_output printf '%s\n' '1、配置本工程账户和监听地址，必要时下载官方Go SDK并校验SHA256。' '2、回车后用fzf选择本地部署＋内网穿透或服务器部署；Esc取消。' '本地调试密码至少4字符，服务器部署至少12字符；两账户密码不同，输入不合规会重问。' '本地模式为Demo：模拟支付并在登录页公开本次真实测试账号密码；会创建公网临时HTTPS。服务器模式关闭Demo、不启动隧道。' '静态锁仅Bootstrap；选模式后查询官方最新Go/fzf，本地模式另查cloudflared，验证后采用项目外版本缓存；不改全局PATH、系统服务或防火墙。' '3、后端 .runtime、data、.deployment-state 及项目外专属缓存产生文件；原有.tools只读复用，专属新缓存可按原点撤回。' '4、Go模块默认使用goproxy.cn镜像，失败回退官方源；可用GOPROXY覆盖，仅当前进程生效。' '5、写入前保存资源原点和原件；撤回时使用本平台反部署入口，默认备份数据，未知或后改资源保留。'
+  printf '%s\n' '1、确认后手输或拖入独立 JobsIM 项目根目录，再选择调试模式或线上模式。' '2、调试默认供本机浏览器／iOS 模拟器使用，可选同一 Wi-Fi 真机。两个服务使用本轮独立测试数据，显示测试付款页，关窗结束。' '3、线上使用独立运行的 JobsIM HTTPS 服务，验证服务与接入令牌后启动学术服务平台。' '4、已有单项目本地／公网演示和服务器菜单通过 --standalone 保留。' '5、必要时准备并验证官方 Go／fzf，使用项目外缓存；不修改全局 PATH、系统服务或防火墙。' '6、后端 .runtime、.deployment-state 及项目外专属缓存会产生文件。常规反部署默认备份数据；未知或外部资源保留。'
   printf '源码：%s\n日志：%s\n' "$SERVER_ROOT" "$LOG_FILE"
   printf '%s\n' '选择部署方式后先停止本项目旧部署，等退出、解锁后再启动；关窗回收本轮服务与隧道，数据和配置保留。'
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[0m'; fi
@@ -1221,7 +1145,8 @@ show_script_intro_and_wait() {
     exit 0
   fi
   if [ "${1:-}" = --plan ] && [ $# -eq 1 ]; then show_plan; exit 0; fi
-  [ $# -eq 0 ] || { printf '%s\n' '不支持的参数。仅可使用 --check 或 --plan。' >&2; exit 2; }
+  if [ "${1:-}" = --standalone ] && [ $# -eq 1 ]; then STANDALONE_COMPAT=1; shift; fi
+  [ $# -eq 0 ] || { printf '%s\n' '不支持的参数。可使用 --check、--plan 或 --standalone。' >&2; exit 2; }
   [ -t 0 ] || { printf '%s\n' '请在交互终端运行，未执行部署。' >&2; exit 1; }
   jobs_prompt_output printf '%s' '按回车继续；输入任意字符取消：'
   IFS= read -r deploy_answer || exit 1
@@ -1235,7 +1160,7 @@ log() {
 log_access_url() {
   printf '\n%s\n%s\n' "$1" "$2" >> "$LOG_FILE" || return 1
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
-    printf '\n\033[1;33m%s\033[0m\n\033[1;32m%s\033[0m\n' "$1" "$2"
+    printf '\n\033[1;33m%s\033[0m\n\033[1;32;4m%s\033[0m\n' "$1" "$2"
   else
     printf '\n%s\n%s\n' "$1" "$2"
   fi
@@ -1345,11 +1270,22 @@ select_archive() {
     x86_64|amd64) GO_ARCH=amd64 ;;
     *) fail '当前脚本仅提供amd64和arm64运行环境。' ;;
   esac
-  case "$TARGET_OS-$GO_ARCH" in
-    darwin-amd64) GO_ARCHIVE=go1.27.3.darwin-amd64.tar.gz; GO_SHA=b6f8e931e4ab497fcde6da8ae4499a58f9d258e55c8a80824a516eae5950a750 ;;
-    darwin-arm64) GO_ARCHIVE=go1.27.3.darwin-arm64.tar.gz; GO_SHA=dd3908cf20959d798c1e06ebe5b72213f0505ce01373b40ce3110975a6cd99c2 ;;
-    *) fail '没有当前平台官方SDK归档。' ;;
-  esac
+  local manifest="$DEPLOY_ROOT/deploy-tools.lock.tsv" go_row go_version go_kind
+  [ -f "$manifest" ] && [ ! -L "$manifest" ] || fail '缺少可信 Go 引导锁清单。'
+  go_row="$(awk -F '\t' -v os="$TARGET_OS" -v arch="$GO_ARCH" '
+    NR > 1 && $1 == "go" && $2 == os && $3 == arch {
+      count++
+      if (NF == 8 && $4 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && $6 ~ /^[0-9a-f]+$/ && length($6) == 64)
+        row = $4 FS $5 FS $6 FS $7 FS $8
+    }
+    END { if (count != 1 || row == "") exit 1; print row }
+  ' "$manifest")" || fail 'Go 引导锁缺少当前系统／架构的唯一有效归档。'
+  IFS="$(printf '\t')" read -r go_version GO_ARCHIVE GO_SHA GO_URL go_kind <<EOF
+$go_row
+EOF
+  GO_VERSION="go$go_version"
+  [ "$go_kind" = tar.gz ] && [ "$GO_ARCHIVE" = "$GO_VERSION.$TARGET_OS-$GO_ARCH.tar.gz" ] &&
+    [ "$GO_URL" = "https://go.dev/dl/$GO_ARCHIVE" ] || fail 'Go 引导锁的文件、类型或官方来源不匹配。'
 }
 # 对下载归档校验，校验失败不解压。
 verify_archive() {
@@ -1368,19 +1304,18 @@ ensure_go() {
   candidate_go="$(command -v go 2>/dev/null || true)"
   if accept_go "$candidate_go"; then return; fi
   if [ -n "$candidate_go" ]; then log "现有Go未通过Bootstrap最低版本与健康检查；保留系统安装，改用项目外引导SDK。"; fi
-  if accept_go "$SERVER_ROOT/.tools/$GO_VERSION/bin/go"; then return; fi # 只读复用旧工程SDK，不迁移或删除。
   select_archive
+  if accept_go "$SERVER_ROOT/.tools/$GO_VERSION/bin/go"; then return; fi # 只读复用旧工程SDK，不迁移或删除。
   ensure_transfer_tools
   dependency_cache_context
   lc_cache_begin || fail '无法登记Bootstrap SDK原点。'
   mkdir -p "$DEPENDENCY_CACHE_ROOT/.tools/go/$TARGET_OS-$GO_ARCH"
   if accept_go "$DEPENDENCY_CACHE_ROOT/.tools/go/$TARGET_OS-$GO_ARCH/${GO_VERSION#go}/bin/go"; then return; fi
-  select_archive
-  log "准备Bootstrap $GO_VERSION（最终版本另查官方最新）：来源 https://go.dev/dl/$GO_ARCHIVE；目标 $DEPENDENCY_CACHE_ROOT/.tools/go/$TARGET_OS-$GO_ARCH/${GO_VERSION#go}；不更改系统Go。"
+  log "准备Bootstrap ${GO_VERSION}（最终版本另查官方最新）：来源 $GO_URL；目标 $DEPENDENCY_CACHE_ROOT/.tools/go/$TARGET_OS-$GO_ARCH/${GO_VERSION#go}；不更改系统Go。"
   ensure_transfer_tools
   archive_path="$DEPENDENCY_CACHE_ROOT/.tools/$GO_ARCHIVE"
-  log "来源｜Go SDK｜https://go.dev/dl/$GO_ARCHIVE → $archive_path"
-  download_dependency "https://go.dev/dl/$GO_ARCHIVE" "$archive_path"
+  log "来源｜Go SDK｜$GO_URL → $archive_path"
+  download_dependency "$GO_URL" "$archive_path"
   verify_archive "$archive_path"
   staging_dir="$(mktemp -d "$DEPENDENCY_CACHE_ROOT/.tools/sdk-stage.XXXXXX")" || fail '无法建立临时目录。'
   tar -xzf "$archive_path" -C "$staging_dir" >> "$LOG_FILE" 2>&1 || fail 'SDK解压失败。'
@@ -1394,7 +1329,7 @@ ensure_go() {
 prepare_password_policy() {
   PASSWORD_MIN_LENGTH=12
   unset LOCAL_DEBUG_PASSWORDS
-  if [ "$DEPLOY_MODE" = local ]; then
+  if [ "$DEPLOY_MODE" = local ] || [ "$DEPLOY_MODE" = private ]; then
     PASSWORD_MIN_LENGTH=4
     export LOCAL_DEBUG_PASSWORDS=1
   fi
@@ -1403,7 +1338,7 @@ prepare_password_policy() {
 read_password() {
   while true; do
     stty -echo
-    printf '%s' "$1"
+    jobs_prompt_output printf '%s' "$1"
     IFS= read -r CONFIG_PASSWORD || { stty echo; printf '\n'; unset CONFIG_PASSWORD; exit 1; }
     stty echo
     printf '\n'
@@ -1464,7 +1399,7 @@ ensure_configured_passwords() {
   fi
   export ADMIN_PASSWORD="$config_admin"
   export DEMO_CUSTOMER_PASSWORD="$config_customer"
-  if [ "$config_passwords_changed" -eq 1 ]; then save_configured_passwords; fi
+  if [ "$config_passwords_changed" -eq 1 ] && [ "$DEPLOY_MODE" != lan ]; then save_configured_passwords; fi
   unset config_admin config_customer CONFIG_PASSWORD
 }
 # 优先使用完整工程当前商城构建包，独立分发时回退到后端随包页面；不复制或覆盖静态文件。
@@ -1480,13 +1415,24 @@ select_static_roots() {
 }
 # 初次配置账户，复用时按当前模式校验密码，禁止执行配置文本。
 configure_server() {
+  case "$DEPLOY_MODE" in
+    integration-private|integration-lan)
+      configure_integrated_debug || return 1
+      configure_deployment_environment
+      return
+      ;;
+  esac
   prepare_password_policy
   config_file="$SERVER_ROOT/.runtime/config.env"
   [ ! -L "$config_file" ] || fail "拒绝读取或写入符号链接配置。"
   if [ ! -f "$config_file" ]; then
-    printf '%s' '监听地址 [127.0.0.1:8080]：'
-    IFS= read -r config_listen || exit 1
-    config_listen="${config_listen:-127.0.0.1:8080}"
+    if [ "$DEPLOY_MODE" = lan ]; then
+      config_listen="127.0.0.1:$LAN_PORT"
+    else
+      jobs_prompt_output printf '%s' '监听地址 [127.0.0.1:8080]：'
+      IFS= read -r config_listen || exit 1
+      config_listen="${config_listen:-127.0.0.1:8080}"
+    fi
     read_password "设置管理员admin密码（至少${PASSWORD_MIN_LENGTH}字符）："
     config_admin="$CONFIG_PASSWORD"
     read_password "设置客户customer密码（至少${PASSWORD_MIN_LENGTH}字符，不能与管理员相同）：" "$config_admin"
@@ -1507,12 +1453,15 @@ configure_server() {
     config_key="${config_line%%=*}"
     config_value="${config_line#*=}"
     case "$config_key" in
-      APP_ENV|LISTEN_ADDR|ADMIN_PASSWORD|DEMO_CUSTOMER_PASSWORD|DATABASE_URL|CORS_ORIGINS|GOPROXY|PUBLIC_BASE_URL) export "$config_key=$config_value" ;;
+      APP_ENV|LISTEN_ADDR|ADMIN_PASSWORD|DEMO_CUSTOMER_PASSWORD|DATABASE_URL|CORS_ORIGINS|GOPROXY|PUBLIC_BASE_URL|JOBS_IM_BASE_URL|JOBS_IM_HOST_CHAT_TOKEN|SHOP_PAYMENT_QR) export "$config_key=$config_value" ;;
       *) fail "未知配置键：$config_key" ;;
     esac
   done < "$config_file"
   ensure_configured_passwords
   export DATA_DIR="$SERVER_ROOT/data"
+  configure_deployment_environment
+}
+configure_deployment_environment() {
   select_static_roots
   export GOPROXY="${GOPROXY:-https://goproxy.cn|https://proxy.golang.org|direct}"
   export GOTELEMETRY=off
@@ -1526,22 +1475,28 @@ build_server() {
   check_source
   cd "$SERVER_ROOT"
   module_source="$(printf '%s' "$GOPROXY" | sed -E 's#(https?://)[^/@]*@#\1***@#g; s#\?[^|, ]*#?...#g')"
-  log "来源｜Go依赖｜$module_source｜版本按go.mod/go.sum锁定｜缓存 $GOMODCACHE"
+  log "来源｜Go依赖｜${module_source}｜版本按go.mod/go.sum锁定｜缓存 $GOMODCACHE"
   log "构建｜$("$GO_EXE" version)｜$SERVER_ROOT"
-  build_locked_module "$SERVER_ROOT" "$SERVER_ROOT/.runtime/bin/server.next" ./cmd/server >> "$LOG_FILE" 2>&1 || fail '编译失败，原程序与数据已保留。'
+  local build_code=0
+  build_locked_module "$SERVER_ROOT" "$SERVER_ROOT/.runtime/bin/server.next" ./cmd/server 后端 || build_code=$?
+  if [ "$build_code" -ne 0 ]; then log '编译失败，原程序与数据已保留。'; return "$build_code"; fi
   mv "$SERVER_ROOT/.runtime/bin/server.next" "$SERVER_ROOT/.runtime/bin/server"
   log '编译通过。'
   qr_helper="$DEPLOY_ROOT/公共组件/地址二维码/集成.sh/集成.sh"
   if [ -f "$qr_helper" ] && [ ! -L "$qr_helper" ]; then
     . "$qr_helper"
-    qr_prepare
+    case "$DEPLOY_MODE" in
+      private|integration-private) ;;
+      server|online) if [ -n "${PUBLIC_BASE_URL:-}" ]; then qr_prepare; fi ;;
+      *) qr_prepare ;;
+    esac
   else
     log '警告：缺少二维码辅助模块，保留URL输出并继续运行。'
   fi
 }
 # 前台运行便于新手看到错误，Ctrl+C可正常退出。
 run_server() {
-  log "启动｜监听 $LISTEN_ADDR｜管理端 /admin/｜Ctrl+C停止；运行日志 $LOG_FILE"
+  log "启动｜监听 ${LISTEN_ADDR}｜管理端 /admin/｜Ctrl+C停止；运行日志 $LOG_FILE"
   if [ ! -f "$ADMIN_STATIC_DIR/index.html" ]; then log '管理端静态文件缺失；API仍可运行，请按说明先构建Flutter管理端。'; fi
   trap handle_local_interrupt INT TERM HUP
   /bin/zsh "$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")" --session-child "$SESSION_DIR" server > >(tee -a "$LOG_FILE") 2>&1 &
@@ -1574,7 +1529,7 @@ accept_local_tool() {
   else
     "$2" --version >/dev/null 2>&1 || return 1
     candidate_tool_help="$("$2" tunnel --help 2>/dev/null)" || return 1
-    for required_flag in --url --config --no-autoupdate; do
+    for required_flag in --url --config --no-autoupdate --origin-ca-pool; do
       printf '%s\n' "$candidate_tool_help" | grep -- "$required_flag" >/dev/null || return 1
     done
     CLOUDFLARED_EXE="$2"
@@ -1616,7 +1571,7 @@ ensure_local_tool() {
   if [ -z "$tool_record" ]; then
     if [ "$TOOL_OS" = freebsd ]; then
       log "没有锁定的 $requested_tool/$TOOL_OS/$TOOL_ARCH 上游成品；请由管理员检查受信pkg候选后安装，再重运行。"
-      log "只读查询：pkg search -x $requested_tool；脚本未修改软件源或下载其它架构工具。"
+      log "只读查询：pkg search -x ${requested_tool}；脚本未修改软件源或下载其它架构工具。"
     fi
     fail "缺少 $requested_tool 的当前系统架构归档；可通过对应工具环境变量指定已验证原生工具。"
   fi
@@ -1632,8 +1587,8 @@ EOF
   mkdir -p "$DEPENDENCY_CACHE_ROOT/.tools" "$(dirname -- "$tool_target")"
   case "$TOOL_URL" in https://github.com/junegunn/fzf/releases/download/*|https://github.com/cloudflare/cloudflared/releases/download/*) ;; *) fail '工具来源不在锁定官方发布域。' ;; esac
   ensure_transfer_tools
-  log "来源｜$requested_tool $TOOL_VERSION｜$TOOL_URL → $tool_target"
-  log "缺少健康 $requested_tool，按已确认自述自动准备并校验项目外缓存中的引导工具，不修改全局PATH。"
+  log "来源｜$requested_tool ${TOOL_VERSION}｜$TOOL_URL → $tool_target"
+  log "缺少健康 ${requested_tool}，按已确认自述自动准备并校验项目外缓存中的引导工具，不修改全局PATH。"
   tool_stage="$(mktemp -d "$DEPENDENCY_CACHE_ROOT/.tools/tool-stage.XXXXXX")" || fail '无法建立工具临时目录。'
   download_dependency "$TOOL_URL" "$tool_stage/$TOOL_ARCHIVE"
   verify_tool_download "$tool_stage/$TOOL_ARCHIVE" "$TOOL_SHA"
@@ -1658,6 +1613,126 @@ select_deployment_mode() {
   choose_deployment_mode || exit $?
   log "部署模式｜$DEPLOY_MODE"
 }
+normalize_jobsim_directory() {
+  local value="${1%$'\r'}"
+  local -a words=()
+  [[ "$value" != *[[:cntrl:]]* ]] || return 1
+  if [[ ! -d "$value" ]]; then
+    words=( ${(z)value} )
+    (( ${#words} == 1 )) || return 1
+    value="${(Q)words[1]}"
+    [[ "$value" == '~/'* ]] && value="$HOME/${value#'~/'}"
+  fi
+  [[ "$value" != *[[:cntrl:]]* ]] || return 1
+  [[ -d "$value" ]] || return 1
+  printf '%s\n' "${value:A}"
+}
+verify_jobsim_project() {
+  local selected_root="$1" launcher module widget resource
+  launcher="$selected_root/部署/MacOS/Deployment/【MacOS】部署JobsIM.command/【MacOS】部署JobsIM.command"
+  module="$selected_root/代码/后端/Go/go.mod"
+  widget="$selected_root/代码/前端/Web/Public/JobsIMHostChat.js"
+  case "$selected_root/" in "${CODE_ROOT:h}/"*) return 1;; esac
+  case "${CODE_ROOT:h}/" in "$selected_root/"*) return 1;; esac
+  for resource in "$launcher" "$module" "$widget"; do
+    [ -f "$resource" ] && [ ! -L "$resource" ] || return 1
+    [ "${resource:A}" = "$resource" ] || return 1
+  done
+  [ -x "$launcher" ] || return 1
+  [ "$(/usr/bin/awk '$1 == "module" {print $2; exit}' "$module")" = jobsim/backend ] || return 1
+  JOBSIM_ENTRY="$launcher"
+}
+select_independent_jobsim_project() {
+  local entered candidate
+  while :; do
+    jobs_prompt_output printf '%s' '请输入或从 Finder 拖入独立 JobsIM 项目根目录（空回车取消）：'
+    IFS= read -r entered || return 130
+    [ -n "$entered" ] || return 130
+    if candidate="$(normalize_jobsim_directory "$entered")" && verify_jobsim_project "$candidate"; then
+      JOBSIM_PROJECT="$candidate"
+      printf '已识别 JobsIM 工程：%s\n' "$JOBSIM_PROJECT"
+      return 0
+    fi
+    printf '%s\n' '目录未通过 JobsIM 项目检查。请选含部署入口、后端模块和 Web 聊天组件的独立项目根目录。' >&2
+  done
+}
+valid_jobsim_origin() {
+  local origin="$1" authority
+  [[ "$origin" =~ '^https://([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?$' ]] || return 1
+  authority="${origin#https://}"
+  case "$authority" in
+    *\]) ;;
+    *:*)
+      local service_port="${authority##*:}"
+      [ "$service_port" -gt 0 ] && [ "$service_port" -le 65535 ] || return 1
+      ;;
+  esac
+}
+probe_jobsim_host() {
+  local origin="$1" bearer="$2" ca_file="$3" result
+  local -a trust=()
+  [ -z "$ca_file" ] || trust=(--noproxy '*' --cacert "$ca_file")
+  [[ "$bearer" != *[[:space:][:cntrl:]]* ]] && [ "${#bearer}" -ge 32 ] || return 1
+  result="$(printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$bearer" |
+    /usr/bin/curl --proto '=https' --silent --fail --max-time 8 "${trust[@]}" --header @- \
+      --data '{"action":"health"}' --output /dev/null --write-out '%{http_code}' "$origin/api/host-chat")" || return 1
+  [ "$result" = 204 ] || return 1
+  result="$(/usr/bin/curl --proto '=https' --silent --fail --max-time 8 "${trust[@]}" \
+    --output /dev/null --write-out '%{content_type}' "$origin/JobsIMHostChat.js")" || return 1
+  case "${result%%;*}" in
+    application/javascript|text/javascript|application/ecmascript) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+preflight_online_jobsim() {
+  local config="$SERVER_ROOT/.runtime/config.env" row config_origin='' config_token=''
+  [ ! -L "$config" ] && [ ! -L "${config:h}" ] || { printf '%s\n' '线上接入配置路径不能是符号链接。' >&2; return 1; }
+  if [ -f "$config" ]; then
+    while IFS= read -r row || [ -n "$row" ]; do
+      case "$row" in
+        JOBS_IM_BASE_URL=*) config_origin="${row#*=}" ;;
+        JOBS_IM_HOST_CHAT_TOKEN=*) config_token="${row#*=}" ;;
+      esac
+    done < "$config"
+  fi
+  ONLINE_JOBSIM_URL="${JOBS_IM_BASE_URL:-$config_origin}"
+  ONLINE_JOBSIM_TOKEN="${JOBS_IM_HOST_CHAT_TOKEN:-$config_token}"
+  if [ -z "$ONLINE_JOBSIM_URL" ]; then
+    jobs_prompt_output printf '%s' '请输入已独立部署的 JobsIM HTTPS 根地址（空回车取消）：'
+    IFS= read -r ONLINE_JOBSIM_URL || return 130
+    [ -n "$ONLINE_JOBSIM_URL" ] || return 130
+  fi
+  ONLINE_JOBSIM_URL="${ONLINE_JOBSIM_URL%/}"
+  valid_jobsim_origin "$ONLINE_JOBSIM_URL" || { printf '%s\n' '请输入有效的 JobsIM HTTPS 根地址。' >&2; return 1; }
+  if [ -z "$ONLINE_JOBSIM_TOKEN" ]; then
+    jobs_prompt_output printf '%s' '请输入 JobsIM 宿主接入令牌（隐藏输入，空回车取消）：'
+    if ! IFS= read -rs ONLINE_JOBSIM_TOKEN; then printf '\n'; return 130; fi
+    printf '\n'
+    [ -n "$ONLINE_JOBSIM_TOKEN" ] || return 130
+  fi
+  if ! probe_jobsim_host "$ONLINE_JOBSIM_URL" "$ONLINE_JOBSIM_TOKEN" ''; then
+    printf '%s\n' '线上 JobsIM 的 HTTPS、接入令牌或 Web 组件预检失败。请核对独立服务与配置。' >&2
+    return 1
+  fi
+  printf '独立 JobsIM 线上接入预检通过：%s\n' "$ONLINE_JOBSIM_URL"
+}
+configure_integrated_debug() {
+  DEBUG_PORT="${ACADEMIC_DEBUG_PORT:-8180}"
+  if [[ "$DEBUG_PORT" != <-> ]] || [ "${#DEBUG_PORT}" -gt 5 ] || [ "$DEBUG_PORT" -lt 1 ] || [ "$DEBUG_PORT" -gt 65535 ]; then
+    fail 'ACADEMIC_DEBUG_PORT 须为 1 至 65535。'
+  fi
+  DEBUG_PORT=$((10#$DEBUG_PORT))
+  DEBUG_RUN_ROOT="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/academic-jobsim.XXXXXX")" || fail '无法建立本轮私有调试目录。'
+  DEBUG_RUN_ROOT="${DEBUG_RUN_ROOT:A}"
+  JOBSIM_STATE="$DEBUG_RUN_ROOT/jobsim"
+  DATA_DIR="$DEBUG_RUN_ROOT/academic"
+  /bin/mkdir -m 700 "$JOBSIM_STATE" "$DATA_DIR" || fail '无法建立本轮两个独立数据目录。'
+  ADMIN_PASSWORD="$(/usr/bin/openssl rand -hex 12)" || fail '无法生成本轮协调员密码。'
+  DEMO_CUSTOMER_PASSWORD="$(/usr/bin/openssl rand -hex 12)" || fail '无法生成本轮付款人密码。'
+  export DATA_DIR ADMIN_PASSWORD DEMO_CUSTOMER_PASSWORD
+  log "调试数据｜Academic $DATA_DIR"
+  log "调试数据｜JobsIM $JOBSIM_STATE"
+}
 # 已有部署在接管前只读选择；取消不会停止旧服务或改写资源。
 preselect_existing_mode() {
   [ -d "$SERVER_ROOT/.deployment-state" ] || return 0
@@ -1676,27 +1751,99 @@ preselect_existing_mode() {
   printf '%s\n' '启动未完成：已有部署但未找到可用fzf；请恢复原工具或通过FZF_BIN指定，旧实例保留。' >&2
   return 1
 }
-choose_deployment_mode() {
-  if selected_mode="$(printf 'local\t本地部署＋内网穿透（免费临时HTTPS）\nserver\t服务器部署（仅运行后端）\n' | FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$FZF_EXE" --height=45% --layout=reverse --border --no-multi --delimiter="$(printf '\t')" --with-nth=2 --accept-nth=1 --prompt='部署方式 > ' --header='回车选择后停止本项目旧实例并重新启动；Esc取消保留旧实例')"; then selector_code=0; else selector_code=$?; fi
+choose_deployment_option() {
+  local prompt="$1" header="$2" selector_code
+  shift 2
+  if selected_mode="$(printf '%s\n' "$@" | FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$FZF_EXE" --height=45% --layout=reverse --border --no-multi --delimiter="$(printf '\t')" --with-nth=2 --accept-nth=1 --prompt="$prompt > " --header="$header")"; then selector_code=0; else selector_code=$?; fi
   case "$selector_code" in
     0) ;;
     1|130) printf '%s\n' '已取消选择；未停止旧实例、准备Go、修改配置或启动后端。'; return 130 ;;
     *) printf 'fzf选择器失败（%s），未停止旧实例或启动业务。\n' "$selector_code" >&2; return 1 ;;
   esac
+}
+choose_deployment_mode() {
+  local selected_mode
+  if [ "${STANDALONE_COMPAT:-0}" = 0 ] && [ -n "${JOBSIM_PROJECT:-}" ]; then
+    choose_deployment_option 部署方式 '调试使用本轮隔离数据；线上连接独立 JobsIM HTTPS' $'debug\t调试模式' $'online\t线上模式' || return $?
+    case "$selected_mode" in
+      online) DEPLOY_MODE=online; preflight_online_jobsim; return $? ;;
+      debug) ;;
+      *) printf '%s\n' '无法识别部署方式。' >&2; return 1 ;;
+    esac
+    choose_deployment_option '调试访问范围' '默认本机浏览器／iOS 模拟器；可选同一 Wi-Fi 真机' $'integration-private\t本机浏览器／iOS 模拟器（默认）' $'integration-lan\t同一 Wi-Fi 真机与浏览器' || return $?
+    case "$selected_mode" in
+      integration-private) DEPLOY_MODE=integration-private ;;
+      integration-lan) DEPLOY_MODE=integration-lan; confirm_lan_access || return $? ;;
+      *) printf '%s\n' '无法识别调试访问范围。' >&2; return 1 ;;
+    esac
+    return 0
+  fi
+  choose_deployment_option 部署方式 '选定访问范围后启动；Esc保留旧实例' $'local\t本地部署' $'server\t服务器部署（仅运行后端）' || return $?
   case "$selected_mode" in
-    local) DEPLOY_MODE=local ;;
-    server) DEPLOY_MODE=server ;;
+    server) DEPLOY_MODE=server; return 0 ;;
+    local) ;;
+    *) printf '%s\n' '选择结果为空或无法识别，未停止旧实例或启动业务。' >&2; return 1 ;;
+  esac
+  choose_deployment_option '本地访问范围' '默认仅本机／模拟器，Wi-Fi真机无需隧道；Esc保留旧实例' $'private\t仅本机／模拟器（默认）' $'lan\t同一 Wi-Fi 真机调试（局域网）' $'quick\t临时公网穿透（另行确认公开）' || return $?
+  case "$selected_mode" in
+    private) DEPLOY_MODE=private ;;
+    lan) DEPLOY_MODE=lan; confirm_lan_access || return $? ;;
+    quick) DEPLOY_MODE=local ;;
     *) printf '%s\n' '选择结果为空或无法识别，未停止旧实例或启动业务。' >&2; return 1 ;;
   esac
 }
-# 只读打印两模式与工具供应链计划。
+# 只使用 Mac 的 Wi-Fi 私网地址，避开 VPN、回环和未指定接口。
+read_wifi_address() {
+  local device address
+  device="$(LC_ALL=C /usr/sbin/networksetup -listallhardwareports | /usr/bin/awk '/^Hardware Port: (Wi-Fi|AirPort)$/ { wifi=1; next } wifi && /^Device:/ { print $2; exit }')" || return 1
+  [[ "$device" == en<-> ]] || return 1
+  address="$(/usr/sbin/ipconfig getifaddr "$device")" || return 1
+  /usr/bin/awk -F '\.' 'NF == 4 {
+    for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i > 255) exit 1
+    if ($1 == 10 || ($1 == 172 && $2 >= 16 && $2 <= 31) || ($1 == 192 && $2 == 168)) valid = 1
+  } END { if (!valid) exit 1 }' <<< "$address" || return 1
+  printf '%s\n' "$address"
+}
+# 在停止旧会话前确认实际地址和端口，拒绝未知配置路径或端口。
+confirm_lan_access() {
+  local answer config="$SERVER_ROOT/.runtime/config.env" listen="127.0.0.1:8080"
+  if [ "$DEPLOY_MODE" = integration-lan ]; then
+    listen="127.0.0.1:${ACADEMIC_DEBUG_PORT:-8180}"
+  elif [ -L "$config" ] || [ -L "${config:h}" ]; then
+    printf '%s\n' '局域网调试未启动：运行配置路径为符号链接。' >&2
+    return 1
+  elif [ -f "$config" ]; then
+    listen="$(/usr/bin/sed -n 's/^LISTEN_ADDR=//p' "$config" | /usr/bin/tail -n 1)"
+  fi
+  LAN_PORT="${listen##*:}"
+  if [[ "$LAN_PORT" != <-> ]] || [ "${#LAN_PORT}" -gt 5 ] || [ "$LAN_PORT" -lt 1 ] || [ "$LAN_PORT" -gt 65535 ]; then
+    printf '%s\n' '局域网调试未启动：配置里的监听端口无效。' >&2
+    return 1
+  fi
+  LAN_PORT=$((10#$LAN_PORT))
+  LAN_ADDRESS="$(read_wifi_address)" || { printf '%s\n' '局域网调试未启动：Mac 的 Wi-Fi 没有可用的私网 IPv4。' >&2; return 1; }
+  printf '\n仅在当前 Wi-Fi 提供 HTTPS 调试入口 https://%s:%s；请使用可信网络和合成资料。\n' "$LAN_ADDRESS" "$LAN_PORT"
+  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
+    printf '\033[1;31m%s\033[0m\n' '关闭此运行终端，服务将结束'
+  else
+    printf '%s\n' '关闭此运行终端，服务将结束'
+  fi
+  jobs_prompt_output printf '%s' '确认本次仅局域网访问，直接回车继续；其它输入取消：'
+  IFS= read -r answer || return 130
+  [ -z "$answer" ] || return 130
+}
+# 只读打印部署模式与工具供应链计划。
 show_plan() {
   check_source
   check_platform
-  jobs_prompt_output printf '%s\n' '计划：自述回车 → 健康fzf/缺失时本地下载 → 模式选择 → 同项目旧实例退出与解锁 → Go/配置/编译。'
-  printf '%s\n' '本地模式（DEMO_MODE=1、PAYMENT_MODE=mock，登录页公开测试账号密码）：密码至少4字符；强制本次进程production、loopback和同源；健康后建立免费随机HTTPS；Ctrl+C回收本次两个子进程。'
+  printf '%s\n' '计划：自述回车 → 手输／拖入独立 JobsIM 项目根 → 选择调试或线上 → 同项目旧实例退出与解锁 → 编译与启动。'
+  printf '%s\n' '调试：独立 JobsIM 与学术服务平台均使用 HTTPS，各用本轮隔离数据。'
+  printf '%s\n' '线上：预检现有 JobsIM HTTPS 和私有接入令牌，正式数据与微信收款码归学术服务平台。以下单项目模式通过 --standalone 进入。'
+  printf '%s\n' '本地模式（DEMO_MODE=1、PAYMENT_MODE=mock，登录页公开测试账号密码）：密码至少4字符，本机与模拟器使用回环 HTTPS。另行确认公网穿透后，隧道会严格校验本机 HTTPS 源站。'
+  printf '%s\n' '默认回环仅显示本机和模拟器地址，不生成二维码。首次在浏览器或设备上信任本项目的调试 CA。'
+  printf '%s\n' '局域网调试：本轮仅在 Mac 的 Wi-Fi 私网 IPv4 提供 HTTPS，密码至少12字符、模拟支付、不启动隧道。健康后输出手机页面和 API 地址，关窗回收服务。'
   printf '%s\n' '服务器模式（DEMO_MODE=0，不公开凭据）：密码至少12字符，已有短密码会重问并更新；只运行后端，不启动隧道、不开放防火墙。'
-  printf '%s\n' '静态锁部署/deploy-tools.lock.tsv仅作Bootstrap；正常选模式后查官方最新稳定Go/fzf，本地模式另查cloudflared。已有工具须版本达标且健康，下载验摘要后采用项目外版本缓存。'
+  printf '%s\n' '静态锁部署/deploy-tools.lock.tsv仅作Bootstrap；正常选模式后查官方最新稳定Go/fzf，内网穿透模式另查cloudflared。已有工具须版本达标且健康，下载验摘要后采用项目外版本缓存。'
   printf '%s\n' '业务依赖只报告当前模块路径可用更新，独立回归后另行更新；构建使用模块外临时锁副本和-mod=readonly，不升级客户端SDK。Cloudflare Quick仅测试、无SLA、URL变动/200在途/不支持SSE；本计划未联网、查询最新、编译、下载、写配置或启动。'
 }
 # 模式确认后建立业务目录，取消选择时不触发。
@@ -1704,22 +1851,62 @@ initialize_business_runtime() {
   for runtime_target in "$SERVER_ROOT/.runtime/bin" "$SERVER_ROOT/data"; do
     [ ! -L "$runtime_target" ] || fail '拒绝业务目录符号链接。'
   done
-  mkdir -p "$SERVER_ROOT/.runtime/bin" "$SERVER_ROOT/data"
+  mkdir -p "$SERVER_ROOT/.runtime/bin"
+  case "$DEPLOY_MODE" in
+    integration-private|integration-lan) ;;
+    *) mkdir -p "$SERVER_ROOT/data" ;;
+  esac
 }
-# 两模式均显式设置Demo开关；本地模拟支付，设置只对当前子进程生效，不重写已有配置。
+# 临时访问设置只对当前子进程生效，保持原监听配置。
 prepare_selected_mode() {
   export DEMO_MODE=0
-  [ "$DEPLOY_MODE" = local ] || return 0
+  unset LAN_DEBUG_HTTP LAN_DEBUG_HTTPS LOCAL_TLS_CERT LOCAL_TLS_KEY
+  case "$DEPLOY_MODE" in
+    integration-private|integration-lan)
+      unset JOBS_IM_BASE_URL JOBS_IM_HOST_CHAT_TOKEN JOBS_IM_CA_FILE SHOP_PAYMENT_QR DATABASE_URL LOCAL_DEBUG_PASSWORDS \
+        PUBLIC_BASE_URL SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD SMTP_FROM SMTP_TLS_MODE
+      export APP_ENV=debug PAYMENT_MODE=manual CORS_ORIGINS=''
+      if [ "$DEPLOY_MODE" = integration-lan ]; then
+        [ "$(read_wifi_address)" = "$LAN_ADDRESS" ] || fail 'Wi-Fi 地址已变化，请重新选择确认。'
+        export LISTEN_ADDR="$LAN_ADDRESS:$LAN_PORT" LAN_DEBUG_HTTPS=1
+      else
+        export LISTEN_ADDR="127.0.0.1:$DEBUG_PORT"
+      fi
+      LOCAL_URL="https://$LISTEN_ADDR"
+      log_terminal_lifetime_notice
+      return 0
+      ;;
+    online)
+      unset JOBS_IM_CA_FILE
+      export APP_ENV=production PAYMENT_MODE=manual
+      export JOBS_IM_BASE_URL="$ONLINE_JOBSIM_URL" JOBS_IM_HOST_CHAT_TOKEN="$ONLINE_JOBSIM_TOKEN"
+      unset ONLINE_JOBSIM_TOKEN
+      return 0
+      ;;
+  esac
+  if [ "$DEPLOY_MODE" = lan ]; then
+    [ "$(read_wifi_address)" = "$LAN_ADDRESS" ] || fail 'Wi-Fi 地址在确认后发生变化，请重新运行并确认。'
+    export APP_ENV=production PAYMENT_MODE=mock CORS_ORIGINS='' LAN_DEBUG_HTTPS=1
+    export LISTEN_ADDR="$LAN_ADDRESS:$LAN_PORT"
+    LOCAL_URL="https://$LISTEN_ADDR"
+    log_terminal_lifetime_notice
+    return 0
+  fi
+  [ "$DEPLOY_MODE" = local ] || [ "$DEPLOY_MODE" = private ] || return 0
   export DEMO_MODE=1
   export PAYMENT_MODE=mock
-  ensure_local_tool cloudflared
   local_port="${LISTEN_ADDR##*:}"
   case "$local_port" in ''|*[!0-9]*) fail '本地模式监听端口无效。' ;; esac
   [ "$local_port" -gt 0 ] && [ "$local_port" -le 65535 ] || fail '端口须在1至65535之间。'
   export APP_ENV=production
   export LISTEN_ADDR="127.0.0.1:$local_port"
   export CORS_ORIGINS=''
-  LOCAL_URL="http://$LISTEN_ADDR"
+  LOCAL_URL="https://$LISTEN_ADDR"
+  if [ "$DEPLOY_MODE" = private ]; then
+    log_terminal_lifetime_notice
+    return 0
+  fi
+  ensure_local_tool cloudflared
   printf '%s\n' '当前为Demo：登录页公开本次管理员和客户测试账号密码，可复制；支付为模拟成功。仅使用专用演示账户和合成数据。'
   printf '\n本地模式将创建可公网访问的临时HTTPS入口；使用刚配置的非默认密码，仅安排指定测试者和合成数据。\n'
   printf '%s\n' '不改系统代理/全局PATH/防火墙/电源/自启；网址会变，关闭本窗口或Ctrl+C撤回本次入口。'
@@ -1727,6 +1914,23 @@ prepare_selected_mode() {
   jobs_prompt_output printf '%s' '确认发布本次临时入口，直接回车继续；其它输入取消：'
   IFS= read -r tunnel_answer || exit 130
   [ -z "$tunnel_answer" ] || exit 130
+}
+# 复用部署原点的调试 CA，并为本轮回环或私网 IP 签发叶证书。
+prepare_debug_tls() {
+  case "$DEPLOY_MODE" in
+    private|lan|local|integration-private|integration-lan) ;;
+    *) return 0 ;;
+  esac
+  local certificate_directory="$SESSION_DIR/lan-tls"
+  "$SERVER_ROOT/.runtime/bin/server" -prepare-debug-tls "$certificate_directory" \
+    -local-ca-dir "$SERVER_ROOT/.runtime/local-https-ca" -lan-ip "$LAN_ADDRESS" >> "$LOG_FILE" 2>&1 ||
+    fail "本地 HTTPS 证书准备失败；见 $LOG_FILE"
+  export LOCAL_TLS_CERT="$certificate_directory/server.pem" LOCAL_TLS_KEY="$certificate_directory/server.key"
+}
+# 会话叶私钥装入内存后不再留盘，公开 CA 留给设备信任。
+cleanup_debug_tls_key() {
+  [ -n "$SESSION_DIR" ] && [ -d "$SESSION_DIR/lan-tls" ] && [ ! -L "$SESSION_DIR/lan-tls" ] || return 0
+  rm -f -- "$SESSION_DIR/lan-tls/server.key"
 }
 # 只停止本次直接启动的进程，绝不按名字或端口杀其它服务。
 cleanup_owned_processes() {
@@ -1757,6 +1961,15 @@ cleanup_owned_processes() {
   done
   OWN_TUNNEL_PID=''
   OWN_SERVER_PID=''
+  cleanup_debug_tls_key
+  if [ -n "${OWN_JOBSIM_PID:-}" ]; then
+    if stop_session_process "$SESSION_DIR" jobsim; then
+      wait "$OWN_JOBSIM_PID" 2>/dev/null || true
+      OWN_JOBSIM_PID=''
+    else
+      log '独立 JobsIM 未确认退出；保留其调试目录供检查。'
+    fi
+  fi
   if command -v qr_expire >/dev/null 2>&1; then qr_expire; fi
 }
 # 中断时撤回临时入口并保留数据。
@@ -1764,7 +1977,7 @@ handle_local_interrupt() {
   cleanup_owned_processes
   stty echo 2>/dev/null || true
   finalize_deployment_before_exit
-  printf '\n本次隧道与后端已停止；原配置和业务数据保留。\n'
+  printf '\n本轮服务已停止；原配置和业务数据保留。\n'
   exit 130
 }
 # 此函数仅在后台子Shell调用；exec保留本次PID，清理只影响该隧道。
@@ -1772,7 +1985,8 @@ start_isolated_quick_child() {
   for tunnel_env_key in $(env | sed -n 's/^\(TUNNEL_[A-Za-z0-9_]*\)=.*/\1/p'); do
     unset "$tunnel_env_key" || exit 1
   done
-  exec "$CLOUDFLARED_EXE" tunnel --config "$quick_config" --no-autoupdate --url "$LOCAL_URL"
+  exec "$CLOUDFLARED_EXE" tunnel --config "$quick_config" --no-autoupdate --url "$LOCAL_URL" \
+    --origin-ca-pool "$SESSION_DIR/lan-tls/root-ca.pem" --origin-server-name localhost
 }
 # 将启动错误直接显示在终端；展示副本脱敏，不改变原始诊断日志。
 report_backend_start_failure() {
@@ -1810,15 +2024,14 @@ report_backend_start_failure() {
   fi
   fail "$1；见 $local_server_log"
 }
-# 启动本次后端、核实健康，再维持免费隧道。
-run_local_with_tunnel() {
+# 启动归属本轮的后端，并在展示任何手机入口前验证健康。
+start_local_backend() {
+  local ca_fingerprint
   ensure_transfer_tools
-  occupied_remote="$(curl --silent --max-time 2 --output /dev/null --write-out '%{remote_ip}' "$LOCAL_URL/" 2>/dev/null || true)"
-  if [ -n "$occupied_remote" ]; then
+  if /usr/bin/nc -z -G 1 "${LISTEN_ADDR%:*}" "${LISTEN_ADDR##*:}" >/dev/null 2>&1; then
     fail '本地端口已有可连接服务；未复用、停止或发布该服务，请核对后重试。'
   fi
   local_server_log="$LOG_FILE.server.log"
-  local_tunnel_log="$LOG_FILE.tunnel.log"
   trap handle_local_interrupt INT TERM HUP
   /bin/zsh "$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")" --session-child "$SESSION_DIR" server > "$local_server_log" 2>&1 &
   OWN_SERVER_PID=$!
@@ -1826,15 +2039,124 @@ run_local_with_tunnel() {
   health_attempt=0
   while [ "$health_attempt" -lt 30 ]; do
     kill -0 "$OWN_SERVER_PID" 2>/dev/null || report_backend_start_failure '本次后端已退出'
-    if curl --fail --silent --max-time 1 "$LOCAL_URL/healthz" >/dev/null 2>&1; then
-      kill -0 "$OWN_SERVER_PID" 2>/dev/null || report_backend_start_failure '健康响应时本次后端已退出，未建立隧道'
+    if curl --disable --noproxy '*' --cacert "$SESSION_DIR/lan-tls/root-ca.pem" --fail --silent --max-time 1 "$LOCAL_URL/healthz" >/dev/null 2>&1; then
+      kill -0 "$OWN_SERVER_PID" 2>/dev/null || report_backend_start_failure '健康响应时本次后端已退出'
       break
     fi
     health_attempt=$((health_attempt + 1))
     sleep 1
   done
   [ "$health_attempt" -lt 30 ] || report_backend_start_failure '后端健康检查超时'
-  log "本机后端健康｜$LOCAL_URL｜本次PID $OWN_SERVER_PID"
+  cleanup_debug_tls_key
+  log "本机后端健康｜${LOCAL_URL}｜本次PID $OWN_SERVER_PID"
+  log "首次使用本地 HTTPS，请信任公开调试 CA｜$SESSION_DIR/lan-tls/root-ca.cer"
+  if ca_fingerprint="$(lc_hash "$SESSION_DIR/lan-tls/root-ca.cer")"; then
+    log "调试 CA SHA-256｜$ca_fingerprint"
+  fi
+}
+start_integrated_jobsim() {
+  local ready="$JOBSIM_STATE/host-chat-ready.json" origin ca_file bearer attempt=0
+  local timeout="${ACADEMIC_JOBSIM_START_TIMEOUT:-900}"
+  JOBSIM_LOG="$DEBUG_RUN_ROOT/JobsIM-host-run.log"
+  if [[ "$timeout" != <-> ]] || [ "${#timeout}" -gt 4 ] || [ "$timeout" -lt 1 ] || [ "$timeout" -gt 1800 ]; then
+    fail 'ACADEMIC_JOBSIM_START_TIMEOUT 须为 1 至 1800 秒。'
+  fi
+  verify_jobsim_project "$JOBSIM_PROJECT" || fail 'JobsIM 工程来源在选择后发生变化。'
+  printf '%s\n' "$JOBSIM_ENTRY" > "$SESSION_DIR/jobsim-entry"
+  printf '%s\n' "$JOBSIM_STATE" > "$SESSION_DIR/jobsim-state"
+  log "启动独立 JobsIM 调试｜$JOBSIM_PROJECT｜私有进度 $JOBSIM_LOG"
+  /bin/zsh "$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")" --session-child "$SESSION_DIR" jobsim \
+    </dev/null > "$JOBSIM_LOG" 2>&1 &
+  OWN_JOBSIM_PID=$!
+  wait_session_child jobsim "$OWN_JOBSIM_PID" || fail '独立 JobsIM 启动未登记成功。'
+  while [ ! -s "$ready" ]; do
+    kill -0 "$OWN_JOBSIM_PID" 2>/dev/null || fail "独立 JobsIM 调试启动失败，详情 $JOBSIM_LOG"
+    [ "$attempt" -lt "$timeout" ] || fail "等待独立 JobsIM 预检超时，详情 $JOBSIM_LOG"
+    if [ "$attempt" -gt 0 ] && [ $((attempt % 30)) -eq 0 ]; then log "独立 JobsIM 尚在准备（已用 ${attempt} 秒）。"; fi
+    sleep 1
+    attempt=$((attempt + 1))
+  done
+  [ -f "$ready" ] && [ ! -L "$ready" ] && [ "$(/usr/bin/stat -f '%Lp:%u' "$ready")" = "600:$EUID" ] ||
+    fail '独立 JobsIM 私有连接回执归属或权限无效。'
+  origin="$(/usr/bin/plutil -extract url raw -o - "$ready")" || fail '独立 JobsIM 回执缺少地址。'
+  ca_file="$(/usr/bin/plutil -extract caFile raw -o - "$ready")" || fail '独立 JobsIM 回执缺少证书路径。'
+  bearer="$(/usr/bin/plutil -extract bearer raw -o - "$ready")" || fail '独立 JobsIM 回执缺少接入令牌。'
+  if [[ "$origin" != https://127.0.0.1:* ]] || ! valid_jobsim_origin "$origin" ||
+     [ "$ca_file" != "$JOBSIM_STATE/TLS/ca.crt" ] || [ ! -f "$ca_file" ] || [ -L "$ca_file" ] ||
+     [ "${ca_file:A}" != "$ca_file" ]; then
+    fail '独立 JobsIM 回执的回环地址或证书归属无效。'
+  fi
+  probe_jobsim_host "$origin" "$bearer" "$ca_file" || fail '独立 JobsIM 回环 HTTPS、令牌或组件预检失败。'
+  kill -0 "$OWN_JOBSIM_PID" 2>/dev/null || fail '通过预检后独立 JobsIM 进程已退出。'
+  export JOBS_IM_BASE_URL="$origin" JOBS_IM_CA_FILE="$ca_file" JOBS_IM_HOST_CHAT_TOKEN="$bearer"
+  log "独立 JobsIM 调试已就绪｜$origin"
+}
+run_jobsim_session_worker() {
+  local session="$1" launcher state
+  [ -f "$session/jobsim-entry" ] && [ ! -L "$session/jobsim-entry" ] &&
+    [ -f "$session/jobsim-state" ] && [ ! -L "$session/jobsim-state" ] || return 1
+  launcher="$(/bin/cat "$session/jobsim-entry")"
+  state="$(/bin/cat "$session/jobsim-state")"
+  [[ "$launcher" == /*/部署/MacOS/Deployment/【MacOS】部署JobsIM.command/【MacOS】部署JobsIM.command ]] &&
+    [ -x "$launcher" ] && [ ! -L "$launcher" ] && [ "${launcher:A}" = "$launcher" ] || return 1
+  [ -d "$state" ] && [ ! -L "$state" ] && [ "${state:A}" = "$state" ] &&
+    [ "$(/usr/bin/stat -f '%Lp:%u' "$state")" = "700:$EUID" ] || return 1
+  unset APP_ENV DEMO_MODE PAYMENT_MODE LISTEN_ADDR DATA_DIR DATABASE_URL ADMIN_PASSWORD DEMO_CUSTOMER_PASSWORD \
+    LAN_DEBUG_HTTP LAN_DEBUG_HTTPS LOCAL_TLS_CERT LOCAL_TLS_KEY LOCAL_DEBUG_PASSWORDS SHOP_PAYMENT_QR JOBS_IM_BASE_URL JOBS_IM_HOST_CHAT_TOKEN JOBS_IM_CA_FILE \
+    JOBS_IM_HOST_CHAT_CONFIG GOMODCACHE GOCACHE GOPROXY GOTOOLCHAIN CGO_ENABLED
+  exec /bin/zsh "$launcher" host-run --yes --state "$state"
+}
+# Wi-Fi入口使用同一后端生命周期，不尝试发现或启动隧道。
+run_lan_debug() {
+  start_local_backend
+  if ! curl --disable --noproxy '*' --cacert "$SESSION_DIR/lan-tls/root-ca.pem" --fail --silent --max-time 4 "$LOCAL_URL/client/" > /dev/null; then
+    report_backend_start_failure '用户端页面无法访问，未公布手机调试地址'
+  fi
+  log '同一 Wi-Fi 真机调试｜手机和 Mac 连接同一 Wi-Fi，使用下方本轮实际地址。'
+  log_access_url '手机浏览器｜用户端（复制下方整行）' "$LOCAL_URL/client/"
+  log_access_url '同一 Wi-Fi｜管理端' "$LOCAL_URL/admin/"
+  log_access_url 'Flutter 真机｜API_BASE_URL（复制下方整行）' "$LOCAL_URL/api/v1"
+  if [ -n "${OWN_JOBSIM_PID:-}" ]; then log_debug_flutter_targets; fi
+  if command -v qr_display >/dev/null 2>&1; then qr_display "$LOCAL_URL" '知序｜同一 Wi-Fi 真机调试'; fi
+  log_terminal_lifetime_notice
+  wait_debug_backend
+}
+# 默认回环入口面向本机和模拟器，展示可复制地址。
+run_private_debug() {
+  start_local_backend
+  log_access_url '仅本机／模拟器｜用户端（复制下方整行）' "$LOCAL_URL/client/"
+  log_access_url '仅本机／模拟器｜管理端' "$LOCAL_URL/admin/"
+  log_access_url '仅本机／模拟器｜API_BASE_URL（复制下方整行）' "$LOCAL_URL/api/v1"
+  if [ -n "${OWN_JOBSIM_PID:-}" ]; then log_debug_flutter_targets; fi
+  log_terminal_lifetime_notice
+  wait_debug_backend
+}
+log_debug_flutter_targets() {
+  local flutter_root="$CODE_ROOT/前端/移动端/Flutter"
+  log "Flutter 工程｜$flutter_root"
+  if [ -f "$flutter_root/lib/main.dart" ]; then
+    printf '\n付款人端（将 DEVICE_ID 换成 flutter devices 显示的设备ID）\nflutter run -d DEVICE_ID -t lib/main.dart --dart-define=API_BASE_URL=%s/api/v1\n' "$LOCAL_URL"
+  fi
+  if [ -f "$flutter_root/lib/main_coordinator.dart" ]; then
+    printf '\n协调人员端\nflutter run -d DEVICE_ID -t lib/main_coordinator.dart --dart-define=API_BASE_URL=%s/api/v1\n' "$LOCAL_URL"
+  fi
+}
+wait_debug_backend() {
+  local server_result=0
+  if [ -n "${OWN_JOBSIM_PID:-}" ]; then
+    while kill -0 "$OWN_SERVER_PID" 2>/dev/null; do
+      kill -0 "$OWN_JOBSIM_PID" 2>/dev/null || fail "独立 JobsIM 调试服务已退出；详情 $JOBSIM_LOG"
+      sleep 1
+    done
+  fi
+  wait "$OWN_SERVER_PID" || server_result=$?
+  OWN_SERVER_PID=''
+  return "$server_result"
+}
+# 已核实本轮后端后，再维持免费隧道。
+run_local_with_tunnel() {
+  start_local_backend
+  local_tunnel_log="$LOG_FILE.tunnel.log"
   [ ! -e "$quick_config" ] && [ ! -L "$quick_config" ] || fail '本次隧道配置路径已存在，保留原文件。'
   (set -C; printf '{}\n' > "$quick_config") || fail '无法建立本次空隧道配置。'
   record_session_runtime
@@ -1846,7 +2168,7 @@ run_local_with_tunnel() {
   tunnel_timeout="${TUNNEL_START_TIMEOUT:-45}"
   case "$tunnel_timeout" in ''|*[!0-9]*) fail 'TUNNEL_START_TIMEOUT必须为1至300秒。' ;; esac
   [ "$tunnel_timeout" -gt 0 ] && [ "$tunnel_timeout" -le 300 ] || fail 'TUNNEL_START_TIMEOUT必须为1至300秒。'
-  log "临时隧道日志｜$local_tunnel_log｜正在等待随机HTTPS地址；Ctrl+C停止。"
+  log "临时隧道日志｜${local_tunnel_log}｜正在等待随机HTTPS地址；Ctrl+C停止。"
   while kill -0 "$OWN_SERVER_PID" 2>/dev/null && kill -0 "$OWN_TUNNEL_PID" 2>/dev/null; do
     latest_public_url="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$local_tunnel_log" | tail -n 1 || true)"
     if [ -n "$latest_public_url" ] && [ "$latest_public_url" != "$public_url" ]; then
@@ -1865,7 +2187,7 @@ run_local_with_tunnel() {
     fi
     sleep 1
   done
-  fail "本次后端或隧道已退出，将回收另一子进程；后端日志 $local_server_log；隧道日志 $local_tunnel_log"
+  fail "本次后端或隧道已退出，将回收另一子进程；后端日志 ${local_server_log}；隧道日志 $local_tunnel_log"
 }
 # 接管窗口单独互斥，两个新入口不能同时停止或接管同一旧实例。
 acquire_restart_lock() {
@@ -1887,7 +2209,7 @@ release_restart_lock() {
 }
 # 只使用登记的启动时间和命令行；PID复用时不向新进程发送信号。
 stop_session_process() {
-  local records="$1" role="$2" registered_pid registered_identity current_identity attempt
+  local records="$1" role="$2" registered_pid registered_identity current_identity attempt stop_limit=5
   [ -f "$records/$role.pid" ] || return 0
   [ ! -L "$records/$role.pid" ] && [ -f "$records/$role.identity" ] && [ ! -L "$records/$role.identity" ] || return 1
   registered_pid="$(cat "$records/$role.pid")"
@@ -1900,7 +2222,8 @@ stop_session_process() {
   [ "$current_identity" = "$registered_identity" ] || { lc_message "进程身份已变化，保留并停止交接：$role"; return 1; }
   kill -TERM "$registered_pid" 2>/dev/null || return 1
   attempt=0
-  while [ "$attempt" -lt 5 ]; do
+  if [ "$role" = jobsim ]; then stop_limit=25; fi
+  while [ "$attempt" -lt "$stop_limit" ]; do
     current_identity="$(lc_identity "$registered_pid" || true)"
     [ "$current_identity" = "$registered_identity" ] || return 0
     sleep 1
@@ -1930,7 +2253,7 @@ stop_previous_deployment() {
       [ "$old_now" = "$old_identity" ] || { lc_message '启动未完成：旧锁PID身份已变化，未停止该进程。'; return 1; }
       [ "$(cat "$LC_STATE/processes/wrapper.pid" 2>/dev/null)" = "$old_pid" ] && [ "$(cat "$LC_STATE/processes/wrapper.identity" 2>/dev/null)" = "$old_identity" ] || { lc_message '启动未完成：持锁者不是登记的部署实例，可能正在反部署，保留现场。'; return 1; }
       case "$old_identity" in *"$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")"*|*"$SCRIPT_ENTRY"*) ;; *) lc_message '启动未完成：旧进程不属于当前部署入口。'; return 1;; esac
-      lc_message "正在停止上轮部署（PID $old_pid），等待服务退出和资源封存。"
+      lc_message "正在停止上轮部署（PID ${old_pid}），等待服务退出和资源封存。"
       kill -TERM "$old_pid" 2>/dev/null || return 1
       attempt=0
       while [ "$(lc_identity "$old_pid" || true)" = "$old_identity" ]; do
@@ -1949,12 +2272,13 @@ stop_previous_deployment() {
     case "$guard_pid" in ''|*[!0-9]*|0|1) return 1;; esac
     attempt=0
     while [ -n "$guard_identity" ] && [ "$(lc_identity "$guard_pid" || true)" = "$guard_identity" ]; do
-      [ "$attempt" -lt 20 ] || { lc_message '启动未完成：旧会话守护尚未完成回收。'; return 1; }
+      [ "$attempt" -lt 40 ] || { lc_message '启动未完成：旧会话守护尚未完成回收。'; return 1; }
       sleep 1
       attempt=$((attempt + 1))
     done
   fi
-  stop_session_process "$LC_STATE/processes" tunnel && stop_session_process "$LC_STATE/processes" server
+  stop_session_process "$LC_STATE/processes" tunnel && stop_session_process "$LC_STATE/processes" server &&
+    stop_session_process "$LC_STATE/processes" jobsim
 }
 # 每个会话保存独立身份副本，旧守护不会读到下一轮新PID。
 record_session_process() {
@@ -1979,24 +2303,26 @@ run_session_child() {
   SESSION_DIR="$1"
   local child_role="$2" wrapper_pid wrapper_identity
   case "$SESSION_DIR" in "$LC_STATE"/sessions/session.*) ;; *) return 1;; esac
-  case "$child_role" in server|tunnel) ;; *) return 1;; esac
+  case "$child_role" in server|tunnel|jobsim) ;; *) return 1;; esac
   [ -d "$SESSION_DIR" ] && [ ! -L "$SESSION_DIR" ] && [ ! -L "$LC_STATE/sessions" ] || return 1
   SESSION_WORKER_PID=''
-  trap 'stop_service_worker; exit 130' INT TERM HUP
+  trap 'stop_service_worker "$child_role"; exit 130' INT TERM HUP
   wrapper_pid="$(cat "$SESSION_DIR/wrapper.pid")"
   wrapper_identity="$(cat "$SESSION_DIR/wrapper.identity")"
   [ -n "$wrapper_identity" ] && [ "$(lc_identity "$wrapper_pid" || true)" = "$wrapper_identity" ] || return 1
   [ ! -f "$SESSION_DIR/stopping" ] && [ ! -f "$SESSION_DIR/closed" ] || return 1
   record_session_process "$child_role" "$$" || return 1
   [ "$(lc_identity "$wrapper_pid" || true)" = "$wrapper_identity" ] && [ ! -f "$SESSION_DIR/stopping" ] && [ ! -f "$SESSION_DIR/closed" ] || return 1
-  if [ "$child_role" = server ]; then
-    "$SERVER_ROOT/.runtime/bin/server" &
-  else
-    CLOUDFLARED_EXE="$(cat "$SESSION_DIR/tunnel-bin")"
-    quick_config="$(cat "$SESSION_DIR/quick-path")"
-    LOCAL_URL="$(cat "$SESSION_DIR/local-url")"
-    start_isolated_quick_child &
-  fi
+  case "$child_role" in
+    server) "$SERVER_ROOT/.runtime/bin/server" & ;;
+    tunnel)
+      CLOUDFLARED_EXE="$(cat "$SESSION_DIR/tunnel-bin")"
+      quick_config="$(cat "$SESSION_DIR/quick-path")"
+      LOCAL_URL="$(cat "$SESSION_DIR/local-url")"
+      start_isolated_quick_child &
+      ;;
+    jobsim) run_jobsim_session_worker "$SESSION_DIR" & ;;
+  esac
   SESSION_WORKER_PID=$!
   local worker_result=0
   wait "$SESSION_WORKER_PID" || worker_result=$?
@@ -2005,10 +2331,11 @@ run_session_child() {
 }
 stop_service_worker() {
   trap '' INT TERM HUP
-  local worker_pid="${SESSION_WORKER_PID:-$!}" attempt=0 worker_state
+  local worker_pid="${SESSION_WORKER_PID:-$!}" attempt=0 worker_state max_attempt=15
+  if [ "${1:-}" = jobsim ]; then max_attempt=100; fi
   [ -n "$worker_pid" ] || return 0
   kill -TERM "$worker_pid" 2>/dev/null || true
-  while kill -0 "$worker_pid" 2>/dev/null && [ "$attempt" -lt 15 ]; do
+  while kill -0 "$worker_pid" 2>/dev/null && [ "$attempt" -lt "$max_attempt" ]; do
     worker_state="$(ps -p "$worker_pid" -o stat= 2>/dev/null || true)"
     case "$worker_state" in *Z*) break;; esac
     sleep 0.2
@@ -2079,9 +2406,11 @@ run_session_guard() {
     if [ "$now" = "$wrapper_identity" ] && [ ! -f "$SESSION_DIR/stopping" ]; then kill -TERM "$wrapper_pid" 2>/dev/null || true; fi
     stop_session_process "$SESSION_DIR" tunnel || return 1
     stop_session_process "$SESSION_DIR" server || return 1
+    stop_session_process "$SESSION_DIR" jobsim || return 1
     if [ "$(lc_identity "$wrapper_pid" || true)" = "$wrapper_identity" ]; then sleep 1; continue; fi
     # 旧主进程确已结束，且仍持有原锁时，才封存它自己的运行资料。
     [ "$(cat "$LC_LOCK/pid" 2>/dev/null)" = "$wrapper_pid" ] && [ "$(cat "$LC_LOCK/identity" 2>/dev/null)" = "$wrapper_identity" ] || return 0
+    cleanup_debug_tls_key || return 1
     LOG_FILE="$(cat "$SESSION_DIR/log-path")"
     quick_config="$(cat "$SESSION_DIR/quick-path")"
     QR_OUTPUT="$(cat "$SESSION_DIR/qr-path")"
@@ -2105,7 +2434,17 @@ run_session_guard() {
 }
 # 根据已确认模式运行，服务器路线不建立公网入口。
 run_selected_mode() {
-  if [ "$DEPLOY_MODE" = local ]; then run_local_with_tunnel; else run_server; fi
+  case "$DEPLOY_MODE" in
+    private) run_private_debug ;;
+    local) run_local_with_tunnel ;;
+    lan) run_lan_debug ;;
+    server|online) run_server ;;
+    integration-private|integration-lan)
+      start_integrated_jobsim
+      printf '\n本轮学术服务平台调试账号（仅此终端显示）\n付款人 customer：%s\n协调人员 admin：%s\n' "$DEMO_CUSTOMER_PASSWORD" "$ADMIN_PASSWORD"
+      if [ "$DEPLOY_MODE" = integration-lan ]; then run_lan_debug; else run_private_debug; fi
+      ;;
+  esac
 }
 
 # 编排自述、模式选择、环境准备与本目录部署。
@@ -2143,6 +2482,33 @@ run_dependency_child() {
   DEPENDENCY_CHILD_PID=''
   return "$dependency_code"
 }
+# 前台轮询本轮已登记的编译进程，退出由原信号清理统一负责。
+wait_for_build() {
+  local stage="$1" code=0 now elapsed next_notice=5
+  BUILD_STAGE_NAME="$stage"
+  BUILD_STAGE_STARTED="$(date +%s)"
+  log "编译阶段｜${stage}｜开始"
+  while kill -0 "$DEPENDENCY_CHILD_PID" 2>/dev/null; do
+    sleep 0.2
+    now="$(date +%s)"
+    elapsed=$((now - BUILD_STAGE_STARTED))
+    if [ -t 1 ] && [ "$elapsed" -ge "$next_notice" ]; then
+      log "编译阶段｜${stage}｜进行中，已用 ${elapsed}s"
+      next_notice=$((elapsed + 5))
+    fi
+  done
+  wait "$DEPENDENCY_CHILD_PID" || code=$?
+  DEPENDENCY_CHILD_PID=''
+  now="$(date +%s)"
+  elapsed=$((now - BUILD_STAGE_STARTED))
+  BUILD_STAGE_NAME=''
+  if [ "$code" -eq 0 ]; then
+    log "编译阶段｜${stage}｜完成，用时 ${elapsed}s"
+  else
+    log "编译阶段｜${stage}｜失败（退出码 ${code}），用时 ${elapsed}s"
+  fi
+  return "$code"
+}
 # 子树按当前父子关系逐层停止；PID不再属于本Shell时不发送信号。
 stop_dependency_pid() {
   local dependency_pid="$1" dependency_parent="$2" dependency_actual dependency_child
@@ -2160,6 +2526,11 @@ stop_dependency_children() {
     stop_dependency_pid "$DEPENDENCY_CHILD_PID" "${BASHPID:-$$}"
     wait "$DEPENDENCY_CHILD_PID" 2>/dev/null || true
     DEPENDENCY_CHILD_PID=''
+    if [ -n "${BUILD_STAGE_NAME:-}" ]; then
+      elapsed_build=$(( $(date +%s) - BUILD_STAGE_STARTED ))
+      log "编译阶段｜${BUILD_STAGE_NAME}｜已取消，用时 ${elapsed_build}s"
+      BUILD_STAGE_NAME=''
+    fi
   fi
 }
 # 单次传输有界，临时网络失败持续退避；固定资源错误与摘要失败不重试。
@@ -2169,8 +2540,8 @@ download_dependency() {
     if run_dependency_child "$dependency_archive.http" curl --fail --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 1200 --continue-at - --write-out '%{http_code}' "$dependency_url" -o "$dependency_archive"; then return 0; else dependency_code=$?; fi
     dependency_http="$(cat "$dependency_archive.http")"
     case "$dependency_code:$dependency_http" in
-      6:*|7:*|18:*|28:*|35:*|52:*|56:*|22:429|22:5??) log "依赖传输暂未完成（$dependency_code / $dependency_http），${dependency_delay}秒后重试；Ctrl+C取消。";;
-      *) fail "依赖下载失败（$dependency_code / $dependency_http）；原件和本轮下载保留，未继续。";;
+      6:*|7:*|18:*|28:*|35:*|52:*|56:*|22:429|22:5??) log "依赖传输暂未完成（$dependency_code / ${dependency_http}），${dependency_delay}秒后重试；Ctrl+C取消。";;
+      *) fail "依赖下载失败（$dependency_code / ${dependency_http}）；原件和本轮下载保留，未继续。";;
     esac
     run_dependency_child "$LOG_FILE.dependency-wait" sleep "$dependency_delay" || exit 130
     [ "$dependency_delay" -ge 20 ] || dependency_delay=$((dependency_delay + 1))
@@ -2187,9 +2558,9 @@ prepare_dependency_resolver() {
   dependency_stage="$(mktemp -d "$DEPENDENCY_CACHE_ROOT/.runtime/dependency-check.XXXXXX")" || fail '无法建立依赖查询目录。'
   DEPENDENCY_RUN_DIR="$dependency_stage"
   cp "$dependency_source/go.mod" "$dependency_stage/resolver.mod" || fail '无法复制查询器模块锁。'
-  (cd "$dependency_source" && GOTOOLCHAIN=local GOWORK=off "$GO_EXE" build -mod=readonly -modfile="$dependency_stage/resolver.mod" -trimpath -o "$dependency_stage/resolver" .) >> "$LOG_FILE" 2>&1 &
+  (cd "$dependency_source" && GOTOOLCHAIN=local GOWORK=off exec "$GO_EXE" build -buildvcs=false -mod=readonly -modfile="$dependency_stage/resolver.mod" -trimpath -o "$dependency_stage/resolver" .) >> "$LOG_FILE" 2>&1 &
   DEPENDENCY_CHILD_PID=$!
-  if wait "$DEPENDENCY_CHILD_PID"; then DEPENDENCY_CHILD_PID=''; else DEPENDENCY_CHILD_PID=''; fail '依赖查询器构建失败；未修改源模块锁。'; fi
+  wait_for_build 版本解析器 || return $?
   DEPENDENCY_RESOLVER="$dependency_stage/resolver"
 }
 # 每次都取得官方最新稳定元数据；只有网络类75允许自动重试。
@@ -2223,11 +2594,11 @@ accept_latest_dependency() {
     accept_local_tool "$dependency_name" "$dependency_candidate" || return 1
     dependency_current="$(FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$dependency_candidate" --version 2>/dev/null | awk '{for(i=1;i<=NF;i++)if($i ~ /^[v]?[0-9]+\.[0-9]+(\.[0-9]+)?$/){print $i;exit}}')"
   fi
-  log "依赖检查｜$dependency_name｜当前 $dependency_current｜官方目标 $dependency_latest｜$dependency_candidate"
+  log "依赖检查｜${dependency_name}｜当前 ${dependency_current}｜官方目标 ${dependency_latest}｜$dependency_candidate"
   if dependency_comparison="$("$DEPENDENCY_RESOLVER" --compare "$dependency_current" --at-least "$dependency_latest" 2>> "$LOG_FILE")"; then :; else return 1; fi
   [ "$dependency_comparison" = 1 ] || return 1
   case "$dependency_name" in go) GO_EXE="$dependency_candidate";; fzf) FZF_EXE="$dependency_candidate";; cloudflared) CLOUDFLARED_EXE="$dependency_candidate";; esac
-  log "采用版本｜$dependency_name $dependency_current（满足官方最新稳定基线 $dependency_latest）"
+  log "采用版本｜$dependency_name ${dependency_current}（满足官方最新稳定基线 ${dependency_latest}）"
 }
 # 下载、校验与健康检查都在独立版本目录完成，验证前不改变选定工具。
 ensure_latest_dependency() {
@@ -2255,7 +2626,7 @@ EOF
   ensure_transfer_tools
   mkdir -p "$DEPENDENCY_CACHE_ROOT/.tools" || fail '无法准备专属依赖缓存。'
   dependency_stage="$(mktemp -d "$DEPENDENCY_CACHE_ROOT/.tools/stage.XXXXXX")" || fail '无法建立依赖暂存目录。'
-  log "来源｜$dependency_name $dependency_version｜$dependency_url → $dependency_target｜验证后切换"
+  log "来源｜$dependency_name ${dependency_version}｜$dependency_url → ${dependency_target}｜验证后切换"
   download_dependency "$dependency_url" "$dependency_stage/$dependency_filename"
   verify_tool_download "$dependency_stage/$dependency_filename" "$dependency_sha"
   case "$dependency_kind" in tar.gz) tar -xzf "$dependency_stage/$dependency_filename" -C "$dependency_stage" >> "$LOG_FILE" 2>&1 || fail '依赖归档解压失败。';; binary) cp "$dependency_stage/$dependency_filename" "$dependency_stage/$dependency_name";; *) fail '本平台不支持此归档格式。';; esac
@@ -2285,7 +2656,7 @@ check_business_dependency_updates() {
     dependency_copy="$DEPENDENCY_RUN_DIR/$dependency_name.mod"
     cp "$dependency_source/go.mod" "$dependency_copy" || fail '无法复制业务模块锁。'
     if [ -f "$dependency_source/go.sum" ]; then cp "$dependency_source/go.sum" "${dependency_copy%.mod}.sum" || fail '无法复制依赖摘要锁。'; fi
-    log "业务库检查｜$dependency_name｜仅报告现有模块路径更新；不执行go get/tidy，不检查换路径的新主版本。"
+    log "业务库检查｜${dependency_name}｜仅报告现有模块路径更新；不执行go get/tidy，不检查换路径的新主版本。"
     cp "$dependency_source/go.mod" "$dependency_copy.original" || fail '无法保存模块原锁。'
     if [ -f "$dependency_source/go.sum" ]; then cp "$dependency_source/go.sum" "${dependency_copy%.mod}.sum.original" || fail '无法保存摘要原锁。'; fi
     if run_dependency_child "$dependency_copy.report" "$DEPENDENCY_RESOLVER" --module-report --go-bin "$GO_EXE" --module-dir "$dependency_source" --modfile "$dependency_copy" --timeout-seconds 30; then
@@ -2307,10 +2678,9 @@ build_locked_module() {
   dependency_mod="$(mktemp -d "$DEPENDENCY_RUN_DIR/build.XXXXXX")/module.mod" || return 1
   cp "$dependency_source/go.mod" "$dependency_mod" && cp "$dependency_source/go.mod" "$dependency_mod.original" || return 1
   if [ -f "$dependency_source/go.sum" ]; then cp "$dependency_source/go.sum" "${dependency_mod%.mod}.sum" && cp "$dependency_source/go.sum" "${dependency_mod%.mod}.sum.original" || return 1; fi
-  (cd "$dependency_source" && GOTOOLCHAIN=local GOWORK=off "$GO_EXE" build -mod=readonly -modfile="$dependency_mod" -trimpath -o "$dependency_output" "$dependency_package") &
+  (cd "$dependency_source" && GOTOOLCHAIN=local GOWORK=off exec "$GO_EXE" build -buildvcs=false -mod=readonly -modfile="$dependency_mod" -trimpath -o "$dependency_output" "$dependency_package") >> "$LOG_FILE" 2>&1 &
   DEPENDENCY_CHILD_PID=$!
-  if wait "$DEPENDENCY_CHILD_PID"; then dependency_code=0; else dependency_code=$?; fi
-  DEPENDENCY_CHILD_PID=''
+  wait_for_build "${4:-后端}" || dependency_code=$?
   cmp -s "$dependency_source/go.mod" "$dependency_mod.original" || { log '源go.mod发生变化，未采用构建结果。'; return 1; }
   if [ -f "$dependency_source/go.sum" ]; then cmp -s "$dependency_source/go.sum" "${dependency_mod%.mod}.sum.original" || { log '源go.sum发生变化，未采用构建结果。'; return 1; }; fi
   return "$dependency_code"
@@ -2331,6 +2701,7 @@ main() {
   show_script_intro_and_wait "$@" # 先说明影响范围并等待确认。
   check_platform # 拒绝不匹配的系统入口。
   check_source # 检查移植目录完整性。
+  if [ "$STANDALONE_COMPAT" = 0 ]; then select_independent_jobsim_project || exit $?; fi # 验证独立 JobsIM 路径后才选择和接管部署。
   preselect_existing_mode || exit $? # 已有实例先只读选择；取消保留旧服务。
   initialize_deployment_lifecycle # 串行接管同项目旧实例，再保存部署原点。
   start_session_guard # 独立监测部署Shell与所属终端父进程。
@@ -2340,9 +2711,10 @@ main() {
   ensure_go # 仅Bootstrap：准备可运行官方元数据查询器的Go。
   prepare_latest_dependencies # 查询官方最新稳定版，验证后采纳外置版本缓存。
   configure_server # 配置账户，复用时按当前模式检查密码。
-  prepare_selected_mode # 本地模式复检工具并确认本次公网访问。
+  prepare_selected_mode # 套用本轮监听及访问范围。
   check_business_dependency_updates # 只报告现有业务模块可用更新，独立回归后才更新。
   build_server # 使用临时modfile与readonly构建，源锁保持原样。
+  prepare_debug_tls # 本地入口全部使用 HTTPS，正式模式由部署方配置。
   checkpoint_deployment_lifecycle # 封存本次资源，供配对反部署校验恢复。
   record_session_runtime # 守护保存本轮运行资料的独立路径。
   run_selected_mode # 只启动选定的后端或后端加临时隧道。

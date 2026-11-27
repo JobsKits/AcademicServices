@@ -261,64 +261,53 @@ try {
         Start-JobsTerminalStyle $__jobsTerminalStyleState
     }
 # BEGIN JOBS_TERMINAL_STYLE_ORIGINAL_BODY
+# Keep control sequences out of redirected output and PowerShell information records.
 function Test-JobsEnterChoiceColor {
-    if ((Test-Path Env:NO_COLOR) -or $env:TERM -ieq 'dumb' -or $env:PLAIN_OUTPUT -eq '1') { return $false }
-    $consoleType = [Console]
-    if ($null -eq $consoleType.GetProperty('IsInputRedirected') -or $null -eq $consoleType.GetProperty('IsOutputRedirected')) { return $false }
-    return ($Host.Name -ceq 'ConsoleHost' -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected)
-}
-# Older hosts keep native colors without sending unsupported bold escape sequences.
-function Test-JobsEnterChoiceBold {
-    $property = $Host.UI.PSObject.Properties['SupportsVirtualTerminal']
-    return ($null -ne $property -and [bool]$property.Value)
-}
-# Separate ordinary question text from Enter and arbitrary-input options without changing words.
-function Get-JobsEnterChoiceParts {
-    param([string]$Text)
-    $red = '(?:(?:\u8f93\u5165)?(?:\u4efb\u610f(?:\u975e\u7a7a)?(?:\u5b57\u7b26|\u5185\u5bb9|\u6587\u5b57|\u8f93\u5165)?|\u975e\u7a7a(?:\u8f93\u5165|\u5b57\u7b26|\u5185\u5bb9)?|(?:\u5176\u5b83|\u5176\u4ed6)(?:\u975e\u7a7a)?(?:\u8f93\u5165|\u5185\u5bb9|\u5b57\u7b26)?))|(?:any\s+(?:(?:other|non[- ]empty)\s+)?(?:input|text|characters?)|non[- ]empty\s+input)'
-    $green = '(?:(?:\u76f4\u63a5|\u53ea\u9700|\u4ec5(?:\u9700)?|\u6309(?:\u4e0b)?|\u7a7a)?\s*\u56de\u8f66|(?:press\s+)?\bEnter\b(?!\s+(?:YES|REPAIR|CLEAN|CONTINUE)\b))'
-    $pattern = '(?is)(?<red>(?:' + $red + ')[^;\uFF1B\r\n]*?(?=[;\uFF1B\r\n]|\z))|(?<green>(?:' + $green + ')[^;\uFF1B\r\n]*?(?=(?:' + $red + ')|[;\uFF1B\r\n]|\z))'
-    $offset = 0
-    foreach ($match in [regex]::Matches($Text, $pattern)) {
-        if ($match.Index -gt $offset) { [pscustomobject]@{ Text = $Text.Substring($offset, $match.Index - $offset); Color = '' } }
-        $prefix = [regex]::Split($Text.Substring(0, $match.Index), '[;\uFF1B\r\n]')[-1]
-        $typed = $prefix -match '(?i)(?:\u8f93\u5165|\u952e\u5165|type|enter)\s*(?:\u5927\u5199\s*)?(?:YES|REPAIR|CLEAN|CONTINUE)\b|\u7cbe\u786e\u8f93\u5165|\u8f93\u5165[^;\uFF1B\r\n]*[\u540e\u518d]\s*$'
-        $color = if ($match.Groups['red'].Success) { 'Red' } elseif ($typed) { '' } else { 'Green' }
-        [pscustomobject]@{ Text = $match.Value; Color = $color }
-        $offset = $match.Index + $match.Length
+    if ($null -ne [Environment]::GetEnvironmentVariable('NO_COLOR', 'Process') -or
+        $env:TERM -ieq 'dumb' -or
+        ($env:OS -ne 'Windows_NT' -and -not $env:TERM) -or
+        $env:PLAIN_OUTPUT -eq '1' -or $env:IS_SOURCETREE_RUNTIME -eq '1') { return $false }
+    if ($Host.Name -cne 'ConsoleHost' -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        return $false
     }
-    if ($offset -lt $Text.Length) { [pscustomobject]@{ Text = $Text.Substring($offset); Color = '' } }
+    foreach ($name in [Environment]::GetEnvironmentVariables('Process').Keys) {
+        if ($name -match '^(SOURCETREE|SOURCE_TREE)') { return $false }
+    }
+    return $true
 }
-# Native host text remains plain in information streams and logs; bold control is console-only.
+
 function Write-JobsEnterChoiceText {
-    [CmdletBinding()]
-    param([Parameter(Position=0)][AllowNull()][object]$Object, [switch]$NoNewline, [ConsoleColor]$ForegroundColor, [ConsoleColor]$BackgroundColor, [object]$Separator = ' ')
-    $text = if ($Object -is [array]) { $Object -join [string]$Separator } else { [string]$Object }
+    param([Parameter(Position=0)][string]$Text, [switch]$NoNewline)
     if (-not (Test-JobsEnterChoiceColor)) {
-        Write-Host $Object -NoNewline:$NoNewline -Separator $Separator
+        if ($Host.Name -ne 'ConsoleHost') {
+            Write-Host $Text -NoNewline:$NoNewline
+        } elseif ($NoNewline) {
+            [Console]::Write($Text)
+        } else {
+            [Console]::WriteLine($Text)
+        }
         return
     }
-    $normal = @{}
-    if ($PSBoundParameters.ContainsKey('ForegroundColor')) { $normal.ForegroundColor = $ForegroundColor }
-    if ($PSBoundParameters.ContainsKey('BackgroundColor')) { $normal.BackgroundColor = $BackgroundColor }
-    foreach ($part in @(Get-JobsEnterChoiceParts $text)) {
-        if (-not $part.Color) { Write-Host $part.Text -NoNewline @normal; continue }
-        $bold = Test-JobsEnterChoiceBold
-        if ($bold) { [Console]::Write(([string][char]27) + '[1m') }
-        try { Write-Host $part.Text -ForegroundColor $part.Color -NoNewline }
-        finally { if ($bold) { [Console]::Write(([string][char]27) + '[0m') } }
+    $capability = $Host.UI.PSObject.Properties['SupportsVirtualTerminal']
+    if ($null -ne $capability -and [bool]$capability.Value) {
+        $escape = [string][char]27
+        [Console]::Write($escape + '[1;31m' + $Text + $escape + '[0m')
+        if (-not $NoNewline) { [Console]::WriteLine() }
+    } else {
+        Write-Host $Text -ForegroundColor Red -NoNewline:$NoNewline
     }
-    if (-not $NoNewline) { Write-Host }
 }
-# Delegate the original reader, including secure input and EOF behavior, after prompt display.
+
+# Read-Host retains its original input mode, cancellation and result type.
 function Read-JobsEnterChoiceHost {
     [CmdletBinding()]
     param([Parameter(Position=0)][string]$Prompt, [switch]$AsSecureString, [switch]$MaskInput)
-    if ($AsSecureString -or $MaskInput -or -not (Test-JobsEnterChoiceColor) -or @((Get-JobsEnterChoiceParts $Prompt) | Where-Object { $_.Color }).Count -eq 0) {
+    if ($Host.Name -ne 'ConsoleHost' -or -not $Prompt) {
         return (Read-Host @PSBoundParameters)
     }
     Write-JobsEnterChoiceText ($Prompt + ': ') -NoNewline
-    return (Read-Host)
+    $null = $PSBoundParameters.Remove('Prompt')
+    return (Read-Host @PSBoundParameters)
 }
 
 
@@ -334,51 +323,77 @@ function Show-Intro {
     Write-Host '知序桌面端 · Windows' -ForegroundColor Red
     Write-Host "用途：$Mode；仅写本工程内的运行环境和构建文件，不改系统PATH。"
     if($Mode -eq 'build'){Write-Host '生成EXE+ZIP，会清理本应用Dist旧包；成功后打开产物目录并启动本次软件。'}
-    Write-Host '缺少Python时从Astral官方Release下载uv并校验SHA256，取得Python3.15.2。'
-    Write-Host '来源：https://github.com/astral-sh/uv/releases/tag/0.13.6；Python依赖来自https://pypi.org/'
+    Write-Host '缺少兼容 Python 时从 Astral 官方稳定发布解析 uv，校验 SHA256 后取得项目范围内的稳定 Python。'
+    Write-Host '来源：https://github.com/astral-sh/uv/releases/latest；Python依赖来自https://pypi.org/'
     Write-Host '日志：Zhixu/.build/session.log；Ctrl+C取消。'
     Confirm-Enter '已了解用途与影响，直接回车继续，任意字符取消'
 }
-function Find-Python {
-    foreach($Name in @('python','python3')) {
-        $Candidate=Get-Command $Name -ErrorAction SilentlyContinue
-        if($Candidate) {
-            & $Candidate.Source -c "import sys; assert (3,10) <= sys.version_info[:2] < (3,16)" 2>$null
-            if($LASTEXITCODE -eq 0){return $Candidate.Source}
+function Get-PythonRequirement {
+    $manifest = Get-Content -LiteralPath (Join-Path $Project 'pyproject.toml') -Raw
+    $constraints = [regex]::Matches($manifest, '(?m)^[ \t]*requires-python[ \t]*=[ \t]*"(>=[0-9]+\.[0-9]+,<[0-9]+\.[0-9]+)"[ \t]*\r?$')
+    if ($constraints.Count -ne 1) { throw '无法读取唯一有效的 Python 兼容范围。' }
+    return $constraints[0].Groups[1].Value
+}
+function Test-CompatiblePython([string]$Python,[string]$Requirement) {
+    if (-not $Python -or -not (Test-Path -LiteralPath $Python -PathType Leaf)) { return $false }
+    $min, $max = $Requirement.Replace('>=','').Replace('<','').Split(',')
+    & $Python -c 'import sys; version = lambda x: tuple(map(int, x.split(''.''))); assert version(sys.argv[1]) <= sys.version_info[:2] < version(sys.argv[2]) and sys.version_info.releaselevel == ''final''' $min $max 2>$null | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+function Find-Python([string]$Requirement) {
+    foreach ($name in @('python','python3')) {
+        $candidate = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($candidate -and (Test-CompatiblePython $candidate.Source $Requirement)) { return $candidate.Source }
+    }
+    $managed = Join-Path $Project '.tools/python'
+    if (Test-Path -LiteralPath $managed -PathType Container) {
+        foreach ($version in Get-ChildItem -LiteralPath $managed -Directory) {
+            $candidate = Join-Path $version.FullName 'python.exe'
+            if (Test-CompatiblePython $candidate $Requirement) { return $candidate }
         }
     }
     return $null
 }
-function Install-Python {
+function Install-Python([string]$Requirement) {
     Confirm-Enter '缺少可用Python。将下载到项目私有.tools，直接回车安装，任意字符取消'
-    $Tools=Join-Path $Project '.tools'
-    New-Item -ItemType Directory -Force $Tools | Out-Null
-    $Arch=if($env:PROCESSOR_ARCHITECTURE -eq 'ARM64'){'aarch64'}else{'x86_64'}
-    $Asset="uv-$Arch-pc-windows-msvc.zip"
-    $Source="https://github.com/astral-sh/uv/releases/download/0.13.6/$Asset"
-    Write-Host "来源：$Source → $Tools"
-    $Archive=Join-Path $Tools $Asset
-    Invoke-WebRequest -UseBasicParsing -Uri $Source -OutFile $Archive
-    Invoke-WebRequest -UseBasicParsing -Uri "$Source.sha256" -OutFile "$Archive.sha256"
-    $Expected=((Get-Content "$Archive.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
-    if($Expected -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash $Archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Expected){throw 'uv文件SHA256不一致。'}
-    Expand-Archive -LiteralPath $Archive -DestinationPath (Join-Path $Tools 'uv') -Force
-    $Uv=(Get-ChildItem (Join-Path $Tools 'uv') -Filter uv.exe -Recurse | Select-Object -First 1).FullName
-    if(!$Uv){throw 'uv.exe未取得。'}
-    & $Uv --version | Out-Host
-    if($LASTEXITCODE -ne 0){throw 'uv运行失败。'}
+    $nativeArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $Arch = switch ($nativeArch) { 'ARM64' { 'aarch64' } 'AMD64' { 'x86_64' } default { throw '不支持该CPU架构。' } }
+    $Release = Invoke-RestMethod -UseBasicParsing -TimeoutSec 30 -Uri 'https://api.github.com/repos/astral-sh/uv/releases/latest'
+    $Tag = [string]$Release.tag_name
+    if ($Tag -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $Release.draft -or $Release.prerelease) { throw '无法确认 Astral uv 官方稳定发布。' }
+    $Tools = Join-Path $Project '.tools'
+    $Cache = Join-Path $Tools "uv/$Tag/$Arch"
+    $Asset = "uv-$Arch-pc-windows-msvc.zip"
+    $Source = "https://github.com/astral-sh/uv/releases/download/$Tag/$Asset"
+    $Unpacked = Join-Path $Cache 'unpacked'
+    if (-not (Test-Path -LiteralPath $Unpacked -PathType Container)) {
+        New-Item -ItemType Directory -Force $Cache | Out-Null
+        Write-Host "来源：$Source → $Cache"
+        $Archive=Join-Path $Cache $Asset
+        Invoke-WebRequest -UseBasicParsing -Uri $Source -OutFile $Archive
+        Invoke-WebRequest -UseBasicParsing -Uri "$Source.sha256" -OutFile "$Archive.sha256"
+        $Expected=((Get-Content "$Archive.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+        if ($Expected -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash $Archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Expected) { throw 'uv文件SHA256不一致。' }
+        Expand-Archive -LiteralPath $Archive -DestinationPath $Unpacked -Force
+    }
+    $candidates = @(Get-ChildItem -LiteralPath $Unpacked -Filter uv.exe -Recurse -File)
+    if ($candidates.Count -ne 1) { throw '未得到唯一的 uv.exe。' }
+    $Uv = $candidates[0].FullName
+    $Version = & $Uv --version
+    if ($LASTEXITCODE -ne 0 -or ($Version -ne "uv $Tag" -and $Version -notlike "uv $Tag *")) { throw 'uv 版本复检失败。' }
     $env:UV_PYTHON_INSTALL_DIR=Join-Path $Tools 'python'
-    & $Uv python install 3.15.2 | Out-Host
-    if($LASTEXITCODE -ne 0){throw 'Python安装失败。'}
-    $Found= & $Uv python find --managed-python 3.15.2
-    if($LASTEXITCODE -ne 0 -or !$Found){throw 'Python安装后复检失败。'}
+    $Request = "cpython$Requirement"
+    & $Uv python install $Request | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Python安装失败。' }
+    $Found = & $Uv python find --managed-python $Request
+    if ($LASTEXITCODE -ne 0 -or -not $Found) { throw 'Python安装后复检失败。' }
     return $Found.Trim()
 }
 function Run-Application {
-    $Python=Find-Python
-    if(!$Python){$Python=Install-Python}
-    & $Python -c "import sys; assert (3,10) <= sys.version_info[:2] < (3,16)"
-    if($LASTEXITCODE -ne 0){throw 'Python健康检查失败。'}
+    $Requirement = Get-PythonRequirement
+    $Python = Find-Python $Requirement
+    if (-not $Python) { $Python = Install-Python $Requirement }
+    if (-not (Test-CompatiblePython $Python $Requirement)) { throw 'Python健康检查失败。' }
     $env:ZHIXU_ENTRY_LOGGING='1'
     $Work=Join-Path $Project '.build'
     New-Item -ItemType Directory -Force $Work | Out-Null

@@ -1,0 +1,9 @@
+name: jobsim_host_chat
+description: JobsIM reusable Flutter chat surface for host applications.
+version: 1.0.0
+publish_to: none
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter

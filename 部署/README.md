@@ -12,6 +12,15 @@
 
 [地址二维码](./公共组件/地址二维码/README.md)与[官方依赖版本解析／只读模块报告](./公共组件/依赖版本/README.md)集中在[公共组件](./公共组件/README.md)。各操作系统的部署与反部署脚本分别内嵌生命周期核心，原点、互斥、进程身份、备份和恢复均由当前脚本执行，不依赖外部生命周期函数库。平台入口保留在对应系统目录。
 
+## <span id="manual-payment-deployment">1.0.0 人工付款接入</span>
+
+MacOS 正常入口在确认后手输或拖入独立 JobsIM 项目根目录，随后选择调试模式或线上模式。调试启动两套独立的本轮数据与服务，提供本机浏览器／iOS 模拟器或同 Wi-Fi 真机入口。线上连接已独立部署且通过 HTTPS 与接入令牌预检的 JobsIM。其他系统沿用原分平台入口及以下显式服务配置。[MacOS 双项目操作](./MacOS/README.md#jobsim-deployment-modes)
+
+1. 先独立部署 JobsIM 和其 Web 资源。为学术业务配置专用 JobsIM 账号映射及协调账号与付款账号之间的一对一会话权限。学术业务当前默认协调人员为运营管理员 `admin`。私有映射文件由 JobsIM 进程读取，密钥和账号密码保存在服务端。[JobsIM 配置合同](../../JobsIM/代码/后端/Go/接口契约/README.md#host-chat-implementation)
+2. 在学术服务平台部署配置 `代码/后端/后端代码/.runtime/config.env` 设置 `JOBS_IM_BASE_URL` 和与 JobsIM 一致的 `JOBS_IM_HOST_CHAT_TOKEN`。正式连接使用独立 JobsIM 的 HTTPS 地址。首次运行也可以通过启动进程的环境变量传入。各平台沿用其现有配置文件和密码保护。
+3. 线上模式默认 `manual`，使用内嵌的指定微信收款码。若经营方更换收款码，可用 `SHOP_PAYMENT_QR` 指定其当前 JPG 文件。MacOS 双项目调试使用 `APP_ENV=debug` 与 `PAYMENT_MODE=manual` 从测试付款页走同一手动确认流程。原本地模拟支付与临时穿透保留在 MacOS 的 `--standalone`，其他系统继续按其现有入口执行。
+4. 付款人从 Web 或 Flutter 打开首页「联系中间人」或订单沟通。截图在对应订单付款阶段发送，再由付款人标记；协调人员登录后到「我的订单」查看凭证和核款。学术服务保管订单业务记录，JobsIM 保管会话和附件。
+
 ## 一、<span id="section-1">支持矩阵与入口</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
 | 平台 | 运行环境 | 本轮验证 |
@@ -28,6 +37,10 @@
 **<span id="deployment-shortcuts">快捷入口与规范实现</span>**
 
 从对应系统文件夹直接双击标有“快捷入口”的文件。下表路径以各自系统文件夹为基准；快捷入口只调用包内唯一部署实现，复用自述、确认和部署流程，不另存一套逻辑。命令行仍可直接运行规范实现。
+
+MacOS 双项目调试和各系统的「本地部署」默认提供回环 HTTPS。手机和部署主机同一 Wi-Fi 时，选择真机模式并确认本机私网地址，按终端实际输出打开手机用户端或配置 Flutter。自动公网穿透使用通过证书校验的回环 HTTPS 源站。服务器／线上模式的正式 TLS 由部署方配置。[MacOS 双项目操作](./MacOS/README.md#jobsim-deployment-modes) · [本地调试证书](#debug-https)
+
+编译版本解析器、后端及本轮需要的二维码工具时，终端会显示阶段、已用时间和结束结果。失败看本轮日志，按 Ctrl+C 停止本轮构建和部署。
 
 | 系统文件夹 | 双击快捷入口 | 唯一部署实现 |
 | --- | --- | --- |
@@ -76,6 +89,12 @@ MacOS 与 Windows 快捷文件保留参数及退出码。Windows 快捷 CMD 直�
 入口按各自 `index.html` 是否存在，分别优先选用 `代码/前端/PC端/Web` 的标准响应式买方商城与 `代码/前端/后台管理端/Flutter/Dist/ShopAdmin`。买方网页已随源码交付，支持手机竖屏，无需Flutter构建；管理后台仍需保留已构建目录。独立后端分发未携带对应目录时，分别回退到 `代码/后端/后端代码/client-web`、`admin-web` 随包页面。启动日志显示最终目录，不自动构建Flutter、不复制或覆盖静态目录及运行数据。路径从脚本自身位置解析，改名、中文空格和工程外启动不影响选择。
 
 ## 二、<span id="section-2">第一次运行与配置</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+
+### 2.1、<span id="debug-https">本地调试 HTTPS 与证书信任</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+
+启动后终端显示实际 HTTPS 地址和公开 `root-ca.cer`。首次使用时核对证书指纹，再按使用者授权导入当前用户或当前浏览器的信任库。MacOS 使用登录钥匙串的 SSL 信任，Windows 使用 `certmgr.msc` 中当前用户的受信任根证书存储，Linux／FreeBSD 在所用浏览器的证书管理器导入。在 iPhone 上安装公开证书后，到「设置 → 通用 → 关于本机 → 证书信任设置」启用信任。证书信任记录由使用者在对应存储按指纹移除。[Apple 钥匙串](https://support.apple.com/guide/keychain-access/change-the-trust-settings-of-a-certificate-kyca11871/mac) · [Windows 证书存储](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/inspect-certificates-manage-certificate-stores) · [Chromium 证书管理](https://chromium.googlesource.com/chromium/src/+/master/docs/linux/cert_management.md) · [iPhone 根证书信任](https://support.apple.com/en-us/102390)
+
+各平台单项目本地部署与 MacOS 双项目调试均使用学术后端 `.runtime/local-https-ca/` 保存学术部署的 CA，在有效期内复用。每轮签发适用于本次回环或已选私有 IP 的服务证书，命令行健康检查使用打印路径同目录的 `root-ca.pem`。联合调试另由 JobsIM 独立签发证书，供学术后端验证该轮 JobsIM 服务。
 
 - 首次自述回车继续；其它字符取消。没有可交互输入会停止，不把EOF当确认。
 
@@ -215,28 +234,29 @@ Windows的内嵌函数维持同一归属边界，并保留本平台的收据、A
 | Alpine | `sh './Alpine/【Linux】部署.sh/【Linux】部署.sh'` | [musl、仓库候选与独立二进制边界](./Alpine/README.md#local-tunnel) |
 | FreeBSD | `sh './FreeBSD/【FreeBSD】部署.sh/【FreeBSD】部署.sh'` | [FreeBSD amd64 cpolar、Ports cloudflared](./FreeBSD/README.md#local-tunnel) |
 
-正常运行顺序：阅读脚本自述并回车 → 准备健康的fzf → 在两项菜单中选“本地部署＋内网穿透”或“服务器部署”。选择器显示中文，内部只接受 `local` / `server` 两个ID；Esc、空结果、错误输出均停止，不能当作默认选项。取消选择时不会下载Go、改业务配置或启动后端。初始回车授权必要的引导工具准备；静态锁只用于Bootstrap。模式确认后正常部署每次查询官方最新稳定Go／fzf，本地模式另查cloudflared；达到该版本且健康的工具可复用，否则在项目外版本缓存校验后采用，不覆盖全局安装。
+阅读脚本自述并回车后，选择「本地部署」→「临时公网穿透」才能启动隧道，随后独立确认公网范围。Esc、空结果和错误输出均停止。初始回车授权必要的引导工具准备，静态锁只用于 Bootstrap。模式确认后正常部署核对 Go／fzf，只有临时公网穿透另核对 cloudflared。合格工具可复用，新工具经校验后放在项目外版本缓存。各平台需要冷启动 Go 时从同一份 `deploy-tools.lock.tsv` 读取版本、官方归档和 SHA256，再按既有流程核对官方稳定版本及项目兼容下限。
 
-“本地部署＋内网穿透”：首次设置两组密码，确认本次公网发布后编译；本次进程强制production、回环监听与同源策略，不覆盖已有配置文件。脚本先拒绝已占用端口，再启动本次后端，健康检查成功且该子进程仍存活才创建Cloudflare Quick免费随机HTTPS；终端显示实际 `/client/` 与 `/admin/` URL。无需Cloudflare账号、自有域名或先购买套餐。大陆网络可能无法连接，不能承诺一次即通；45秒无随机地址即停止并回收本次进程，查看日志或使用下述cpolar备选。可仅为当前进程设置 `TUNNEL_START_TIMEOUT` 为1至300秒，不代表延长服务商可用性保证。
+“本地部署＋内网穿透”首次设置两组密码，确认本次公网发布后编译，进程按生产模式、回环 HTTPS 与同源策略运行。脚本检查端口后启动本轮后端，严格验证回环 HTTPS 且子进程存活才创建 Cloudflare Quick Tunnel。隧道客户端使用公开 CA 验证 HTTPS 源站，终端显示实际 `/client/` 与 `/admin/` 地址。无需 Cloudflare 账号、自有域名或先购买套餐。45 秒无随机地址即停止并回收，可仅为当前进程设置 `TUNNEL_START_TIMEOUT` 为 1 至 300 秒。
 
-“服务器部署”：保留原监听/数据库配置，编译并前台运行后端，不启动隧道、不开放防火墙。要手动使用cpolar或命名Tunnel时选这一项，再按本节原生客户端步骤另开隧道，避免同时重复创建默认Quick Tunnel。
+“服务器部署”：保留原监听/数据库配置，编译并前台运行后端，不启动隧道、不开放防火墙。部署方配置反向代理或固定域名入口时使用该模式，并按实际正式方案配置源站与 TLS。
 
 自动Quick路线会在 `../代码/后端/后端代码/.runtime/logs/` 创建本次会话的 `{}` 空YAML，显式传给 `--config`，不读取或改写个人 `.cloudflared/config.yml`，也不复用已有命名Tunnel配置；实际cloudflared子进程局部移除继承的 `TUNNEL_*` 环境，防止已有名称/域名/Token设置改变本次Quick模式，父环境保留。fzf健康探针与实际菜单都局部清空默认命令/选项，随后恢复宿主环境。
 
 可通过当前进程 `GO_BIN`、`FZF_BIN`、`CLOUDFLARED_BIN` 指向已验证的原生工具；正常部署仍比较本次官方最新稳定版本，显式旧路径不合要求时停止而不擅自覆盖。平台是否有当前正式资产以本次官方元数据为准；缺包返回unsupported，不下载另一架构或拿旧锁冒充最新。仅已安装原生工具达到该正式版本且健康时可继续；否则按平台说明另行准备后重试。Alpine仍检查musl执行兼容，不混装edge或glibc。
 
-首次配置时使用 `127.0.0.1:8080`，数据库连接串留空即为单实例文件模式；管理员与客户各设置不同的非默认密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。再次启动会复用 `../代码/后端/后端代码/.runtime/config.env`，应先确认它的监听、账户与数据目标；不要为了重新输入密码删除现有数据或配置。默认文件模式不需要先安装 [**PostgreSQL**](https://www.postgresql.org/)。窗口保持运行，再开一个终端做健康检查。本地模式已经自动管理隧道；下面手动客户端段落用于替代路线与固定地址。
+首次配置时使用 `127.0.0.1:8080`，数据库连接串留空即为单实例文件模式；管理员与客户各设置不同的非默认密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。再次启动会复用 `../代码/后端/后端代码/.runtime/config.env`，应先确认它的监听、账户与数据目标；不要为了重新输入密码删除现有数据或配置。默认文件模式不需要先安装 [**PostgreSQL**](https://www.postgresql.org/)。窗口保持运行，再开一个终端做健康检查。只有选择公网穿透才自动启动 Quick Tunnel。下面手动客户端段落用于替代路线与固定地址。
 
 ```shell
-curl --fail http://127.0.0.1:8080/healthz
+curl --fail --cacert '/本轮公开CA目录/root-ca.pem' 'https://127.0.0.1:8080/healthz'
 ```
 
-Windows用PowerShell：
+Windows 使用 PowerShell 中的 `curl.exe`，把 CA 路径换成终端显示的公开证书所在位置。
 
 ```powershell
-Invoke-RestMethod -Uri 'http://127.0.0.1:8080/healthz'
+curl.exe --fail --cacert 'C:\本轮公开CA目录\root-ca.pem' 'https://127.0.0.1:8080/healthz'
 ```
 
+仅在「服务器部署」由代理负责 TLS 且源站采用明文回环的方案中，健康检查使用所配置的 HTTP 端点。局域网模式使用本轮选定的私有 IP。
 本机 `/healthz` 应返回成功，`/client/` 和 `/admin/` 应加载本次部署的 Web 产物。只复制 Go 源码不会生成 Flutter 网页；若产物缺失，先按客户端说明构建，再将构建产物随 `代码/后端/` 和根目录 `部署/` 一起分发，保留原相对层级。不能用前端“本地演示”页面冒充后端运行成功。
 
 ### 7.2、<span id="local-tunnel-tools">本平台手动备选工具与费用</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
@@ -262,7 +282,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8080/healthz'
 
 ### 7.3、<span id="local-tunnel-two-projects">同一主机上的两个项目</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-| 隧道名称 | 本地目标 | 对外组织 |
+| 手工 cpolar 隧道 | 服务器模式内部回环源站 | 对外 HTTPS |
 | --- | --- | --- |
 | `academic` | `http://127.0.0.1:8080` | 陈泉羽项目的页面、`/api/v1/`、私有文件共用一个 HTTPS 主机名 |
 | `repair` | `http://127.0.0.1:8098` | 李林哲项目整站使用另一个 HTTPS 主机名；先在其项目中启动对应后端 |
@@ -325,7 +345,7 @@ Windows客户端目录：
 
 从 [Cloudflare 官方下载页](https://developers.cloudflare.com/tunnel/downloads/) 选择本平台与架构；MacOS已有Homebrew可审阅后安装，Linux选择对应独立二进制/DEB/RPM，Windows用原生EXE。Alpine/FreeBSD按各自说明先核软件仓或ABI，不能把Linux安装命令照搬。每种路线先做版本检查，均不默认注册后台服务。
 
-默认本地模式已自动执行Quick路线，不再运行第二份。需要自己管理客户端时，先选服务器模式，确认后端健康；有可用 `cloudflared` 后，可在另一终端只为学术项目创建临时测试入口：
+自动穿透由部署入口管理。需要手动调试 Quick Tunnel 时，在单项目入口选择「仅本机／模拟器」，确认回环 HTTPS 健康后，使用终端所示公开 CA 同目录的 `root-ca.pem` 和实际 HTTPS 地址。
 
 ```shell
 quick_config="$(mktemp './cloudflared-quick.XXXXXX')"
@@ -333,7 +353,8 @@ printf '{}\n' > "$quick_config"
 cloudflared tunnel \
   --config "$quick_config" \
   --no-autoupdate \
-  --url http://127.0.0.1:8080
+  --origin-ca-pool "/本轮公开CA目录/root-ca.pem" \
+  --url https://127.0.0.1:8080
 ```
 
 Windows客户端目录：
@@ -344,12 +365,13 @@ $quickConfig = Join-Path (Get-Location) ('quick-' + [guid]::NewGuid().ToString('
 .\cloudflared.exe tunnel `
   --config $quickConfig `
   --no-autoupdate `
-  --url http://127.0.0.1:8080
+  --origin-ca-pool 'C:\本轮公开CA目录\root-ca.pem' `
+  --url https://127.0.0.1:8080
 ```
 
-若同时临时测试维修项目，另开终端把目标改为 `http://127.0.0.1:8098`，保留两个不同的随机地址。[Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)无需账户或自有域名，但随机 URL 每次创建会变化、停止客户端即失效；仅用于测试开发，无可用性保证，最多200个在途请求且不支持 SSE。大陆不同运营商的实际访问需用目标网络测试，不将免费链路写成大陆加速或稳定性承诺。
+若同时临时测试维修项目，另开终端并使用该项目自己的公开 CA 与回环 HTTPS 地址，默认端口 8098，两个项目保留各自的随机地址。[Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)无需账户或自有域名，但随机 URL 每次创建会变化、停止客户端即失效；仅用于测试开发，无可用性保证，最多200个在途请求且不支持 SSE。大陆不同运营商的实际访问需用目标网络测试，不将免费链路写成大陆加速或稳定性承诺。
 
-需要固定域名时，选择[账号中的命名 Tunnel](https://developers.cloudflare.com/tunnel/get-started/)，先准备托管在 Cloudflare 的域名。创建一个 Tunnel 后分别添加学术、维修两个公网主机名，服务地址填上述两个 `http://127.0.0.1` 目标，路径留空整站转发，不设置 HTTP Host Header 覆写。按控制台当前平台的原生客户端命令在前台连接，Token/凭据保存在工程外的私有配置中。需要自启动时再单独审阅服务安装步骤；不能因控制台给出安装命令就默认修改系统常驻。Tunnel费用、域名续费及内容/流量限制按所选计划复核。
+需要固定域名时，选择[账号中的命名 Tunnel](https://developers.cloudflare.com/tunnel/get-started/)，先准备托管在 Cloudflare 的域名。创建一个 Tunnel 后分别添加学术、维修两个公网主机名，服务地址填写各自实际配置且可验证的回环 HTTPS 源站，路径留空整站转发，不设置 HTTP Host Header 覆写。按控制台当前平台的原生客户端命令在前台连接，Token/凭据保存在工程外的私有配置中。需要自启动时再单独审阅服务安装步骤；不能因控制台给出安装命令就默认修改系统常驻。Tunnel费用、域名续费及内容/流量限制按所选计划复核。
 
 ### 7.6、<span id="local-tunnel-acceptance">公网验收、运行与停止</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 

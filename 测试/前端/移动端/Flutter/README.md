@@ -27,6 +27,7 @@ python3 './测试/运行测试.py/运行测试.py' --group flutter
 ```shell
 flutter test --no-pub ../../../../测试/前端/移动端/Flutter/shop_test.dart
 flutter test --no-pub ../../../../测试/前端/移动端/Flutter/auth_experience_test.dart
+flutter test --no-pub ../../../../测试/前端/移动端/Flutter/manual_payment_test.dart
 dart analyze --format machine lib/Shop
 ```
 
@@ -42,6 +43,7 @@ dart analyze --format machine lib/Shop
 - 轮播连续向前循环、单图静态、自动播放／减少动效、可见与前后台、悬停／拖动／焦点暂停及键盘控制；初始本地三图默认、服务端成功空配置隐藏与商户编辑、图片URL及可选浏览器跳转。
 - 订单需求／联系方式／交付要求，接单前编辑、商户接单后锁定，商品快照与金额不变。
 - 双渠道模拟收银台；关闭不付款，主动确认后付款。
+- 1.0.0 聊天嵌入覆盖入口拖动、不误开启、默认同页和宿主新页回调。人工核款覆盖截图选择与提交动作分开、协调人员确认对话框、默认可见备注与隐私切换。用隔离 HTTP 替身验证。
 - 离线买方下单／支付、站方开工／交付、买方确认／评价及历史快照。
 - 商品编辑字段过滤、版本、库存权限、真实空列表、离线恢复、错误口令不回退成功。
 - 未知真实写保留原键与正文重试，避免重复订单。
@@ -55,5 +57,7 @@ dart analyze --format machine lib/Shop
 2026-11-05本轮最终四文件分组83项通过，其中商城49项；记录见[统一Flutter日志](../../报告与证据/本轮/2026.11.05%2023-46-07-719740/flutter-1.log)。两端`dart analyze --format=machine lib`零诊断。当前SDK的`flutter analyze`在LSP初始化时JSON截断退出，原始失败日志保留在[CLI分析记录](证据/商城/web-experience-flutter-analyze.log)，没有将该命令登记为通过。实际浏览器深链、历史、新标签与截图证据由商城总回归维护。
 
 Widget 与替身测试通过不代表 Web 构建、iOS／Android 安装、微信／支付宝外部 App 唤起或真机验收。各端实际构建及设备证据由总回归登记。
+
+2026-11-27 另在隔离的 iPhone 17 Pro／iOS 27.2 模拟器构建并安装 1.0.0。通过 `lib/main_coordinator.dart` 登录协调人员账号，从 JobsIM 小窗打开浏览器买方提交的合成图片，手动确认收款后保存关闭可见性的订单备注。此项调用实际隔离商城与 JobsIM 服务。验证使用合成付款凭证，未实际扫码付款。
 
 <a id="🔚" href="#前言">我是有底线的➤点我回到首页</a>

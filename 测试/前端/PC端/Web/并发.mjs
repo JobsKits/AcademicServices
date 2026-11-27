@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const web = path.resolve(here, '../../../../代码/前端/PC端/Web');
 const original = await fs.readFile(path.join(web, 'shop.js'), 'utf8');
+const orderChat = await fs.readFile(path.join(web, 'order-chat.js'), 'utf8');
 const resources = Object.fromEntries(await Promise.all(['products.json', 'shop_strings.json'].map(async file => [file, JSON.parse(await fs.readFile(path.join(web, 'Assets', file), 'utf8'))])));
 const product = resources['products.json'][0];
 const order = (id = 'order10', version = 1) => ({ id, version, product_snapshot: structuredClone(product), amount_minor: product.price_minor, status: 'pending_payment', fulfillment_status: 'pending', editable: true });
@@ -20,7 +21,7 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-async function fixture() {
+async function fixture({lanHttp = false} = {}) {
   const elements = new Map();
   const listeners = new Map();
   const timers = new Set();
@@ -43,7 +44,8 @@ async function fixture() {
     document, window: { addEventListener() {}, scrollTo() {} },
     location: { protocol: 'http:', origin: 'http://fixture.test', hash: '#orders' },
     localStorage: { getItem: () => null, setItem() {} },
-    URL, AbortController, structuredClone, queueMicrotask, crypto: { randomUUID },
+    URL, AbortController, structuredClone, queueMicrotask,
+    crypto: lanHttp ? { getRandomValues: values => values.fill(0xab) } : { randomUUID },
     matchMedia: () => ({ matches: true, addEventListener() {} }),
     Image: class {}, DOMParser: class {},
     FormData: class { constructor(target) { this.values = Object.entries(target.values ?? {}); } [Symbol.iterator]() { return this.values[Symbol.iterator](); } },
@@ -57,7 +59,9 @@ async function fixture() {
   // Only the evaluated test copy exposes state and omits automatic startup requests.
   const startup = 'render();refresh();';
   assert.ok(original.trimEnd().endsWith(startup), 'Update the fixture when the startup entry changes.');
-  const source = original.slice(0, original.lastIndexOf(startup)) + 'render();\nreturn {state, request, mutate, refresh, logout, modal, settings, submit: data => submit(data)};';
+  const source = orderChat.replace('export function createOrderChat', 'function createOrderChat') + '\n'
+    + original.slice(0, original.lastIndexOf(startup)).replace("import { createOrderChat } from './order-chat.js';", '')
+    + 'render();\nreturn {state, request, mutate, refresh, logout, modal, settings, orderCard, submit: data => submit(data)};';
   const app = await vm.runInContext('(async () => {\n' + source + '\n})()', context, { filename: 'shop-test-copy.js' });
   Object.assign(app.state, { user: { id: 'buyer', name: 'Fixture' }, token: 'fixture-token', live: true, source: 'live', orders: [order()] });
   const wait = async count => {
@@ -75,8 +79,8 @@ async function fixture() {
 }
 
 let passed = 0;
-async function test(name, run) {
-  const f = await fixture();
+async function test(name, run, options) {
+  const f = await fixture(options);
   try { await run(f); passed++; console.log('PASS ' + name); }
   finally { f.dispose(); }
 }
@@ -209,4 +213,19 @@ await test('profile updates use PUT and keep the authenticated user ID', async f
   assert.equal(f.app.state.user.id, 'buyer'); assert.equal(f.app.state.user.name, 'New fixture name');
 });
 
-console.log(`PASS ${passed} Web concurrency and response-validation scenarios; no network or persistent browser state used.`);
+await test('private Wi-Fi HTTP can submit a stable RFC 4122 v4 write key', async f => {
+  const pending = f.app.mutate('/shop-orders', createBody());
+  await f.wait(1);
+  assert.match(f.calls[0].options.headers['Idempotency-Key'], /^web-shop-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  f.respond(0, { order: order() });
+  await pending;
+}, {lanHttp: true});
+
+await test('manual payment submitted replaces the awaiting-payment caption on the order card', async f => {
+  const current = { ...order(), owner_id: 'buyer', payment_status: 'paid' };
+  const card = f.app.orderCard(current);
+  assert.match(card, /已付款 · 待确认/);
+  assert.doesNotMatch(card, /<span>待付款<\/span>/);
+});
+
+console.log(`PASS ${passed} Web regression scenarios; no network or persistent browser state used.`);

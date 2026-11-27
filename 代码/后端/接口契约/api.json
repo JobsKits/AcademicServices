@@ -11,7 +11,7 @@
     "network/5xx fallback to isolated local demo; unknown real writes retain original key and reconcile by reload; never replay demo writes",
     "Success is final 2xx; redirects are not success. File size limit 8 MiB. Production supports email-verified customer registration and fixed seed admin/customer identities.",
     "Shop products and orders use current schema 2; shop writes require stable Idempotency-Key and optimistic expected_version for edits/actions.",
-    "PAYMENT_MODE defaults to mock; real rejects pay until a verified gateway is implemented. No client-success assertion marks a real order paid.",
+    "PAYMENT_MODE defaults to manual in production and joint debug, and mock in development or test. Legacy Demo forces mock. Debug uses isolated file storage, a loopback JobsIM service and synthetic payment imagery. The reserved real mode rejects pay until a verified SDK gateway is implemented.",
     "DEMO_MODE is explicit; formal /shop-config never returns demo_credentials. Demo forces mock.",
     "Order requirements remain editable by their buyer until merchant acceptance; start or direct delivery locks editing atomically.",
     "Formal admin UI requires a valid admin login; explicit Demo auto-signs in as admin/1234. Offline data fallback never grants formal admin access."
@@ -490,6 +490,12 @@
       "completed_at": "buyer acceptance time; optional",
       "delivery_text": "string",
       "payment": null,
+      "payment_status": "manual 1.0.0: pending_payment|paid|received; separate from fulfillment status",
+      "coordinator_id": "assigned Academic operator ID",
+      "payment_proof": "optional current JobsIM conversation_id, message_id, stage, declared_at and received_at",
+      "payment_proofs": "history of individually declared manual payments; requester must be an authorized participant",
+      "remarks": "order notes with author_role, text, visible and updated_at; private notes are only returned to their authors",
+      "course": "manual course stage plus teacher, schedule, trial_amount_minor=990, trial_minutes=10, followed_up_at and teacher_settled_at",
       "review": null,
       "events": [],
       "requirements": "string; buyer request, <=10000 chars",
@@ -522,7 +528,7 @@
           "products": [
             "Product"
           ],
-          "payment_mode": "mock|real"
+          "payment_mode": "mock|manual|real"
         },
         "note": "Only active products; out-of-stock listings remain visible"
       },
@@ -603,10 +609,15 @@
         "path": "/shop-orders/{id}/actions",
         "auth": "action-dependent role and order owner",
         "body": {
-          "action": "pay|start|deliver|accept|review|cancel|edit",
+          "action": "pay|start|deliver|accept|review|cancel|edit|mark_paid|confirm_received|save_remark|assign_teacher|complete_trial|accept_trial|decline_trial|schedule_course|record_follow_up|record_teacher_settlement",
           "expected_version": 1,
           "channel": "alipay|wechat; pay only",
-          "text": "delivery/review text",
+          "text": "delivery, review or own remark text",
+          "conversation_id": "mark_paid only; order scoped JobsIM conversation ID",
+          "message_id": "mark_paid only; image sent by order payer through the current order and payment stage",
+          "visible": "optional save_remark boolean; defaults to true on first save",
+          "teacher": "assign_teacher text",
+          "schedule": "schedule_course text agreed by payer and teacher",
           "rating": "1..5 for review",
           "requirements": "edit: complete string",
           "contact": "edit: complete string",
@@ -644,6 +655,22 @@
           "channel"
         ],
         "note": "mock success; no real charge; channel validated"
+      },
+      "mark_paid": {
+        "role": "order payer",
+        "from": "current manual payment pending_payment",
+        "to": "current manual payment paid",
+        "note": "A JobsIM image sent by this payer through this order and payable stage is required. The server verifies the sender and image. No charge or platform ledger entry."
+      },
+      "confirm_received": {
+        "role": "assigned coordinator",
+        "from": "current manual payment paid",
+        "to": "current manual payment received",
+        "note": "Trial receipt unlocks only the trial. Service receipt or formal-course receipt unlocks the fulfillment flow."
+      },
+      "save_remark": {
+        "role": "order payer or assigned coordinator",
+        "note": "Updates only the caller’s order note. Private notes are filtered before serialization."
       },
       "start": {
         "role": "admin",
@@ -698,10 +725,49 @@
     "auth": "public",
     "response": {
       "demo_mode": "boolean from explicit DEMO_MODE=1; default false",
+      "debug_mode": "true only in the isolated joint debugging environment",
       "payment_mode": "mock forced in demo; otherwise configured mode",
+      "version": "1.0.0",
+      "jobsim_enabled": "boolean: host connection configured",
       "demo_credentials": "only present in explicit demo: [{role,account,password}] with actual process credentials"
     },
     "privacy": "Cache-Control: no-store. No credentials field in formal deployment, development environment alone does not enable disclosure. Credentials are not business state or audit data."
+  },
+  "manual_payment_qr": {
+    "method": "GET",
+    "path": "/shop-payment-qr",
+    "auth": "public in manual mode",
+    "response": "image/jpeg user-supplied WeChat payment code in production, or image/png test card in joint debug",
+    "privacy": "Cache-Control: no-store. Disabled in mock/demo and reserved real mode."
+  },
+  "jobsim_widget": {
+    "method": "GET",
+    "path": "/jobsim/widget.js",
+    "auth": "public when JobsIM is configured",
+    "response": "Only the fixed JobsIM Web widget path at the configured JobsIM origin."
+  },
+  "jobsim_chat": {
+    "method": "POST",
+    "path": "/jobsim/chat",
+    "auth": "Academic bearer token; authenticated actor and assigned peer derived on server",
+    "body": {
+      "action": "open|messages|send_text|send_image|image",
+      "order_id": "send for order chat; only payer can open general coordinator chat without order",
+      "conversation_id": "required for all actions except open; bound to the authorized direct chat",
+      "message_id": "for image",
+      "text": "for send_text",
+      "client_id": "stable UUID for send_text/send_image retries",
+      "filename": "optional image name for send_image",
+      "content_type": "image MIME for send_image",
+      "data_base64": "image bytes for send_image"
+    },
+    "responses": {
+      "open": "{conversation_id}",
+      "messages": "{messages:[{id,own,text?,image?,createdAt?}]}",
+      "send_text": "{id}",
+      "send_image": "{id}",
+      "image": "authorized image bytes"
+    }
   },
   "banner": {
     "shape": {

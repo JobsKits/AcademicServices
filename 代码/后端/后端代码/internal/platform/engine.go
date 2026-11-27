@@ -26,9 +26,12 @@ func denied() error                 { return &Problem{403, "forbidden", "无权�
 func missing() error                { return &Problem{404, "not_found", "记录不存在或无权访问"} }
 
 type Engine struct {
-	Store       Store
-	Now         func() time.Time
-	PaymentMode string
+	Store             Store
+	Now               func() time.Time
+	PaymentMode       string
+	ShopCoordinatorID string
+	JobsIM            *JobsIMBridge
+	shopIsolatedDemo  bool
 }
 
 func NewEngine(store Store) *Engine { return &Engine{Store: store, Now: time.Now, PaymentMode: "mock"} }
