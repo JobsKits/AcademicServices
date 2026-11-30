@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>知序｜学术服务全端工程</title><style>*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:#f5f6f1;color:#1c362c;font:16px/1.85 system-ui,sans-serif}main{max-width:1180px;margin:auto;padding:42px 28px}header{border-bottom:1px solid #d5ded3;padding:12px 0 26px;display:flex;gap:18px;align-items:center}header img{width:64px;height:64px;border-radius:14px}h1{font-size:36px;line-height:1.3;margin:6px 0}h2{font-size:25px;border-top:1px solid #d5ded3;margin:44px 0 20px;padding-top:24px}h3{font-size:20px;margin-top:32px}h2 a,h3 a{font-size:15px!important;text-decoration:none}a{color:#145f44;text-underline-offset:3px}small{font-size:13px;color:#50675b}.toc{background:#e7ede3;padding:14px 20px;margin:24px 0;border-radius:12px}.toc summary{cursor:pointer;font-weight:650}.toc ul{list-style:none;padding:0;columns:2}.toc li{break-inside:avoid;padding:3px 0}.toc .l3{padding-left:16px;font-size:14px}table{border-collapse:collapse;display:block;max-width:100%;overflow:auto;background:white;font-size:14px;margin:20px 0}td,th{border:1px solid #d1dcd0;padding:10px 13px;text-align:left;min-width:90px;vertical-align:top}th{background:#e6eee1;font-weight:650}p code,li code,td code{font-size:.88em;background:#e9eee4;padding:2px 4px;border-radius:4px;overflow-wrap:anywhere}pre{overflow:auto;background:#e8eee3;padding:18px;border-radius:12px;line-height:1.65}code{font-family:ui-monospace,monospace}blockquote{margin:20px 0;padding:8px 20px;border-left:3px solid #68866d;background:#edf0e7;overflow-wrap:anywhere}.mermaid{background:white;text-align:center}svg{max-width:100%;height:auto}footer{margin:42px 0 0;border-top:1px solid #d5ded3;padding:20px 0;font-size:13px;color:#50675b}body>svg{display:none}@media(max-width:650px){main{padding:20px 14px}h1{font-size:28px}h2{font-size:22px}header img{width:44px;height:44px}.toc ul{columns:1}table{font-size:13px}}@media print{.toc,header small{display:none}body{background:white}main{max-width:none}}</style></head><body><main><header><img src="../工程资源/icon.png" alt="项目图标"><div><small>学术服务平台 · 文档阅读</small><h1>知序｜学术服务全端工程</h1><small>原始结论日期以正文为准 · <a href="../README.md">Markdown 原稿</a> · <a href="../../README.md">根目录说明</a></small></div></header><details class="toc"><summary>章节目录</summary><nav aria-label="章节"><ul><li class="l2"><a href="#前言">前言</a></li><li class="l2"><a href="#section-1">一、当前功能与交付</a></li><li class="l2"><a href="#section-2">二、运行、构建与测试</a></li><li class="l3"><a href="#local-tunnel">本地部署＋内网穿透</a></li><li class="l2"><a href="#section-3">三、目录与定位</a></li><li class="l2"><a href="#section-4">四、模块与业务路由</a></li><li class="l2"><a href="#section-5">五、源码规模与功能盘点</a></li><li class="l2"><a href="#section-6">六、依赖与最新稳定基线</a></li><li class="l2"><a href="#section-7">七、交付与后续边界</a></li></ul></nav></details>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>知序｜学术服务全端工程</title><style>*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:#f5f6f1;color:#1c362c;font:16px/1.85 system-ui,sans-serif}main{max-width:1180px;margin:auto;padding:42px 28px}header{border-bottom:1px solid #d5ded3;padding:12px 0 26px;display:flex;gap:18px;align-items:center}header img{width:64px;height:64px;border-radius:14px}h1{font-size:36px;line-height:1.3;margin:6px 0}h2{font-size:25px;border-top:1px solid #d5ded3;margin:44px 0 20px;padding-top:24px}h3{font-size:20px;margin-top:32px}h2 a,h3 a{font-size:15px!important;text-decoration:none}a{color:#145f44;text-underline-offset:3px}small{font-size:13px;color:#50675b}.toc{background:#e7ede3;padding:14px 20px;margin:24px 0;border-radius:12px}.toc summary{cursor:pointer;font-weight:650}.toc ul{list-style:none;padding:0;columns:2}.toc li{break-inside:avoid;padding:3px 0}.toc .l3{padding-left:16px;font-size:14px}table{border-collapse:collapse;display:block;max-width:100%;overflow:auto;background:white;font-size:14px;margin:20px 0}td,th{border:1px solid #d1dcd0;padding:10px 13px;text-align:left;min-width:90px;vertical-align:top}th{background:#e6eee1;font-weight:650}p code,li code,td code{font-size:.88em;background:#e9eee4;padding:2px 4px;border-radius:4px;overflow-wrap:anywhere}pre{overflow:auto;background:#e8eee3;padding:18px;border-radius:12px;line-height:1.65}code{font-family:ui-monospace,monospace}blockquote{margin:20px 0;padding:8px 20px;border-left:3px solid #68866d;background:#edf0e7;overflow-wrap:anywhere}.mermaid{background:white;text-align:center}svg{max-width:100%;height:auto}footer{margin:42px 0 0;border-top:1px solid #d5ded3;padding:20px 0;font-size:13px;color:#50675b}body>svg{display:none}@media(max-width:650px){main{padding:20px 14px}h1{font-size:28px}h2{font-size:22px}header img{width:44px;height:44px}.toc ul{columns:1}table{font-size:13px}}@media print{.toc,header small{display:none}body{background:white}main{max-width:none}}</style></head><body><main><header><img src="../工程资源/icon.png" alt="项目图标"><div><small>学术服务平台 · 文档阅读</small><h1>知序｜学术服务全端工程</h1><small>原始结论日期以正文为准 · <a href="../项目代码/README.md">Markdown 原稿</a> · <a href="../../README.md">根目录说明</a></small></div></header><details class="toc"><summary>章节目录</summary><nav aria-label="章节"><ul><li class="l2"><a href="#前言">前言</a></li><li class="l2"><a href="#section-1">一、当前功能与交付</a></li><li class="l2"><a href="#section-2">二、运行、构建与测试</a></li><li class="l3"><a href="#local-tunnel">本地部署＋内网穿透</a></li><li class="l2"><a href="#section-3">三、目录与定位</a></li><li class="l2"><a href="#section-4">四、模块与业务路由</a></li><li class="l2"><a href="#section-5">五、源码规模与功能盘点</a></li><li class="l2"><a href="#section-6">六、依赖与最新稳定基线</a></li><li class="l2"><a href="#section-7">七、交付与后续边界</a></li></ul></nav></details>
 <hr>
 <h2>🔥 <span id="前言">前言</span></h2>
 <p>“知序”是暂定品牌，为客户和运营人员提供毕业论文、普刊、编译三项服务的统一工作流。维护者Jobs，当前状态为<strong>在研MVP / 可运行联调版</strong>。已落地前后端和主要闭环；当前固定客户/管理员账户，不等于完整生产运营系统。普通操作者先双击<a href="../使用指南/开始使用.html">开始使用</a>，或阅读<a href="../使用指南/使用说明阅读版.html">零基础使用说明</a>。</p>
@@ -16,32 +16,32 @@
 <tbody><tr>
 <td>Go后端</td>
 <td>三服务、需求、报价、订单、材料、交付、修改、取消结算、退款台账、售后、私有文件与幂等</td>
-<td><a href="../后端/后端代码/后端说明阅读版.html">后端</a>，28组race/PG协议夹具+14项真实HTTP闭环</td>
+<td><a href="../项目代码/后端/后端代码/后端说明阅读版.html">后端</a>，28组race/PG协议夹具+14项真实HTTP闭环</td>
 </tr>
 <tr>
 <td>Python桌面</td>
 <td>服务化表单、需求/订单、文件、报价/验收/售后、主题与连接设置</td>
-<td><a href="../前端/PC端/Python/桌面说明阅读版.html">桌面端</a>，47项回归；Mac APP/DMG实际启动通过</td>
+<td><a href="../项目代码/前端/PC端/Python/桌面说明阅读版.html">桌面端</a>，47项回归；Mac APP/DMG实际启动通过</td>
 </tr>
 <tr>
 <td>Flutter用户端</td>
 <td>iOS/Android同源码、用户Web预览、宽窄窗口、真实API及隔离演示</td>
-<td><a href="../前端/移动端/Flutter/Flutter说明阅读版.html">移动端</a>，34项；iOS无签名Release构建通过；Android结果见报告</td>
+<td><a href="../项目代码/前端/移动端/Flutter/Flutter说明阅读版.html">移动端</a>，34项；iOS无签名Release构建通过；Android结果见报告</td>
 </tr>
 <tr>
 <td>Flutter后台</td>
 <td>移动/PC共用的报价、资金登记、履约与售后动作</td>
-<td><a href="../后端/后端代码/admin-web/index.html">admin-web</a>，通过Go <code>/admin/</code> 访问；不直接双击此index运行</td>
+<td><a href="../项目代码/后端/后端代码/admin-web/index.html">admin-web</a>，通过Go <code>/admin/</code> 访问；不直接双击此index运行</td>
 </tr>
 <tr>
 <td>鸿蒙</td>
 <td>ArkWeb加载同源HTTPS Flutter用户页面</td>
-<td><a href="../前端/移动端/鸿蒙">鸿蒙端</a>，宿主源码与生成脚本已交付，HAP/设备验收待完成</td>
+<td><a href="../项目代码/前端/移动端/鸿蒙">鸿蒙端</a>，宿主源码与生成脚本已交付，HAP/设备验收待完成</td>
 </tr>
 <tr>
 <td>微信小程序</td>
 <td>本期必交付的微信原生独立客户端，三服务、需求/报价/交付/消息/售后</td>
-<td><a href="../前端/微信小程序/小程序说明阅读版.html">微信小程序</a>，仓库逻辑校验；开发者工具、真机与发布分别待验</td>
+<td><a href="../项目代码/前端/微信小程序/小程序说明阅读版.html">微信小程序</a>，仓库逻辑校验；开发者工具、真机与发布分别待验</td>
 </tr>
 <tr>
 <td>分平台部署</td>
@@ -179,7 +179,7 @@ go vet ./...
 </tr>
 </tbody></table>
 <h2><span id="section-6">六、依赖与最新稳定基线</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
-<p>直接运行第三方库5项，均公库、无私库；传递依赖不计入此数量。2026-10-30核对并锁定兼容的最新直接依赖，最新Android工具链按官方资料显式配置；SDK约束中的传递包差异单列于<a href="../前端/移动端/Flutter/依赖状态.json">Flutter依赖状态</a>，没有强制覆盖为不兼容版本。</p>
+<p>直接运行第三方库5项，均公库、无私库；传递依赖不计入此数量。2026-10-30核对并锁定兼容的最新直接依赖，最新Android工具链按官方资料显式配置；SDK约束中的传递包差异单列于<a href="../项目代码/前端/移动端/Flutter/依赖状态.json">Flutter依赖状态</a>，没有强制覆盖为不兼容版本。</p>
 <table>
 <thead>
 <tr>

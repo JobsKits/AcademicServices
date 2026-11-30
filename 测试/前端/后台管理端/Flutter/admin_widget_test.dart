@@ -7,10 +7,67 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zhixu/Data/models.dart';
 import 'package:zhixu/Data/repository.dart';
+import 'package:zhixu/Shop/app.dart';
+import 'package:zhixu/Shop/repository.dart';
 import 'package:zhixu/Ui/app.dart';
 import 'package:zhixu/Ui/actions.dart';
 
 void main() {
+  testWidgets('shop admin applies the persisted registration verification switch', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    var verificationRequired = true;
+    var writes = 0;
+    final repo = ShopRepository(
+      baseUrl: 'https://example.test/api/v1',
+      client: MockClient((request) async {
+        expect(request.headers['Authorization'], 'Bearer admin-token');
+        if (request.url.path.endsWith('/admin/auth-settings')) {
+          if (request.method == 'PUT') {
+            writes++;
+            verificationRequired =
+                jsonDecode(request.body)['registration_email_verification_required'] as bool;
+          }
+          return http.Response(
+            jsonEncode({
+              'registration_email_verification_required': verificationRequired,
+              'smtp_configured': false,
+              'email_delivery': 'unavailable',
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          '{"demo_mode":false,"products":[],"orders":[],"banners":[]}',
+          200,
+        );
+      }),
+    )
+      ..token = 'admin-token'
+      ..user = {'id': 'admin', 'role': 'admin', 'username': 'admin'};
+    await tester.pumpWidget(ShopApp(adminMode: true, repository: repo));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('设置').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('注册与邮件'));
+    await tester.pumpAndSettle();
+    final verification = find.widgetWithText(SwitchListTile, '注册必须验证邮箱');
+    expect(tester.widget<SwitchListTile>(verification).value, isTrue);
+    expect(find.text('邮件服务未配置'), findsOneWidget);
+    await tester.tap(verification);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '保存').last);
+    await tester.pumpAndSettle();
+    expect(verificationRequired, isFalse);
+    expect(writes, 1);
+    await tester.tap(find.text('注册与邮件'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(verification).value, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    repo.dispose();
+  });
+
   test('unknown refunds offer original-result reconciliation, not ordinary failure', () {
     final c = {
       ...demoCases('a').first,

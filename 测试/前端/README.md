@@ -8,7 +8,7 @@
 
 ## 🔥 <span id="前言">前言</span>
 
-对应 `代码/前端/`，先按产品端归类，再按实际技术组织。测试方式在所属端内说明。
+对应 `代码/项目代码/前端/`，先按产品端归类，再按实际技术组织。测试方式在所属端内说明。
 
 ## 一、<span id="entry">职责与执行</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 

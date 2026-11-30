@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 ROOT = next(parent for parent in Path(__file__).resolve().parents if (parent / '代码').is_dir() and (parent / '测试').is_dir())
-PROJECT = ROOT / "代码/前端/PC端/Python/Zhixu"
+PROJECT = ROOT / "代码/项目代码/前端/PC端/Python/Zhixu"
 
 
 def verify(app, artifacts):

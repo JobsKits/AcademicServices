@@ -8,7 +8,7 @@
 
 ## 🔥 <span id="前言">前言</span>
 
-对应 `代码/后端/后端代码/`，覆盖状态机、存储、鉴权、HTTP 网关和真实接口联调。
+对应 `代码/项目代码/后端/后端代码/`，覆盖状态机、存储、鉴权、HTTP 网关和真实接口联调。
 
 ## 一、<span id="entry">职责与执行</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
@@ -20,6 +20,7 @@
 | `shop_manual_test.go` | 人工付款与核款角色、试听／正式款截图分开、备注可见性、跨订单及阶段拒绝、重启同请求恢复、回环接口与 Demo 隔离；同属 go 组 |
 | `banner_order_edit_test.go` | 显式Demo账号配置及正式凭据保护、默认轮播入库可编辑／空库补种与既有配置保留、图片／URL／权限／版本／重启／静态兜底、买方需求编辑与商户接单并发锁定；同属go组 |
 | `file_store_lock_darwin_test.go` | MacOS 文件锁：真实子进程互斥、强制退出后遗锁恢复与数据保留、活旧进程及不明锁拒绝、guard文件保留；同属 `--group go`，其它系统不执行 |
+| `deployment_reset_test.go` | 数据库归零入口使用选择器夹具和临时文件存储覆盖默认桌面、拖入路径、返回、严格确认及重试、取消、备份失败与文件锁。PostgreSQL 测试覆盖客户端独占、业务表归零、其它表及备份恢复，以 `TEST_DATABASE_RESET_URL` 指向 127.0.0.1 上名为 `academic_reset_fixture` 的独立测试库 |
 | `接口/test_http.py` | 启动临时 Go 服务，验证真实回环 HTTP 业务及重启读回，`--group http` |
 | `证据/` | 历史后端记录及新的后端命令日志 |
 

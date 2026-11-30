@@ -25,11 +25,11 @@ DerivedData/
 # Local state, credentials and regenerable SDK/build caches
 /代码/**/.runtime/
 /代码/**/.tools/
-/代码/后端/后端代码/.deployment-state/
-/代码/后端/反部署备份/
-/代码/后端/UndeploymentBackups/
+/代码/项目代码/后端/后端代码/.deployment-state/
+/代码/项目代码/后端/反部署备份/
+/代码/项目代码/后端/UndeploymentBackups/
 /代码/data/
-/代码/后端/后端代码/data/
+/代码/项目代码/后端/后端代码/data/
 /代码/**/.dart_tool/
 /代码/**/build/
 /代码/**/.build*/
@@ -42,13 +42,13 @@ DerivedData/
 /代码/**/ios/Flutter/ephemeral/
 /代码/**/ios/Pods/
 /代码/**/.DS_Store
-/代码/前端/PC端/Python/知序.app
-/代码/前端/PC端/Python/知序.dmg
+/代码/项目代码/前端/PC端/Python/知序.app
+/代码/项目代码/前端/PC端/Python/知序.dmg
 
 # Rebuildable application packages and deployed Flutter Web copies
-/代码/后端/后端代码/admin-web/
-/代码/后端/后端代码/client-web/
+/代码/项目代码/后端/后端代码/admin-web/
+/代码/项目代码/后端/后端代码/client-web/
 
 # Native Windows compiler intermediates
-/代码/前端/PC端/Windows/bin/
-/代码/前端/PC端/Windows/obj/
+/代码/项目代码/前端/PC端/Windows/bin/
+/代码/项目代码/前端/PC端/Windows/obj/

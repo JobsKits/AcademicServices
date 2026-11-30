@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = next(parent for parent in Path(__file__).resolve().parents if (parent / '代码').is_dir() and (parent / '测试').is_dir())
-sys.path.insert(0, str(ROOT / "代码/前端/PC端/Python/Zhixu/src"))
+sys.path.insert(0, str(ROOT / "代码/项目代码/前端/PC端/Python/Zhixu/src"))
 
 from zhixu.repository import HttpClient, Repository
 from zhixu.settings import Settings

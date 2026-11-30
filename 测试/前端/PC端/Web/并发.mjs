@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const web = path.resolve(here, '../../../../代码/前端/PC端/Web');
+const web = path.resolve(here, '../../../../代码/项目代码/前端/PC端/Web');
 const original = await fs.readFile(path.join(web, 'shop.js'), 'utf8');
 const orderChat = await fs.readFile(path.join(web, 'order-chat.js'), 'utf8');
 const resources = Object.fromEntries(await Promise.all(['products.json', 'shop_strings.json'].map(async file => [file, JSON.parse(await fs.readFile(path.join(web, 'Assets', file), 'utf8'))])));
@@ -21,35 +21,43 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-async function fixture({lanHttp = false} = {}) {
+async function fixture({lanHttp = false, guest = false, initialHash = guest ? '#home' : '#orders', carousel = false} = {}) {
   const elements = new Map();
   const listeners = new Map();
-  const timers = new Set();
+  const timers = new Map();
   const calls = [];
+  let hash = initialHash;
+  let hovered = false;
+  const location = { protocol: 'http:', origin: 'http://fixture.test',
+    get hash() { return hash; }, set hash(value) { hash=value.startsWith('#')?value:'#'+value; } };
+  const motion = { matches: !carousel, addEventListener(name, handler) { listeners.set('motion-'+name, handler); } };
   const element = selector => {
     if (!elements.has(selector)) elements.set(selector, {
       dataset: {}, files: [], open: false, disabled: false, hidden: true, textContent: '', innerHTML: '', closeCount: 0,
-      querySelectorAll: () => [], setAttribute() {}, addEventListener() {},
-      contains: () => false,
+      querySelector: sub => element(selector+' '+sub), querySelectorAll: () => [],
+      setAttribute(name, value) { this[name]=value; }, addEventListener() {},
+      contains: () => false, matches: query => query===':hover'&&hovered,
       showModal() { this.open = true; }, close() { this.open = false; this.closeCount++; },
     });
     return elements.get(selector);
   };
+  const dots = Array.from({length:3},(_,index)=>element('banner-'+index));
+  element('#carousel').querySelectorAll=()=>dots;
   const document = {
     documentElement: { lang: '', dataset: {} }, activeElement: null, hidden: false,
-    querySelector: selector => selector.startsWith('#carousel') ? null : element(selector),
+    querySelector: selector => selector==='#carousel'&&(!carousel||!element('#main').innerHTML.includes('id="carousel"'))?null:element(selector),
     querySelectorAll: () => [], addEventListener(name, handler) { listeners.set(name, handler); },
   };
   const context = vm.createContext({
     document, window: { addEventListener() {}, scrollTo() {} },
-    location: { protocol: 'http:', origin: 'http://fixture.test', hash: '#orders' },
+    location, history: { state: null, replaceState(_state, _title, url) { location.hash = url; } },
     localStorage: { getItem: () => null, setItem() {} },
     URL, AbortController, structuredClone, queueMicrotask,
     crypto: lanHttp ? { getRandomValues: values => values.fill(0xab) } : { randomUUID },
-    matchMedia: () => ({ matches: true, addEventListener() {} }),
-    Image: class {}, DOMParser: class {},
+    matchMedia: query => query.includes('reduced-motion')?motion:{matches:true},
+    Image: class {},
     FormData: class { constructor(target) { this.values = Object.entries(target.values ?? {}); } [Symbol.iterator]() { return this.values[Symbol.iterator](); } },
-    setTimeout(fn, delay) { const timer = setTimeout(fn, delay); timers.add(timer); return timer; },
+    setTimeout(fn, delay) { const timer = setTimeout(fn, delay); timers.set(timer,{fn,delay}); return timer; },
     clearTimeout(timer) { clearTimeout(timer); timers.delete(timer); },
     fetch(url, options) {
       if (String(url).startsWith('Assets/')) return Promise.resolve({ json: async () => structuredClone(resources[String(url).slice(7)]) });
@@ -61,21 +69,33 @@ async function fixture({lanHttp = false} = {}) {
   assert.ok(original.trimEnd().endsWith(startup), 'Update the fixture when the startup entry changes.');
   const source = orderChat.replace('export function createOrderChat', 'function createOrderChat') + '\n'
     + original.slice(0, original.lastIndexOf(startup)).replace("import { createOrderChat } from './order-chat.js';", '')
-    + 'render();\nreturn {state, request, mutate, refresh, logout, modal, settings, orderCard, submit: data => submit(data)};';
+    + '\nreturn {state, request, mutate, refresh, render, logout, modal, settings, orderCard, auth, submit: data => submit(data)};';
   const app = await vm.runInContext('(async () => {\n' + source + '\n})()', context, { filename: 'shop-test-copy.js' });
-  Object.assign(app.state, { user: { id: 'buyer', name: 'Fixture' }, token: 'fixture-token', live: true, source: 'live', orders: [order()] });
+  if(!guest)Object.assign(app.state, { user: { id: 'buyer', name: 'Fixture' }, token: 'fixture-token', live: true, source: 'live', orders: [order()] });
+  app.render();
   const wait = async count => {
     for (let i = 0; i < 1000; i++) { if (calls.length >= count) return; await new Promise(resolve => setImmediate(resolve)); }
     throw new Error('Missing request ' + count + ', received ' + calls.map(c => c.url).join(', '));
   };
   const respond = (index, body, status = 200) => calls[index].response.resolve({ status, ok: status >= 200 && status < 300, json: async () => body });
-  const finishRefresh = async (start, orders) => {
-    await wait(start + 1); assert.ok(calls[start].url.endsWith('/shop-config')); respond(start, { demo_mode: true });
+  const finishRefresh = async (start, orders, config={demo_mode:true}) => {
+    await wait(start + 1); assert.ok(calls[start].url.endsWith('/shop-config')); respond(start, config);
     await wait(start + 2); assert.ok(calls[start + 1].url.endsWith('/banners')); respond(start + 1, { banners: [] });
     await wait(start + 3); assert.ok(calls[start + 2].url.endsWith('/products')); respond(start + 2, { products: [product] });
     if (orders) { await wait(start + 4); assert.ok(calls[start + 3].url.endsWith('/shop-orders')); respond(start + 3, { orders }); }
   };
-  return { app, calls, wait, respond, finishRefresh, element, listeners, dispose: () => { for (const timer of timers) clearTimeout(timer); } };
+  const carouselTimers = () => Array.from(timers.entries()).filter(([,item])=>item.delay===5000);
+  const tickCarousel = () => {
+    const pending=carouselTimers();
+    assert.equal(pending.length,1);
+    const [timer,{fn}]=pending[0];
+    clearTimeout(timer);
+    timers.delete(timer);
+    fn();
+  };
+  return { app, calls, wait, respond, finishRefresh, element, listeners, location, dots, carouselTimers, tickCarousel,
+    setHover(value) { hovered=value; }, setReducedMotion(value) { motion.matches=value; listeners.get('motion-change')(); },
+    dispose: () => { for (const timer of timers.keys()) clearTimeout(timer); } };
 }
 
 let passed = 0;
@@ -227,5 +247,116 @@ await test('manual payment submitted replaces the awaiting-payment caption on th
   assert.match(card, /已付款 · 待确认/);
   assert.doesNotMatch(card, /<span>待付款<\/span>/);
 });
+
+async function clickAccountLink(f, page) {
+  let prevented=false;
+  await f.listeners.get('click')({
+    button:0,
+    target:{closest:selector=>selector.startsWith('nav ')?{hash:'#'+page}:null},
+    preventDefault(){ prevented=true; },
+  });
+  assert.equal(prevented,true);
+}
+
+for(const page of ['orders','mine']) await test(`guest ${page} opens login and resumes the requested page`, async f => {
+  await clickAccountLink(f,page);
+  assert.equal(f.location.hash,'#home');
+  assert.equal(f.element('#modal').open,true);
+  assert.match(f.element('#dialog-content').innerHTML,/<h2>登录<\/h2>/);
+  assert.match(f.element('#dialog-content').innerHTML,/data-auth="register"/);
+  const failed=f.element('#form').onsubmit({preventDefault(){},target:{values:{account:'customer',password:'demo-customer'}}});
+  await f.wait(1);
+  f.calls[0].response.resolve({status:401,ok:false,json:async()=>{throw new Error('Bad JSON');}});
+  await failed;
+  assert.equal(f.app.state.user,null);
+  assert.equal(f.element('#modal').open,true);
+  assert.notEqual(f.element('#form-error').textContent,'');
+  f.app.auth('register');
+  f.app.auth('forgotPassword');
+  f.app.auth('login');
+  const signingIn=f.element('#form').onsubmit({preventDefault(){},target:{values:{account:'fixture',password:'test-only'}}});
+  await f.wait(2);
+  f.respond(1,{user:{id:'buyer',name:'Fixture',role:'customer'},token:'fixture-token'});
+  await signingIn;
+  assert.equal(f.location.hash,'#'+page);
+  assert.equal(f.element('#modal').open,false);
+}, {guest:true});
+
+await test('protected deep link opens login and cancel keeps the unauthenticated page public', async f => {
+  assert.equal(f.location.hash,'#home');
+  assert.equal(f.element('#modal').open,true);
+  const signingIn=f.element('#form').onsubmit({preventDefault(){},target:{values:{account:'fixture',password:'test-only'}}});
+  await f.wait(1);
+  f.element('#close').onclick();
+  f.respond(0,{user:{id:'buyer',name:'Fixture',role:'customer'},token:'fixture-token'});
+  await signingIn;
+  assert.equal(f.location.hash,'#home');
+  assert.equal(f.app.state.user,null);
+  assert.equal(f.element('#modal').open,false);
+}, {guest:true,initialHash:'#mine'});
+
+await test('registration respects the server policy while recovery still submits a code', async f => {
+  f.app.auth('register');
+  assert.match(f.element('#dialog-content').innerHTML,/id="registration-code">/);
+  const refresh=f.app.refresh();
+  await f.finishRefresh(0,null,{registration_email_verification_required:false});
+  await refresh;
+  assert.equal(f.element('#registration-code').hidden,true);
+  assert.equal(f.element('#registration-code').disabled,true);
+  const fields={email:'buyer@example.test',username:'buyer',password:'test-only',confirmPassword:'test-only'};
+  const register=f.app.submit({...fields,code:'former-value'});
+  await f.wait(4);
+  assert.match(f.calls[3].url,/\/auth\/register$/);
+  assert.deepEqual(JSON.parse(f.calls[3].options.body),{
+    email:fields.email,username:fields.username,password:fields.password,confirm_password:fields.confirmPassword,
+  });
+  f.respond(3,{});
+  await register;
+  f.app.auth('forgotPassword');
+  assert.match(f.element('#dialog-content').innerHTML,/data-code="reset_password"/);
+  const recover=f.app.submit({...fields,code:'fixture-code'});
+  await f.wait(5);
+  assert.match(f.calls[4].url,/\/auth\/reset-password$/);
+  assert.equal(JSON.parse(f.calls[4].options.body).code,'fixture-code');
+  f.respond(4,{});
+  await recover;
+  const legacy=f.app.refresh();
+  await f.finishRefresh(5);
+  await legacy;
+  assert.equal(f.app.state.registrationEmailVerificationRequired,true);
+  f.app.auth('register');
+  assert.match(f.element('#dialog-content').innerHTML,/id="registration-code">/);
+}, {guest:true});
+
+await test('home keeps the details CTA and rotates after rerender without a stale hover', async f => {
+  const markup=f.element('#main').innerHTML;
+  assert.doesNotMatch(markup,/<h2>学术商城<\/h2>/);
+  assert.match(markup,/<a class="primary details-link" href="#product\/[^\"]+">查看详情<\/a>/);
+  assert.equal(f.carouselTimers().length,1);
+  f.tickCarousel();
+  assert.equal(f.dots[1]['aria-pressed'],'true');
+  f.setHover(true);
+  f.element('#carousel').onmouseenter();
+  assert.equal(f.carouselTimers().length,0);
+  f.setHover(false);
+  f.app.render(); // A rerender can discard the previous element without dispatching mouseleave.
+  f.tickCarousel();
+  assert.equal(f.dots[2]['aria-pressed'],'true');
+  f.tickCarousel();
+  assert.equal(f.dots[0]['aria-pressed'],'true');
+  f.setReducedMotion(true);
+  assert.equal(f.carouselTimers().length,0);
+  f.setReducedMotion(false);
+  assert.equal(f.carouselTimers().length,1);
+  f.app.state.banners=[{id:'only',image:'Assets/journal.png',title:'Only'}];
+  f.app.render();
+  assert.match(f.element('#main').innerHTML,/id="carousel"/);
+  assert.doesNotMatch(f.element('#main').innerHTML,/data-banner=/);
+  assert.equal(f.carouselTimers().length,0);
+  f.app.state.banners=[];
+  f.app.render();
+  assert.doesNotMatch(f.element('#main').innerHTML,/id="carousel"/);
+  assert.equal(f.carouselTimers().length,0);
+}, {guest:true,carousel:true});
 
 console.log(`PASS ${passed} Web regression scenarios; no network or persistent browser state used.`);

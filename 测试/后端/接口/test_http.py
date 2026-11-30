@@ -31,7 +31,7 @@ class HTTPRegression(unittest.TestCase):
         go = os.environ.get('GO_BIN') or shutil.which('go')
         if not go:
             raise RuntimeError('Set GO_BIN to a working Go SDK; no tests were run.')
-        subprocess.run([go, 'build', '-trimpath', '-o', str(cls.binary), './cmd/server'], cwd=ROOT/'代码/后端/后端代码', check=True)
+        subprocess.run([go, 'build', '-trimpath', '-o', str(cls.binary), './cmd/server'], cwd=ROOT/'代码/项目代码/后端/后端代码', check=True)
         with contextlib.closing(socket.socket()) as sock:
             sock.bind(('127.0.0.1',0)); cls.port = sock.getsockname()[1]
         cls.base = f'http://127.0.0.1:{cls.port}/api/v1'
@@ -253,7 +253,7 @@ class HTTPRegression(unittest.TestCase):
         self.assertEqual(cancelled['status'], 'cancelled')
         self.req(path + '/actions', self.customer, {'action': 'pay', 'expected_version': cancelled['version'], 'channel': 'wechat'}, expected=409)
     def test_25_python_shop_repository_real_service_contract(self):
-        source = ROOT / '代码/前端/PC端/Python/Zhixu/src'
+        source = ROOT / '代码/项目代码/前端/PC端/Python/Zhixu/src'
         sys.path.insert(0, str(source))
         try:
             from zhixu.shop_repository import ShopRepository
@@ -308,7 +308,7 @@ class HTTPRegression(unittest.TestCase):
             hidden_body = {key: current[key] for key in ('title', 'image', 'target_url', 'sort_order')}
             hidden_body.update(active=False, expected_version=current['version'])
             self.req('/admin/banners/' + current['id'], self.admin, hidden_body, method='PUT')
-        picture = ROOT / '代码/后端/后端代码/internal/platform/BannerAssets/graduation.png'
+        picture = ROOT / '代码/项目代码/后端/后端代码/internal/platform/BannerAssets/graduation.png'
         body = {'title': '后台上传轮播', 'image': 'data:image/png;base64,' + base64.b64encode(picture.read_bytes()).decode(),
                 'target_url': 'https://example.org/course', 'active': True, 'sort_order': 0}
         key = str(uuid.uuid4())

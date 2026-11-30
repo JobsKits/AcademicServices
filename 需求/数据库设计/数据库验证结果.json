@@ -1,7 +1,7 @@
 {
   "model": "商城当前运行模型",
   "schema": 2,
-  "runtime_sql": "../../代码/后端/后端代码/Migrations/001_runtime.sql",
+  "runtime_sql": "../../代码/项目代码/后端/后端代码/Migrations/001_runtime.sql",
   "go_groups": {
     "passed": 52,
     "skipped": 1,

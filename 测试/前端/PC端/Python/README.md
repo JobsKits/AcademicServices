@@ -59,7 +59,7 @@ python3 './测试/前端/PC端/Python/live_smoke.py' \
 
 ## 四、<span id="native-artifacts">成品与验收边界</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-当前成品位于 `代码/前端/PC端/Python/Dist/2026.10.30 16-29-52/`，第一层的 `知序.app` 与 `知序.dmg` 为相对快捷入口。[**PyInstaller**](https://pyinstaller.org/) 将运行时、依赖、图标和许可文本一起打包，普通使用者不需要安装Python；清单中记录成品SHA256及对应源码摘要。
+当前成品位于 `代码/项目代码/前端/PC端/Python/Dist/2026.10.30 16-29-52/`，第一层的 `知序.app` 与 `知序.dmg` 为相对快捷入口。[**PyInstaller**](https://pyinstaller.org/) 将运行时、依赖、图标和许可文本一起打包，普通使用者不需要安装Python；清单中记录成品SHA256及对应源码摘要。
 
 尚未完成：Windows原生EXE生成与运行、Intel Mac本机打包、另一台Mac接收后运行、真实AirDrop与AppTranslocation环境、实际操作系统外观设置切换。Qt系统外观信号夹具只证明客户端订阅和手动主题优先级；独立复制检查只证明本机改名移动可运行，不能替代另一台电脑验收。
 

@@ -7,8 +7,8 @@ import net from 'node:net';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const root=path.resolve(here,'../../../..');
-const pc=path.join(root,'代码/前端/PC端');
-const backend=path.join(root,'代码/后端/后端代码');
+const pc=path.join(root,'代码/项目代码/前端/PC端');
+const backend=path.join(root,'代码/项目代码/后端/后端代码');
 const work=await mkdtemp(path.join(tmpdir(),'zhixu-native-contract-'));
 const run=(cmd,args,options={})=>new Promise((resolve,reject)=>{
   const process=spawn(cmd,args,{stdio:'inherit',...options});

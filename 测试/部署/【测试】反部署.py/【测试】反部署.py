@@ -8,6 +8,7 @@ import importlib.util
 import hashlib
 from pathlib import Path
 import pty
+import re
 import select
 import shutil
 import signal
@@ -79,7 +80,7 @@ class UndeploymentTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name).resolve()
         self.project = self.work / "改名工程 ! $ ` ' (测试)"
-        self.server = self.project / "代码/后端/后端代码"
+        self.server = self.project / "代码/项目代码/后端/后端代码"
         (self.server / "cmd/server").mkdir(parents=True)
         (self.server / "go.mod").write_text("module fixture\ngo 1.27\n", encoding="utf-8")
         self.deploy = self.project / "部署"
@@ -154,7 +155,7 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
         return {'FZF_BIN': str(selection), 'SELECTOR_COUNTER': str(self.tools / 'counter'),
                 'SELECTOR_CHOICES': '|'.join(choices), 'SELECTOR_EXIT': str(exit_code)}
 
-    def run_terminal(self, body, *, answers='\n\n', changes=None, shell='sh'):
+    def run_terminal(self, body, *, answers='\n\n\n', changes=None, shell='sh'):
         script = self.work / 'terminal-fixture.sh'
         script.write_text('set -eu\njobs_prompt_output() { "$@"; }\n. "$LIFECYCLE_HELPER"\n' + body + '\n', encoding='utf-8')
         master, slave = pty.openpty()
@@ -207,6 +208,11 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
                     if platform != 'MacOS':
                         self.assertEqual(block.count(other_confirmation), 1)
                         block = block.replace(other_confirmation, mac_confirmation)
+                        block = block.replace('for lc_role in wrapper server tunnel; do',
+                                              'for lc_role in wrapper server tunnel jobsim; do')
+                    if platform == 'MacOS' and not undeploy:
+                        self.assertIn('in wrapper|server|tunnel|jobsim)', block)
+                        block = block.replace('in wrapper|server|tunnel|jobsim)', 'in wrapper|server|tunnel)')
                     self.assertEqual(block, expected)
                     self.assertNotIn('公共组件/部署生命周期.sh', entry.read_text())
         for shell in ("sh", "bash", "zsh"):
@@ -350,8 +356,7 @@ lc_finalize''')
         self.create_deployment()
         before = self.inventory()
         for choices, exit_code in ((['cancel'], 0), ([''], 0), (['unknown'], 0),
-                                   (['backup\nclear'], 0), (['backup'], 2),
-                                   (['backup', 'cancel'], 0)):
+                                   (['apply\ncancel'], 0), (['apply'], 2)):
             with self.subTest(choices=choices, exit_code=exit_code):
                 (self.tools / 'counter').unlink(missing_ok=True)
                 code, output = self.run_terminal('lc_undeploy_main',
@@ -360,26 +365,26 @@ lc_finalize''')
                 self.assertEqual(self.inventory(), before)
                 self.assertFalse(self.backups.exists())
 
-    def test_14_mac_clear_requires_explicit_choice_and_enter_before_any_source_write(self):
+    def test_14_mac_requires_enter_before_undeploy_and_skip_preserves_data(self):
         self.baseline()
         self.create_deployment()
         before = self.inventory()
         shells = ['sh'] + (['zsh'] if shutil.which('zsh') else [])
         for shell in shells:
-            for answers in ('\n \n', '\nCLEAR\n', '\n\x04'):
+            for answers in ('\n保留\n \n', '\n保留\nCLEAR\n', '\n保留\n\x04'):
                 with self.subTest(shell=shell, answers=repr(answers)):
                     (self.tools / 'counter').unlink(missing_ok=True)
                     code, output = self.run_terminal('lc_undeploy_main', answers=answers,
-                                                    changes=self.selector(['clear', 'apply']), shell=shell)
+                                                    changes=self.selector(['apply']), shell=shell)
                     self.assertEqual(code, 130, output)
                     self.assertIn('直接回车复核授权并执行；其它输入取消', output)
                     self.assertEqual(self.inventory(), before)
                     self.assertFalse(self.backups.exists())
         (self.tools / 'counter').unlink(missing_ok=True)
-        code, output = self.run_terminal('lc_undeploy_main',
-                                        changes=self.selector(['clear', 'apply']), shell=shells[-1])
+        code, output = self.run_terminal('lc_undeploy_main', answers='\n \n\n',
+                                        changes=self.selector(['apply']), shell=shells[-1])
         self.assertEqual(code, 0, output)
-        self.assertFalse((self.server / 'data').exists())
+        self.assertEqual((self.server / 'data/state.json').read_text(), '{"fixture":"business-with-attachment"}\n')
         self.assertEqual((self.server / '.runtime/bin/server').read_text(), 'original-program\n')
         self.assertEqual(list(self.backups.glob('*/data/state.json')), [])
         self.assertTrue((self.server / '.deployment-state/posix/completed').is_file())
@@ -462,7 +467,7 @@ lc_backup_and_clear_data backup''')
         self.assertEqual((stage / 'data/state.json').read_bytes(), before)
         self.assertFalse((stage / 'check-tree/data').exists())
 
-    def test_20_mac_full_deployment_exit_then_backup_undeployment(self):
+    def test_20_mac_full_deployment_exit_then_undeployment_retains_data(self):
         if sys.platform != 'darwin':
             self.skipTest('MacOS lifecycle integration requires MacOS')
         location = ROOT / '测试/部署/【测试】部署双模式.py/【测试】部署双模式.py'
@@ -483,17 +488,15 @@ lc_backup_and_clear_data backup''')
         self.assertTrue((mode.root / '.deployment-state/posix/after.tsv').is_file())
         mode_helper = self.work / 'mode-extracted-lifecycle.sh'
         mode_helper.write_text(embedded_lifecycle(platform_entry(mode.deploy_root, 'MacOS', undeploy=True)), encoding='utf-8')
-        code, output = self.run_terminal('lc_undeploy_main', changes={
-            **self.selector(['backup', 'apply']),
+        code, output = self.run_terminal('lc_undeploy_main', answers='\n保留\n\n', changes={
+            **self.selector(['apply']),
             'SERVER_ROOT': str(mode.root.resolve()), 'DEPLOY_ROOT': str(mode.deploy_root.resolve()),
             'LIFECYCLE_HELPER': str(mode_helper), 'HOME': mode.env['HOME'], 'XDG_CACHE_HOME': mode.env['XDG_CACHE_HOME']})
         self.assertEqual(code, 0, output)
         self.assertEqual((mode.root / '.runtime/config.env').read_bytes(), config_before)
         self.assertFalse((mode.root / '.runtime/bin/server').exists())
-        self.assertFalse((mode.root / 'data').exists())
-        backups = list((mode.root.parent / '反部署备份').glob('*/data/state.json'))
-        self.assertEqual(len(backups), 1)
-        self.assertEqual(backups[0].read_text(), '{"fixture":"session-business"}\n')
+        self.assertEqual((mode.root / 'data/state.json').read_text(), '{"fixture":"session-business"}\n')
+        self.assertFalse((mode.root.parent / '反部署备份').exists())
         self.assertFalse((mode.root / '.deployment-state/operation-lock').exists())
 
     def test_21_finalize_seals_current_log_and_both_child_logs(self):
@@ -602,7 +605,7 @@ lc_finalize''', shell=shell, changes=changes, check=True)
         for platform in PLATFORMS:
             with self.subTest(platform=platform):
                 project = self.work / platform / '迁移 中文 空格 工程'
-                server = project / '代码/后端/后端代码'
+                server = project / '代码/项目代码/后端/后端代码'
                 state = server / '.deployment-state/posix'
                 state.mkdir(parents=True)
                 (server / 'go.mod').write_text('module fixture\ngo 1.27\n')
@@ -1069,6 +1072,98 @@ fi''', shell=shell, changes=changes)
                 self.assertEqual((server / 'data/state.json').read_bytes(), original['data/state.json'][0])
                 self.assertFalse((state.parent / 'operation-lock').exists())
 
+    def test_38_redeploy_archives_added_and_missing_empty_go_module_locks(self):
+        """旧 Go 模块缓存的空锁及其新增或缺失父目录可通过复核。"""
+        self.baseline()
+        download = self.server / '.tools/gomodcache/cache/download/github.com'
+        added = download / 'go-sql-driver/mysql/@v/v1.8.1.lock'
+        removed = download / 'retired/example/v2/@v/v2.4.5.lock'
+        removed.parent.mkdir(parents=True)
+        removed.touch()
+        self.create_deployment()
+        state = self.server / '.deployment-state/posix'
+        manifests = {name: ((state / name).read_bytes(), (state / name).stat().st_mtime_ns)
+                     for name in ('before.tsv', 'after.tsv')}
+        business = self.server / 'data/state.json'
+        original_data = business.read_bytes()
+        removed.unlink()
+        for folder in removed.parents:
+            if folder == download:
+                break
+            folder.rmdir()
+        added.parent.mkdir(parents=True)
+        added.touch()
+        added.chmod(0o644)
+        for shell in ('sh', 'bash', 'zsh'):
+            if not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell):
+                previous = set((state / 'redeploy-backups').glob('redeploy.*'))
+                self.run_shell("trap 'lc_release_lock' EXIT\nlc_begin\nlc_release_lock",
+                               shell=shell, check=True)
+                created = set((state / 'redeploy-backups').glob('redeploy.*')) - previous
+                self.assertEqual(len(created), 1)
+                archive = created.pop()
+                self.assertTrue((archive / 'verified').is_file())
+                for paths_file, lock in (('changes.tsv', added), ('missing.tsv', removed)):
+                    recorded = {row.split('\t', 3)[3] for row in (archive / paths_file).read_text().splitlines()}
+                    expected = {str(path.relative_to(self.server)) for path in (lock, *lock.parents)
+                                if download in path.parents}
+                    self.assertEqual(recorded, expected)
+                archived_lock = archive / 'files' / added.relative_to(self.server)
+                self.assertEqual(archived_lock.read_bytes(), b'')
+                self.assertEqual(archived_lock.stat().st_mode & 0o777, 0o644)
+                self.assertEqual(added.read_bytes(), b'')
+                self.assertFalse(removed.exists())
+                self.assertEqual(business.read_bytes(), original_data)
+                self.assertEqual({name: ((state / name).read_bytes(), (state / name).stat().st_mtime_ns)
+                                  for name in manifests}, manifests)
+                self.assertFalse((state.parent / 'operation-lock').exists())
+
+    def test_39_redeploy_rejects_other_go_module_cache_changes(self):
+        """即使有合法空锁，也继续拦截模块内容、无关目录、类型及权限变化。"""
+        self.baseline()
+        versions = self.server / '.tools/gomodcache/cache/download/github.com/go-sql-driver/mysql/@v'
+        versions.mkdir(parents=True)
+        lock = versions / 'v1.8.1.lock'
+        lock.touch()
+        lock.chmod(0o644)
+        versions.chmod(0o755)
+        self.create_deployment()
+        state = self.server / '.deployment-state/posix'
+        manifests = {name: (state / name).read_bytes() for name in ('before.tsv', 'after.tsv')}
+        outside = self.work / 'outside-module-cache'
+        outside.write_bytes(b'')
+        additional_lock = versions / 'v1.8.2.lock'
+        additional_lock.touch()
+        content_file = versions / 'v1.8.2.mod'
+        invalid_lock = versions / 'v1.8.lock'
+        unrelated_folder = versions.parent / 'unrelated'
+        cases = (
+            ('module-content', lambda: content_file.write_bytes(b'module original'), content_file.unlink),
+            ('invalid-version', invalid_lock.touch, invalid_lock.unlink),
+            ('unrelated-directory', unrelated_folder.mkdir, unrelated_folder.rmdir),
+            ('nonempty-lock', lambda: lock.write_bytes(b'not a Go lock'), lambda: lock.write_bytes(b'')),
+            ('lock-mode', lambda: lock.chmod(0o600), lambda: lock.chmod(0o644)),
+            ('directory-mode', lambda: versions.chmod(0o700), lambda: versions.chmod(0o755)),
+            ('directory-lock', lambda: (lock.unlink(), lock.mkdir()), lambda: (lock.rmdir(), lock.touch())),
+            ('symlink-lock', lambda: (lock.unlink(), lock.symlink_to(outside)),
+             lambda: (lock.unlink(), lock.touch())),
+        )
+        for name, change, restore in cases:
+            with self.subTest(change=name):
+                change()
+                try:
+                    result = self.run_shell("trap 'lc_release_lock' EXIT\nlc_begin")
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(list((state / 'redeploy-backups').glob('redeploy.*')))
+                    self.assertEqual({file: (state / file).read_bytes() for file in manifests}, manifests)
+                    self.assertEqual(outside.read_bytes(), b'')
+                    self.assertFalse((state.parent / 'operation-lock').exists())
+                finally:
+                    restore()
+                    lock.chmod(0o644)
+
     def test_33_finalize_empty_after_manifest_records_current_log(self):
         """空后态仍能封存第一条运行日志，第二输入不能被当成第一输入跳过。"""
         for shell in ('sh', 'bash', 'zsh'):
@@ -1138,6 +1233,225 @@ simulate_main
                 finally:
                     if link.is_symlink():
                         link.unlink()
+
+    def test_40_mac_reset_choice_shows_timed_preflight_before_menu(self):
+        """按 e 后可见真实资源复核进度，完成才打开归零菜单。"""
+        if sys.platform != 'darwin' or not shutil.which('zsh'):
+            self.skipTest('MacOS deployment progress integration requires MacOS and zsh')
+        self.baseline()
+        for index in range(48):
+            (self.server / '.tools/shared' / f'fixture-{index:02d}').write_text('既有资源\n')
+        reset_program = self.server / '.runtime/bin/server'
+        reset_program.write_text('''#!/bin/sh
+# 交互式归零当前部署的业务数据库 [fzf menu]
+case "$1" in
+  -reset-deployed-database)
+    printf '%s\\n' 'fixture: database reset menu'
+    exit "${FIXTURE_RESET_RESULT:-0}" ;;
+  *) exit 91 ;;
+esac
+''', encoding='utf-8')
+        reset_program.chmod(0o755)
+        self.run_shell('lc_begin\nlc_checkpoint\nlc_finalize', check=True)
+        entry = platform_entry(self.deploy, 'MacOS')
+        prefix = entry.read_text().rsplit('main "$@"', 1)[0]
+        entry.write_text(prefix + '''
+date() {
+  if [ "${1:-}" = +%s ]; then
+    local fixture_now
+    IFS= read -r fixture_now < "$FIXTURE_CLOCK"
+    printf '%s\\n' "$((fixture_now + 6))" > "$FIXTURE_CLOCK"
+    printf '%s\\n' "$fixture_now"
+  else
+    command date "$@"
+  fi
+}
+preselect_existing_mode() { return 0; }
+start_session_guard() {
+  printf '%s\\n' 'fixture: next deploy step'
+  exit 0
+}
+main "$@"
+''', encoding='utf-8')
+        clock = self.work / 'preflight-clock'
+        state = self.server / '.deployment-state/posix'
+        original = {name: (state / name).read_bytes() for name in ('before.tsv', 'after.tsv')}
+        business = self.server / 'data/state.json'
+        business_before = business.read_bytes()
+        stage = '部署预检｜核对上次部署资源｜'
+        acknowledgment = '已收到归零选择，先完成部署预检，再打开数据库归零菜单。'
+        opening = '部署预检完成，正在准备打开数据库归零菜单。'
+        reset_menu = 'fixture: database reset menu'
+        next_step = 'fixture: next deploy step'
+        cases = (
+            ('reset', '\ne\n', 0, False, 0),
+            ('cancel-reset', '\ne\n', 130, False, 130),
+            ('skip-reset', '\n\n', 0, False, 0),
+            ('reject-preflight', '\ne\n', 0, True, 1),
+        )
+        for name, answers, reset_code, reject, expected_code in cases:
+            with self.subTest(case=name):
+                if reject:
+                    (self.server / '.runtime/config.env').write_bytes(b'external-change')
+                clock.write_text('100\n', encoding='utf-8')
+                code, output = self.run_terminal('zsh "$FIXTURE_ENTRY" --standalone', answers=answers, changes={
+                    'FIXTURE_ENTRY': str(entry), 'FIXTURE_CLOCK': str(clock),
+                    'FIXTURE_RESET_RESULT': str(reset_code),
+                })
+                self.assertEqual(code, expected_code, output)
+                self.assertIn(stage + '开始', output)
+                pulses = list(re.finditer(re.escape(stage) + r'进行中，已用 (\d+)s（已核对 (\d+) 项）', output))
+                self.assertTrue(pulses, output)
+                self.assertGreaterEqual(int(pulses[0][1]), 5, output)
+                self.assertGreaterEqual(int(pulses[0][2]), 16, output)
+                self.assertLess(output.index(stage + '开始'), pulses[0].start(), output)
+                if 'e' in answers:
+                    self.assertIn(acknowledgment, output)
+                    self.assertLess(output.index(acknowledgment), output.index(stage + '开始'), output)
+                else:
+                    self.assertIn('已跳过数据库归零，正在进行部署预检。', output)
+                if reject:
+                    self.assertIn('部署前检查未通过', output)
+                    failed = re.search(re.escape(stage) + r'失败（退出码 1），用时 (\d+)s', output)
+                    self.assertIsNotNone(failed, output)
+                    self.assertLess(pulses[-1].end(), failed.start(), output)
+                    self.assertNotIn(opening, output)
+                    self.assertNotIn(reset_menu, output)
+                else:
+                    finished = re.search(re.escape(stage) + r'完成，用时 (\d+)s', output)
+                    self.assertIsNotNone(finished, output)
+                    self.assertLess(pulses[-1].end(), finished.start(), output)
+                    self.assertGreaterEqual(int(finished[1]), int(pulses[-1][1]), output)
+                    if 'e' in answers:
+                        self.assertIn(opening, output)
+                        self.assertIn(reset_menu, output)
+                        self.assertLess(finished.end(), output.index(opening), output)
+                        self.assertLess(output.index(opening), output.index(reset_menu), output)
+                    else:
+                        self.assertNotIn(reset_menu, output)
+                self.assertEqual(next_step in output, expected_code == 0, output)
+                self.assertEqual(business.read_bytes(), business_before)
+                self.assertEqual({file: (state / file).read_bytes() for file in original}, original)
+                self.assertFalse((state.parent / 'operation-lock').exists())
+                self.assertFalse((state.parent / 'restart-lock').exists())
+
+    def test_41_bulk_manifest_preserves_resource_rows_across_batches(self):
+        """分批读取不改变目录、内容摘要、权限与含特殊字符的路径。"""
+        self.baseline()
+        for index in range(72):
+            root = '.runtime/logs' if index % 2 == 0 else '.tools/shared'
+            file = self.server / root / f"文件 '{index:02d}' ! $.bin"
+            file.write_bytes(bytes([index]) * (index + 1))
+            file.chmod(0o600 | (index % 8))
+        expected = []
+        for root in (self.server / '.runtime', self.server / '.tools'):
+            for item in (root, *root.rglob('*')):
+                kind = 'D' if item.is_dir() else 'F'
+                digest = '-' if kind == 'D' else hashlib.sha256(item.read_bytes()).hexdigest()
+                mode = format(item.stat().st_mode & 0o7777, 'o')
+                expected.append(f'{kind}\t{digest}\t{mode}\t{item.relative_to(self.server)}\n'.encode())
+        manifest = self.work / 'inventory.tsv'
+        self.run_shell('lc_context\nlc_manifest "$SERVER_ROOT" "$FIXTURE_MANIFEST" ".runtime .tools"',
+                       check=True, changes={'FIXTURE_MANIFEST': str(manifest)})
+        self.assertEqual(manifest.read_bytes(), b''.join(sorted(expected)))
+        self.assertFalse(list(self.work.glob('inventory.tsv.*')))
+
+    def test_42_relocated_session_archives_only_registered_unsealed_outputs(self):
+        """迁移中的未封存会话只放行身份和旧绝对路径都匹配的产物。"""
+        self.baseline()
+        legacy = self.project / '代码/后端/后端代码'
+        legacy.parent.mkdir(parents=True)
+        self.server.rename(legacy)
+        self.run_shell('''lc_begin
+log="$SERVER_ROOT/.runtime/logs/deploy-20261129-172616-$$.log"
+qr="$SERVER_ROOT/.runtime/access-qr.SdS2B7"
+qr_bin="$SERVER_ROOT/.runtime/bin/deployqr"
+printf 'checkpoint log\\n' > "$log"
+printf 'fixture encoder\\n' > "$qr_bin"
+chmod 700 "$qr_bin"
+mkdir "$qr"
+lc_checkpoint
+session="$LC_STATE/sessions/session.SdS2B7"
+mkdir -p "$session"
+: > "$session/stopping"
+printf '%s\\n' "$log" > "$session/log-path"
+printf '%s\\n' "$log.quick-config" > "$session/quick-path"
+printf '%s\\n' "$qr" > "$session/qr-path"
+printf '%s\\n' "$qr_bin" > "$session/qr-bin"
+cp "$LC_STATE/processes/wrapper.pid" "$LC_STATE/processes/wrapper.identity" "$session/"
+sleep 10 &
+fixture_guard=$!
+printf '%s\\n' "$fixture_guard" > "$LC_STATE/processes/guard.pid"
+lc_identity "$fixture_guard" > "$LC_STATE/processes/guard.identity"
+kill -TERM "$fixture_guard"
+wait "$fixture_guard" 2>/dev/null || :
+cp "$LC_STATE/processes/guard.pid" "$LC_STATE/processes/guard.identity" "$session/"
+lc_release_lock''', check=True, changes={'SERVER_ROOT': str(legacy)})
+        legacy.rename(self.server)
+        self.assertFalse(legacy.exists())
+        state = self.server / '.deployment-state/posix'
+        receipt = state / 'sessions/session.SdS2B7'
+        log = Path((receipt / 'log-path').read_text().strip()).relative_to(legacy)
+        qr = Path((receipt / 'qr-path').read_text().strip()).relative_to(legacy)
+        original = {name: ((state / name).read_bytes(), (state / name).stat().st_mtime_ns)
+                    for name in ('before.tsv', 'after.tsv')}
+        data = self.server / 'data/state.json'
+        data_before = data.read_bytes()
+        contents = {
+            log: b'checkpoint log\nlate stopping log\n',
+            log.with_suffix('.log.server.log'): b'late server log\n',
+            **{qr / name: name.encode() for name in ('01.svg', '01.png', '02.svg', '02.png', 'display.log', 'index.html')},
+        }
+        for path, payload in contents.items():
+            (self.server / path).write_bytes(payload)
+            (self.server / path).chmod(0o600)
+        try_preflight = "trap 'lc_release_lock' EXIT\nlc_begin\nlc_release_lock"
+        unregistered = self.server / qr / 'unregistered.svg'
+        config = self.server / '.runtime/config.env'
+        original_config = config.read_bytes()
+        for name, change, restore in (
+            ('unregistered QR', unregistered.touch, unregistered.unlink),
+            ('configuration change', lambda: config.write_bytes(b'changed'), lambda: config.write_bytes(original_config)),
+            ('missing session marker', (receipt / 'stopping').unlink, (receipt / 'stopping').touch),
+        ):
+            with self.subTest(case=name):
+                change()
+                try:
+                    result = self.run_shell(try_preflight, shell='zsh')
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn('部署前检查未通过', result.stderr)
+                    self.assertFalse(list((state / 'redeploy-backups').glob('redeploy.*')))
+                    self.assertEqual({file: ((state / file).read_bytes(), (state / file).stat().st_mtime_ns)
+                                      for file in original}, original)
+                finally:
+                    restore()
+        program = self.server / '.runtime/bin/server'
+        original_program = program.read_bytes()
+        rebuilt_program = b'new server binary awaiting ordinary checkpoint\n'
+        program.write_bytes(rebuilt_program)
+        self.run_shell(try_preflight, shell='zsh', check=True)
+        (archive,) = (state / 'redeploy-backups').glob('redeploy.*')
+        self.assertTrue((archive / 'verified').is_file())
+        changes = {Path(row.split('\t', 3)[3]) for row in (archive / 'changes.tsv').read_text().splitlines()}
+        self.assertEqual(changes, contents.keys() | {program.relative_to(self.server)})
+        recovered_rows = (archive / 'recovered.tsv').read_bytes().splitlines(keepends=True)
+        self.assertEqual({Path(row.decode().split('\t', 3)[3].rstrip('\n')) for row in recovered_rows}, contents.keys())
+        self.assertEqual((archive / 'previous-after.tsv').read_bytes(), original['after.tsv'][0])
+        self.assertEqual({path: (archive / 'files' / path).read_bytes() for path in contents}, contents)
+        self.assertEqual((archive / 'files' / program.relative_to(self.server)).read_bytes(), rebuilt_program)
+        recovered = (state / 'after.tsv').read_bytes()
+        expected = {row.rsplit(b'\t', 1)[1]: row for row in original['after.tsv'][0].splitlines(keepends=True)}
+        expected.update({row.rsplit(b'\t', 1)[1]: row for row in recovered_rows})
+        self.assertEqual(recovered, b''.join(sorted(expected.values())))
+        before = state / 'before.tsv'
+        self.assertEqual((before.read_bytes(), before.stat().st_mtime_ns), original['before.tsv'])
+        program.write_bytes(original_program)
+        self.run_shell(try_preflight, shell='zsh', check=True)
+        self.assertEqual(list((state / 'redeploy-backups').glob('redeploy.*')), [archive])
+        self.assertEqual((state / 'after.tsv').read_bytes(), recovered)
+        self.assertEqual({path: (self.server / path).read_bytes() for path in contents}, contents)
+        self.assertEqual(data.read_bytes(), data_before)
+        self.assertFalse((state.parent / 'operation-lock').exists())
 
     def test_22_mac_unwrapped_failure_finalizes_and_releases_lock(self):
         if sys.platform != 'darwin':

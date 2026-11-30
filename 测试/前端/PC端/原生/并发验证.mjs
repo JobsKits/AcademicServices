@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 if (process.platform !== 'darwin') throw new Error('This Swift/AppKit store fixture requires MacOS and Xcode Command Line Tools.');
 const here = path.dirname(fileURLToPath(import.meta.url));
-const pc = path.resolve(here, '../../../../代码/前端/PC端');
+const pc = path.resolve(here, '../../../../代码/项目代码/前端/PC端');
 const work = await mkdtemp(path.join(tmpdir(), 'zhixu-store-concurrency-'));
 const contents = path.join(work, 'StoreConcurrency.app/Contents');
 await mkdir(path.join(contents, 'MacOS'), { recursive: true });

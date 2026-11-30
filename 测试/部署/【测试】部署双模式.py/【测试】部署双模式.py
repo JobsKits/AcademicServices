@@ -26,13 +26,15 @@ class ModeTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='知序 双模式 测试 ')
         # MacOS框架Python的启动器会二次exec；假工具直接使用已运行解释器，保持登记身份稳定。
         self.python_bin = subprocess.check_output(['ps', '-p', str(os.getpid()), '-o', 'comm='], text=True).strip()
-        self.code_root = Path(self.temp.name) / '中文 空格 工程/代码'
+        self.code_root = Path(self.temp.name) / '中文 空格 工程/代码/项目代码'
         self.root = self.code_root / '后端/后端代码'
         self.root.mkdir(parents=True)
-        self.deploy_root = self.code_root.parent / '部署'
+        self.deploy_root = self.code_root.parent.parent / '部署'
         shutil.copytree(DEPLOY, self.deploy_root)
         (self.root / 'cmd/server').mkdir(parents=True)
         (self.root / 'go.mod').write_text('module fixture\ngo 1.27\n')
+        (self.root / 'admin-web').mkdir()
+        (self.root / 'admin-web/index.html').write_text('<title>管理端测试页</title>')
         (self.root / '.runtime').mkdir()
         self.port = self.free_port()
         (self.root / '.runtime/config.env').write_text(
@@ -56,6 +58,14 @@ print(os.environ.get('FIXTURE_WIFI_ADDRESS', '192.168.77.42'))
         self.write_tool('curl', """
 import os, sys, urllib.parse
 args = sys.argv[1:]
+public_health = {'https://academic-fixture.trycloudflare.com/healthz',
+                 'https://fixture-changed.trycloudflare.com/healthz'}
+if args and args[-1] in public_health:
+    expected = ['--disable', '--fail', '--silent', '--output', '/dev/null',
+                '--max-time', '2', '--write-out', '%{http_code}', args[-1]]
+    assert args == expected, args
+    print('200', end='')
+    sys.exit(0)
 for arg in args:
     if arg.startswith('https://192.168.77.42:'):
         address = urllib.parse.urlsplit(arg)
@@ -77,7 +87,9 @@ if '--help' in sys.argv: print('--height --accept-nth'); sys.exit(0)
 sys.stdin.read()
 with open(os.environ['CALLS'], 'a') as f: f.write('fzf:' + json.dumps([os.environ.get('FZF_DEFAULT_OPTS'), os.environ.get('FZF_DEFAULT_OPTS_FILE')]) + '\\n')
 mode = os.environ.get('FZF_OUT', 'local')
-if any(arg.startswith('--prompt=调试访问范围') for arg in sys.argv):
+if any(arg.startswith('--prompt=浏览器访问') for arg in sys.argv):
+    print('skip')
+elif any(arg.startswith('--prompt=调试访问范围') for arg in sys.argv):
     print(mode)
 elif mode in ('integration-private', 'integration-lan'):
     print('debug')
@@ -240,7 +252,7 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
         target.write_text('#!' + self.python_bin + '\n' + source)
         target.chmod(0o755)
 
-    def start(self, mode='local', *, controlling_terminal=False, terminal_parent=False, initial_input=b'\n\n', standalone=True, **changes):
+    def start(self, mode='local', *, controlling_terminal=False, terminal_parent=False, initial_input=b'\n\n\n', standalone=True, **changes):
         master, slave = pty.openpty()
         self.master = master
         env = {**self.env, 'FZF_OUT': mode, **changes}
@@ -266,7 +278,7 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
         self.sessions.append((self.process, master))
         return self.process
 
-    def read_until(self, text=None, timeout=90):
+    def read_until(self, text=None, timeout=90, *, occurrences=1):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             ready, _, _ = select.select([self.master], [], [], .1)
@@ -274,7 +286,7 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
                 try: data = os.read(self.master, 65536)
                 except OSError: data = b''
                 if data: self.output += data.decode('utf-8', errors='replace')
-            if text and text in self.output: return
+            if text and self.output.count(text) >= occurrences: return
             if self.process.poll() is not None:
                 if not text: return
                 break
@@ -357,8 +369,8 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
     def install_jobsim_fixture(self):
         repo = Path(self.temp.name) / 'JobsIM 独立中文 (副本)'
         launcher = repo / '部署/MacOS/Deployment/【MacOS】部署JobsIM.command/【MacOS】部署JobsIM.command'
-        module = repo / '代码/后端/Go/go.mod'
-        widget = repo / '代码/前端/Web/Public/JobsIMHostChat.js'
+        module = repo / '代码/项目代码/后端/Go/go.mod'
+        widget = repo / '代码/项目代码/前端/Web/Public/JobsIMHostChat.js'
         for resource in (launcher, module, widget):
             resource.parent.mkdir(parents=True)
         module.write_text('module jobsim/backend\n')
@@ -414,19 +426,53 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         launcher.chmod(0o755)
         return repo
 
-    def test_jobsim_empty_project_path_leaves_existing_config_and_processes(self):
+    def test_jobsim_empty_and_invalid_paths_retry_before_accepting_valid_project(self):
+        jobsim = self.install_jobsim_fixture().resolve()
         before = (self.root / '.runtime/config.env').read_bytes()
-        self.start(standalone=False)
-        self.read_until(timeout=10)
-        self.assertEqual(self.process.returncode, 130, self.output)
-        self.assertIn('从 Finder 拖入独立 JobsIM 项目根目录', self.output)
+        prompt = '从 Finder 拖入独立 JobsIM 项目根目录'
+        self.start(standalone=False, initial_input=b'\n', NO_COLOR='1')
+        self.read_until(prompt, timeout=10)
+        os.write(self.master, b'\n')
+        self.read_until(prompt, timeout=10, occurrences=2)
+        os.write(self.master, (str(self.code_root.parent) + '\n').encode())
+        self.read_until(prompt, timeout=10, occurrences=3)
+        self.assertIsNone(self.process.poll(), self.output)
+        self.assertIn('目录未通过 JobsIM 项目检查', self.output)
+        self.assertNotIn('已识别 JobsIM 工程', self.output)
         self.assertEqual(self.calls.read_text(), '')
         self.assertEqual((self.root / '.runtime/config.env').read_bytes(), before)
         self.assertFalse((self.root / '.deployment-state').exists())
 
+        os.write(self.master, (shlex.quote(str(jobsim)) + '\n').encode())
+        self.read_until('部署前数据库归零', timeout=10)
+        self.assertIn('已识别 JobsIM 工程：' + str(jobsim), self.output)
+        os.write(self.master, b'\x04')
+        self.read_until(timeout=10)
+        self.assertEqual(self.process.returncode, 130, self.output)
+        self.assertEqual(self.calls.read_text(), '')
+        self.assertEqual((self.root / '.runtime/config.env').read_bytes(), before)
+        self.assertFalse((self.root / '.deployment-state').exists())
+
+    def test_jobsim_path_retry_keeps_eof_and_interrupt_cancellation(self):
+        before = (self.root / '.runtime/config.env').read_bytes()
+        prompt = '从 Finder 拖入独立 JobsIM 项目根目录'
+        for key, expected in ((b'\x04', (130,)), (b'\x03', (130, -signal.SIGINT))):
+            with self.subTest(key=key):
+                self.output = ''
+                self.start(standalone=False, controlling_terminal=True, initial_input=b'\n\n', NO_COLOR='1')
+                self.read_until(prompt, timeout=10, occurrences=2)
+                os.write(self.master, key)
+                self.read_until(timeout=10)
+                self.assertIn(self.process.returncode, expected, self.output)
+                self.assertNotIn('部署前数据库归零', self.output)
+                self.assertEqual(self.calls.read_text(), '')
+                self.assertEqual((self.root / '.runtime/config.env').read_bytes(), before)
+                self.assertFalse((self.root / '.deployment-state').exists())
+                self.close_master()
+
     def test_jobsim_online_rejects_non_https_before_build(self):
         jobsim = self.install_jobsim_fixture()
-        initial_input = ('\n' + str(jobsim) + '\n').encode()
+        initial_input = ('\n' + str(jobsim) + '\n\n').encode()
         self.start('online', standalone=False, initial_input=initial_input, JOBS_IM_BASE_URL='http://127.0.0.1:8443')
         self.read_until(timeout=10)
         self.assertNotEqual(self.process.returncode, 0, self.output)
@@ -439,7 +485,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         temporary = Path(self.temp.name) / 'private states'
         temporary.mkdir()
         before = (self.root / '.runtime/config.env').read_bytes()
-        initial_input = ('\n' + shlex.quote(str(jobsim)) + '\n').encode()
+        initial_input = ('\n' + shlex.quote(str(jobsim)) + '\n\n').encode()
         self.start('integration-private', standalone=False, initial_input=initial_input,
                    TMPDIR=str(temporary), ACADEMIC_DEBUG_PORT=str(self.port))
         self.read_until('仅本机／模拟器｜API_BASE_URL', timeout=30)
@@ -579,6 +625,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         self.assertIn('编译阶段｜后端｜进行中，已用', self.output)
         self.assertIn('编译阶段｜后端｜完成，用时', self.output)
         self.assertIn(f'https://127.0.0.1:{self.port}/client/', self.output)
+        self.assertIn(f'https://127.0.0.1:{self.port}/admin/', self.output)
         self.assertIn(f'https://127.0.0.1:{self.port}/api/v1', self.output)
         self.assertNotIn('cloudflared', self.calls.read_text())
         self.assertNotIn('二维码工具', self.output)

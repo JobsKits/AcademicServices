@@ -441,13 +441,64 @@ DEBUG_TLS_DIRECTORY=""
 DEBUG_TLS_TEMP=""
 OWN_SERVER_PID=""
 OWN_TUNNEL_PID=""
+BROWSER_SELECTOR_PID=''
+BROWSER_SELECTOR_DIR=''
+BROWSER_SELECTOR_MODE=''
 # BEGIN JOBS DEPLOYMENT LIFECYCLE
 # 输出当前结果；经确认后的反部署同时留下纯文本审计。
 lc_message() {
-  printf '%s\n' "$*" >&2
+  local lc_green=0
+  if [ "${1:-}" = --success ]; then
+    shift
+    if [ -t 2 ] && command -v jobs_prompt_color_ready >/dev/null && jobs_prompt_color_ready; then lc_green=1; fi
+  fi
+  if [ "$lc_green" = 1 ]; then
+    printf '\033[32m%s\033[0m\n' "$*" >&2
+  else
+    printf '%s\n' "$*" >&2
+  fi
   if [ "${LC_AUDIT_ACTIVE:-0}" = 1 ]; then
     printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LC_STATE/operations.log" || return 1
   fi
+}
+# 日志就绪后同步记录封存阶段，预检仍走原有终端通道。
+lc_stage_message() {
+  if [ "$lc_stage_group" != '部署预检' ] && [ -n "${LOG_FILE:-}" ] &&
+     [ -f "$LOG_FILE" ] && [ ! -L "$LOG_FILE" ] && command -v log_success >/dev/null; then
+    if [ "$1" = --success ]; then shift; log_success "$@"; else log "$@"; fi
+  else
+    lc_message "$@"
+  fi
+}
+# 按阶段报告耗时，保留原操作的退出状态。
+lc_run_stage() {
+  local lc_stage_group="$1" lc_preflight_stage="$2" lc_preflight_start lc_preflight_now lc_preflight_duration=''
+  local lc_preflight_count=0 lc_preflight_next=5 lc_preflight_code=0
+  shift 2
+  lc_preflight_start="$(date +%s)" || lc_preflight_start=''
+  lc_stage_message "${lc_stage_group}｜${lc_preflight_stage}｜开始" || :
+  "$@" || lc_preflight_code=$?
+  if [ -n "$lc_preflight_start" ] && lc_preflight_now="$(date +%s)"; then
+    lc_preflight_duration="，用时 $((lc_preflight_now - lc_preflight_start))s"
+  fi
+  if [ "$lc_preflight_code" -eq 0 ]; then
+    lc_stage_message --success "${lc_stage_group}｜${lc_preflight_stage}｜完成${lc_preflight_duration}" || :
+  else
+    lc_stage_message "${lc_stage_group}｜${lc_preflight_stage}｜失败（退出码 ${lc_preflight_code}）${lc_preflight_duration}" || :
+  fi
+  return "$lc_preflight_code"
+}
+# 批量读取时稀疏采样时钟，避免为每个文件多启动一个进程。
+lc_preflight_item_done() {
+  [ -n "${lc_preflight_start:-}" ] || return 0
+  lc_preflight_count=$((lc_preflight_count + 1))
+  [ "$((lc_preflight_count % 16))" -eq 0 ] || return 0
+  local lc_preflight_now lc_preflight_elapsed
+  lc_preflight_now="$(date +%s)" || return 0
+  lc_preflight_elapsed=$((lc_preflight_now - lc_preflight_start))
+  [ "$lc_preflight_elapsed" -ge "$lc_preflight_next" ] || return 0
+  lc_preflight_next=$((lc_preflight_elapsed + 5))
+  lc_stage_message "${lc_stage_group}｜${lc_preflight_stage}｜进行中，已用 ${lc_preflight_elapsed}s（已核对 $lc_preflight_count 项）" || :
 }
 # 明确返回未完成，不把保留项当作恢复成功。
 lc_error() { lc_message "反部署未完成：$*"; return 1; }
@@ -517,6 +568,71 @@ lc_safe_relative() {
   case "$1" in .runtime|.runtime/*|.tools|.tools/*|data|data/*) ;; *) return 1;; esac
   case "/$1/" in */../*|*/./*|*"$LC_TAB"*|*"$LC_NL"*) return 1;; esac
 }
+# 一批路径只启动一次权限读取与摘要工具，按工具输入顺序保留原清单格式。
+lc_manifest_batch() {
+  local lc_full lc_rel lc_kind lc_mode_value lc_digest lc_hash_row lc_hash_value
+  : > "$lc_batch_work/files" || return 1
+  for lc_full do
+    lc_rel="${lc_full#"$lc_base/"}"
+    lc_safe_relative "$lc_rel" || { lc_error '发现不可安全记录的路径。'; return 1; }
+    [ ! -L "$lc_full" ] || { lc_error "保留符号链接：$lc_rel"; return 1; }
+    if [ -d "$lc_full" ]; then lc_kind=D
+    elif [ -f "$lc_full" ]; then
+      lc_kind=F
+      printf '%s\0' "$lc_full" >> "$lc_batch_work/files" || return 1
+    else lc_error "保留特殊文件：$lc_rel"; return 1; fi
+    printf '%s\n' "$lc_kind" || return 1
+  done > "$lc_batch_work/kinds" || return 1
+  printf '%s\0' "$@" | xargs -0 stat "$lc_batch_stat_arg" "$lc_batch_stat_format" > "$lc_batch_work/modes" || return 1
+  : > "$lc_batch_work/hashes" || return 1
+  if [ -s "$lc_batch_work/files" ]; then
+    case "$lc_batch_hash" in
+      sha256sum) xargs -0 sha256sum < "$lc_batch_work/files" > "$lc_batch_work/hashes" || return 1;;
+      shasum) xargs -0 shasum -a 256 < "$lc_batch_work/files" > "$lc_batch_work/hashes" || return 1;;
+      sha256) xargs -0 sha256 -q < "$lc_batch_work/files" > "$lc_batch_work/hashes" || return 1;;
+    esac
+  fi
+  # 清单单独写入文件描述符，进度仍输出到终端和部署日志。
+  for lc_full do
+    lc_rel="${lc_full#"$lc_base/"}"
+    IFS= read -r lc_kind <&3 && IFS= read -r lc_mode_value <&4 || return 1
+    case "$lc_mode_value" in ''|*[!0-7]*) return 1;; esac
+    [ ! -L "$lc_full" ] || { lc_error "保留符号链接：$lc_rel"; return 1; }
+    if [ "$lc_kind" = D ]; then
+      [ -d "$lc_full" ] || { lc_error "扫描期间对象类型变化：$lc_rel"; return 1; }
+      lc_digest=-
+    else
+      [ -f "$lc_full" ] || { lc_error "扫描期间对象类型变化：$lc_rel"; return 1; }
+      IFS= read -r lc_hash_row <&5 || return 1
+      lc_digest="${lc_hash_row%% *}"
+      lc_hash_value="${lc_digest#\\}"
+      [ "${#lc_hash_value}" -eq 64 ] || return 1
+      case "$lc_hash_value" in *[!0-9a-f]*) return 1;; esac
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$lc_kind" "$lc_digest" "$lc_mode_value" "$lc_rel" >&6 || return 1
+    lc_preflight_item_done
+  done 3< "$lc_batch_work/kinds" 4< "$lc_batch_work/modes" 5< "$lc_batch_work/hashes" 6>> "$lc_output"
+}
+# 限制单批大小，让扫描过程继续回报已核对项数，并回收本轮临时文件。
+lc_manifest_bulk() (
+  local lc_batch_scan="$1" lc_batch_work lc_batch_stat_arg lc_batch_stat_format lc_batch_hash lc_full
+  lc_batch_work="$(mktemp -d "$lc_output.batch.XXXXXX")" || return 1
+  trap 'rm -f -- "$lc_batch_work/kinds" "$lc_batch_work/files" "$lc_batch_work/modes" "$lc_batch_work/hashes"; rmdir -- "$lc_batch_work"' EXIT
+  if stat -c '%a' "$lc_base" >/dev/null 2>&1; then lc_batch_stat_arg=-c; lc_batch_stat_format='%a'
+  else lc_batch_stat_arg=-f; lc_batch_stat_format='%Lp'; fi
+  if command -v sha256sum >/dev/null 2>&1; then lc_batch_hash=sha256sum
+  elif command -v shasum >/dev/null 2>&1; then lc_batch_hash=shasum
+  else lc_batch_hash=sha256; fi
+  set --
+  while IFS= read -r lc_full; do
+    set -- "$@" "$lc_full"
+    if [ "$#" -eq 64 ]; then
+      lc_manifest_batch "$@" || return 1
+      set --
+    fi
+  done < "$lc_batch_scan"
+  [ "$#" -eq 0 ] || lc_manifest_batch "$@"
+)
 # 清单按单个文件保存内容摘要与模式；目录仅记录模式，不追踪时间戳。
 lc_manifest() {
   local lc_base="$1" lc_output="$2" lc_scope="$3" lc_scan lc_full lc_rel lc_parent lc_kind lc_digest
@@ -548,15 +664,20 @@ lc_manifest() {
   if [ "$lc_scope" = runtime-selected ]; then
     LC_ALL=C sort -u "$lc_scan" -o "$lc_scan" || return 1
   fi
-  while IFS= read -r lc_full; do
-    lc_rel="${lc_full#"$lc_base/"}"
-    lc_safe_relative "$lc_rel" || { lc_error '发现不可安全记录的路径。'; return 1; }
-    [ ! -L "$lc_full" ] || { lc_error "保留符号链接：$lc_rel"; return 1; }
-    if [ -d "$lc_full" ]; then lc_kind=D; lc_digest=-
-    elif [ -f "$lc_full" ]; then lc_kind=F; lc_digest="$(lc_hash "$lc_full")" || return 1
-    else lc_error "保留特殊文件：$lc_rel"; return 1; fi
-    printf '%s\t%s\t%s\t%s\n' "$lc_kind" "$lc_digest" "$(lc_mode "$lc_full")" "$lc_rel" >> "$lc_output" || return 1
-  done < "$lc_scan"
+  if [ "$lc_scope" = '.runtime .tools' ]; then
+    lc_manifest_bulk "$lc_scan" || return 1
+  else
+    while IFS= read -r lc_full; do
+      lc_rel="${lc_full#"$lc_base/"}"
+      lc_safe_relative "$lc_rel" || { lc_error '发现不可安全记录的路径。'; return 1; }
+      [ ! -L "$lc_full" ] || { lc_error "保留符号链接：$lc_rel"; return 1; }
+      if [ -d "$lc_full" ]; then lc_kind=D; lc_digest=-
+      elif [ -f "$lc_full" ]; then lc_kind=F; lc_digest="$(lc_hash "$lc_full")" || return 1
+      else lc_error "保留特殊文件：$lc_rel"; return 1; fi
+      printf '%s\t%s\t%s\t%s\n' "$lc_kind" "$lc_digest" "$(lc_mode "$lc_full")" "$lc_rel" >> "$lc_output" || return 1
+      lc_preflight_item_done
+    done < "$lc_scan"
+  fi
   LC_ALL=C sort "$lc_output" -o "$lc_output" || return 1
   rm -f "$lc_scan"
 }
@@ -572,6 +693,7 @@ lc_copy_originals() {
       cp -p "$SERVER_ROOT/$lc_rel" "$LC_STATE/originals/$lc_rel" || return 1
       [ "$(lc_hash "$LC_STATE/originals/$lc_rel")" = "$lc_digest" ] || return 1
     fi
+    lc_preflight_item_done
   done < "$LC_STATE/before.tsv"
 }
 # 在启动后立即登记实际进程身份。
@@ -618,10 +740,12 @@ lc_redeploy_matches() {
     END { exit(different || current!=count) }
   ' "$1" "$2"
 }
-# 只接纳已登记程序和标准 Go 构建缓存的变化，未知对象继续阻断。
+# 只接纳可核验的部署产物、程序与 Go 缓存，未知对象继续阻断。
 lc_generated_manifest_changes() {
   : > "$3" && : > "$4" || return 1
-  LC_ALL=C awk -F '\t' -v changes="$3" -v missing="$4" -v check_only="${5:-0}" '
+  if [ -n "${8:-}" ]; then : > "$8" || return 1; fi
+  LC_ALL=C awk -F '\t' -v changes="$3" -v missing="$4" -v check_only="${5:-0}" \
+    -v moved_log="${6:-}" -v moved_qr="${7:-}" -v recovered="${8:-}" '
     function cache_row(row, fields, parts, count, name) {
       split(row,fields,"\t")
       count=split(fields[4],parts,"/")
@@ -634,6 +758,16 @@ lc_generated_manifest_changes() {
       return length(name)==66 && substr(name,1,64) ~ /^[0-9a-f]+$/ &&
         substr(name,65) ~ /^-[ad]$/ && substr(name,1,2)==parts[3]
     }
+    # 旧模块缓存只接受空版本锁，并用该快照的锁文件证明新增或缺失目录的归属。
+    function record_module_lock(side, path, digest) {
+      if (digest!="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") return
+      if (path !~ /^\.tools\/gomodcache\/cache\/download\/[a-z0-9][a-z0-9.-]*\.[a-z0-9][a-z0-9.-]*(\/([a-z0-9_.~-]|![a-z])+)*\/@v\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([a-z0-9-]|![a-z])+(\.([a-z0-9-]|![a-z])+)*)?(\+incompatible)?\.lock$/) return
+      module_locks[side,path]="F"
+      while (path!=".tools/gomodcache") {
+        sub("/[^/]+$", "", path)
+        module_locks[side,path]="D"
+      }
+    }
     function generated(path, row, fields) {
       if (row=="") return 1
       split(row,fields,"\t")
@@ -643,9 +777,24 @@ lc_generated_manifest_changes() {
         return cache_row(row)
       return 0
     }
-    function difference(path, fields) {
+    function migrated_runtime(path, old_row, new_row, member) {
+      if (moved_log=="" || moved_qr=="") return 0
+      if (!(moved_log in previous) || !(moved_qr in previous)) return 0
+      if (previous[moved_log] !~ /^F\t[0-9a-f]+\t600\t/) return 0
+      if (previous[moved_qr] != "D\t-\t700\t" moved_qr) return 0
+      if (new_row !~ /^F\t[0-9a-f]+\t600\t/ || (old_row!="" && old_row !~ /^F\t[0-9a-f]+\t600\t/)) return 0
+      if (path==moved_log || path==moved_log ".server.log" || path==moved_log ".tunnel.log") return 1
+      if (index(path,moved_qr "/")!=1) return 0
+      member=substr(path,length(moved_qr)+2)
+      return member ~ /^(0[12]\.(png|svg)|display\.log|index\.html)$/
+    }
+    function difference(path, module_lock_delta, migrated_delta) {
       if (previous[path]==current[path]) return
-      if (!generated(path,previous[path]) || !generated(path,current[path])) {
+      migrated_delta=migrated_runtime(path,previous[path],current[path])
+      module_lock_delta = (previous[path]=="" && ((2,path) in module_locks) && substr(current[path],1,1)==module_locks[2,path]) ||
+        (current[path]=="" && ((1,path) in module_locks) && substr(previous[path],1,1)==module_locks[1,path])
+      if (!module_lock_delta && !migrated_delta &&
+          (!generated(path,previous[path]) || !generated(path,current[path]))) {
         if (++invalid<=10) print "保留未授权变化：" path > "/dev/stderr"
         return
       }
@@ -654,6 +803,7 @@ lc_generated_manifest_changes() {
       }
       if (current[path]!="") print current[path] >> changes
       else print previous[path] >> missing
+      if (migrated_delta && recovered!="") print current[path] >> recovered
     }
     NF==4 && $1=="F" && $4 ~ /(^|\/)\.DS_Store$/ { next }
     {
@@ -661,7 +811,10 @@ lc_generated_manifest_changes() {
       if (($4==".tools/gobuildcache" || index($4,".tools/gobuildcache/")==1) && !cache_row($0)) {
         invalid++; print "保留非标准构建缓存对象：" $4 > "/dev/stderr"
       }
-      if (FILENAME==ARGV[1]) previous[$4]=$0
+      side=(FILENAME==ARGV[1] ? 1 : 2)
+      if (check_only!=1 && $1=="F" && index($4,".tools/gomodcache/cache/download/")==1)
+        record_module_lock(side,$4,$2)
+      if (side==1) previous[$4]=$0
       else current[$4]=$0
     }
     END {
@@ -672,11 +825,64 @@ lc_generated_manifest_changes() {
     }
   ' "$1" "$2"
 }
+# 后端目录迁移后，凭最新已退出会话的回执定位未封存的运行产物。
+lc_migrated_session_paths() {
+  [ "${PLATFORM_ID:-}" = MacOS ] || return 0
+  case "$SERVER_ROOT" in */代码/项目代码/后端/后端代码) ;; *) return 0;; esac
+  local lc_old_root lc_sessions lc_session lc_record lc_role lc_pid lc_wrapper_pid='' lc_log lc_qr lc_candidate=''
+  lc_old_root="${SERVER_ROOT%/代码/项目代码/后端/后端代码}/代码/后端/后端代码"
+  [ ! -e "$lc_old_root" ] && [ ! -L "$lc_old_root" ] || return 0
+  [ -d "$LC_STATE/sessions" ] && [ ! -L "$LC_STATE/sessions" ] && [ ! -L "$LC_STATE/processes" ] || return 0
+  for lc_role in wrapper guard; do
+    for lc_record in "$LC_STATE/processes/$lc_role.pid" "$LC_STATE/processes/$lc_role.identity"; do
+      [ -f "$lc_record" ] && [ ! -L "$lc_record" ] && [ -s "$lc_record" ] || return 0
+    done
+    lc_pid="$(cat "$LC_STATE/processes/$lc_role.pid")" || return 0
+    case "$lc_pid" in ''|0*|1|*[!0-9]*) return 0;; esac
+    [ -z "$(lc_identity "$lc_pid" || true)" ] || return 0
+    if [ "$lc_role" = wrapper ]; then lc_wrapper_pid="$lc_pid"; fi
+  done
+  lc_sessions="$(find "$LC_STATE/sessions" -mindepth 1 -maxdepth 1 -type d -name 'session.??????' -print)" || return 0
+  [ -n "$lc_sessions" ] || return 0
+  while IFS= read -r lc_session; do
+    case "$lc_session" in "$LC_STATE"/sessions/session.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]) ;; *) continue;; esac
+    [ -d "$lc_session" ] && [ ! -L "$lc_session" ] || continue
+    [ ! -e "$lc_session/closed" ] && [ ! -L "$lc_session/closed" ] || continue
+    for lc_record in stopping wrapper.pid wrapper.identity guard.pid guard.identity log-path qr-path qr-bin; do
+      [ -f "$lc_session/$lc_record" ] && [ ! -L "$lc_session/$lc_record" ] || continue 2
+    done
+    for lc_record in wrapper.pid wrapper.identity guard.pid guard.identity; do
+      cmp -s "$lc_session/$lc_record" "$LC_STATE/processes/$lc_record" || continue 2
+    done
+    lc_log="$(cat "$lc_session/log-path")" && lc_qr="$(cat "$lc_session/qr-path")" || continue
+    [ "$(cat "$lc_session/qr-bin")" = "$lc_old_root/.runtime/bin/deployqr" ] || continue
+    case "$lc_log" in "$lc_old_root"/.runtime/logs/*) ;; *) continue;; esac
+    case "$lc_qr" in "$lc_old_root"/.runtime/access-qr.*) ;; *) continue;; esac
+    lc_log="${lc_log#"$lc_old_root/"}"
+    lc_qr="${lc_qr#"$lc_old_root/"}"
+    lc_safe_relative "$lc_log" && lc_safe_relative "$lc_qr" || continue
+    printf '%s\n' "$lc_log" | LC_ALL=C grep -Eq "^\.runtime/logs/deploy-[0-9]{8}-[0-9]{6}-$lc_wrapper_pid\.log$" || continue
+    printf '%s\n' "$lc_qr" | LC_ALL=C grep -Eq '^\.runtime/access-qr\.[A-Za-z0-9]{6}$' || continue
+    [ -z "$lc_candidate" ] || return 0
+    lc_candidate="$lc_log$LC_TAB$lc_qr"
+  done <<EOF
+$lc_sessions
+EOF
+  [ -z "$lc_candidate" ] || printf '%s\n' "$lc_candidate"
+}
 # 重建前校验并保留变化生成物，不覆盖最初原点或任何历史备份。
 lc_redeploy_generated_resources() {
   local lc_archive lc_kind lc_digest lc_perm lc_rel lc_parent
+  local lc_migrated_paths lc_migrated_log='' lc_migrated_qr='' lc_recovered=''
+  lc_migrated_paths="$(lc_migrated_session_paths)" || return 1
+  if [ -n "$lc_migrated_paths" ]; then
+    lc_migrated_log="${lc_migrated_paths%%"$LC_TAB"*}"
+    lc_migrated_qr="${lc_migrated_paths#*"$LC_TAB"}"
+    lc_recovered="$LC_STATE/redeploy-recovered.tsv"
+  fi
   lc_generated_manifest_changes "$LC_STATE/after.tsv" "$LC_STATE/redeploy-check.tsv" \
-    "$LC_STATE/redeploy-changes.tsv" "$LC_STATE/redeploy-missing.tsv" || return 1
+    "$LC_STATE/redeploy-changes.tsv" "$LC_STATE/redeploy-missing.tsv" 0 \
+    "$lc_migrated_log" "$lc_migrated_qr" "$lc_recovered" || return 1
   [ -s "$LC_STATE/redeploy-changes.tsv" ] || [ -s "$LC_STATE/redeploy-missing.tsv" ] || return 0
   [ ! -L "$LC_STATE/redeploy-backups" ] || { lc_message '生成物备份目录为链接，未继续部署。'; return 1; }
   mkdir -p "$LC_STATE/redeploy-backups" || return 1
@@ -705,14 +911,35 @@ lc_redeploy_generated_resources() {
         [ "$(lc_hash "$SERVER_ROOT/$lc_rel")" = "$lc_digest" ] && \
         [ "$(lc_mode "$SERVER_ROOT/$lc_rel")" = "$lc_perm" ] || return 1
     fi
+    lc_preflight_item_done
   done < "$lc_archive/changes.tsv"
   while IFS="$LC_TAB" read -r lc_kind lc_digest lc_perm lc_rel; do
     [ ! -e "$SERVER_ROOT/$lc_rel" ] && [ ! -L "$SERVER_ROOT/$lc_rel" ] || return 1
+    lc_preflight_item_done
   done < "$lc_archive/missing.tsv"
   cmp -s "$LC_STATE/after.tsv" "$lc_archive/previous-after.tsv" && \
     cmp -s "$LC_STATE/redeploy-check.tsv" "$lc_archive/current.tsv" || return 1
   printf 'verified\n' > "$lc_archive/verified" || return 1
-  lc_message "已校验并保留变化的程序与构建缓存：$lc_archive；原始配置与恢复原点不变。"
+  if [ -n "$lc_recovered" ] && [ -s "$lc_recovered" ]; then
+    # 只补记已备份的旧会话文件，避免本轮在新封存前取消时丢失旧回执资格。
+    cp -p "$lc_recovered" "$lc_archive/recovered.tsv" || return 1
+    LC_ALL=C awk -F '\t' '
+      FILENAME==ARGV[1] { recovered[$4]=$0; next }
+      !($4 in recovered) { print }
+      END { for (path in recovered) print recovered[path] }
+    ' "$lc_archive/recovered.tsv" "$lc_archive/previous-after.tsv" > "$lc_archive/recovered-after.tsv.next" || return 1
+    LC_ALL=C sort -o "$lc_archive/recovered-after.tsv.next" "$lc_archive/recovered-after.tsv.next" && \
+      mv -f "$lc_archive/recovered-after.tsv.next" "$LC_STATE/after.tsv" || return 1
+  fi
+  lc_message --success "已校验生成物变更；备份及缺失清单：$lc_archive。"
+}
+# 重新核对旧清单，避免把两轮部署之间的外部变更认作本轮新建。
+lc_check_redeploy_resources() {
+  lc_manifest "$SERVER_ROOT" "$LC_STATE/redeploy-check.tsv" '.runtime .tools' || return 1
+  if lc_redeploy_matches "$LC_STATE/after.tsv" "$LC_STATE/redeploy-check.tsv"; then return 0; fi
+  if lc_run_stage '部署预检' '校验并备份生成物变化' lc_redeploy_generated_resources; then return 0; fi
+  lc_message "部署前检查未通过：受管资源与上次部署清单不一致；请核对 $LC_STATE/after.tsv 与 $LC_STATE/redeploy-check.tsv。"
+  return 1
 }
 # 在首次资源写入前保存原点并拒绝覆盖不可信旧现场。
 lc_begin() {
@@ -725,34 +952,33 @@ lc_begin() {
   fi
   if [ ! -f "$LC_STATE/before.tsv" ]; then
     [ ! -e "$LC_ROOT/owner" ] || { lc_error '归属已登记但原始清单缺失。'; return 1; }
-    lc_manifest "$SERVER_ROOT" "$LC_STATE/before.tsv.next" '.runtime .tools' || return 1
+    lc_run_stage '部署预检' '扫描部署原点' lc_manifest "$SERVER_ROOT" "$LC_STATE/before.tsv.next" '.runtime .tools' || return 1
     lc_generated_manifest_changes "$LC_STATE/before.tsv.next" /dev/null /dev/null /dev/null 1 || return 1
     LC_BEGIN_REJECTED=0
     mv "$LC_STATE/before.tsv.next" "$LC_STATE/before.tsv" || return 1
-    lc_copy_originals || return 1
+    lc_run_stage '部署预检' '保存并核对部署原件' lc_copy_originals || return 1
     [ ! -d "$SERVER_ROOT/data" ] || printf 'data\n' > "$LC_STATE/preexisting-data"
     printf 'posix\n' > "$LC_ROOT/owner" || return 1
     printf '%s\n' "${PLATFORM_ID:-Unix}" > "$LC_STATE/platform"
   elif [ -f "$LC_STATE/after.tsv" ]; then
-    # 旧清单不得把两次部署之间的外部变化认作本次新建。
-    lc_manifest "$SERVER_ROOT" "$LC_STATE/redeploy-check.tsv" '.runtime .tools' || return 1
-    if ! lc_redeploy_matches "$LC_STATE/after.tsv" "$LC_STATE/redeploy-check.tsv" && ! lc_redeploy_generated_resources; then
-      lc_message "部署前检查未通过：受管资源与上次部署清单不一致；请核对 $LC_STATE/after.tsv 与 $LC_STATE/redeploy-check.tsv。"
-      return 1
-    fi
+    lc_run_stage '部署预检' '核对上次部署资源' lc_check_redeploy_resources || return 1
   else
     lc_error '上一轮部署未封口，保留资源并请使用反部署检查。'; return 1
   fi
   lc_record_process wrapper "$$" || return 1
   LC_BEGIN_REJECTED=0
 }
-# 在运行服务前封口配置、程序与工具的实际后态。
-lc_checkpoint() {
-  [ "${LC_LOCK_HELD:-0}" = 1 ] || return 1
+# 写入已核对的工程内清单及就绪状态。
+lc_checkpoint_resources() {
   lc_manifest "$SERVER_ROOT" "$LC_STATE/after.tsv.next" '.runtime .tools' || return 1
   lc_generated_manifest_changes "$LC_STATE/after.tsv.next" /dev/null /dev/null /dev/null 1 || return 1
   mv "$LC_STATE/after.tsv.next" "$LC_STATE/after.tsv" || return 1
   printf 'ready\n' > "$LC_STATE/status"
+}
+# 在运行服务前封口配置、程序与工具的实际后态。
+lc_checkpoint() {
+  [ "${LC_LOCK_HELD:-0}" = 1 ] || return 1
+  lc_run_stage '资源封存' '封存工程内资源' lc_checkpoint_resources
 }
 # 封存失败现场和本轮日志后释放锁。
 lc_finalize() {
@@ -926,7 +1152,7 @@ lc_backup_and_clear_data() {
   fi
   printf '%s\n' "$lc_stage" > "$LC_STATE/data-destination"
   printf 'cleared\n' > "$LC_STATE/data-completed"
-  lc_message "数据处理完成；恢复包/审计：$lc_stage"
+  lc_message --success "数据处理完成；恢复包/审计：$lc_stage"
 }
 # 按前后摘要逐项恢复，保留共享或后续变更。
 lc_restore_resources() {
@@ -1007,7 +1233,7 @@ lc_show_intro() {
   [ "$lc_color" = 0 ] || printf '\033[1;31m'
   printf '知序服务｜%s 反部署\n' "${PLATFORM_ID:-Unix}"
   [ "$lc_color" = 0 ] || printf '\033[0;34m'
-  printf '%s\n' '1、按部署前后清单恢复程序、配置及本项目专属缓存；外部数据库和系统共享依赖不自动删除。' '2、数据默认备份到后端目录外，校验后清源；清零不可恢复。Esc / Ctrl+C取消。' '3、危险确认前不写业务；确认后审计见后端 .deployment-state/posix/operations.log。' '4、恢复记录与状态见 .deployment-state/posix/，完整备份或隔离源位置见 data-pending。' '当前仅有语法与隔离验证，目标系统原生验收分别记录。'
+  printf '%s\n' '1、按部署前后清单恢复程序、配置及本项目专属缓存；外部数据库和系统共享依赖不自动删除。' '2、反部署可先使用独立归零入口处理数据库；跳过时保留业务数据。Esc / Ctrl+C取消。' '3、危险确认前不写业务；确认后审计见后端 .deployment-state/posix/operations.log。' '4、恢复记录与数据库处理结果见 .deployment-state/posix/。' '当前仅有语法与隔离验证，目标系统原生验收分别记录。'
   [ "$lc_color" = 0 ] || printf '\033[0m'
 }
 # 编排只读检查、双重确认、数据处理和资源恢复。
@@ -1026,12 +1252,20 @@ lc_undeploy_main() {
   lc_validate_owner || return 1
   if [ -f "$LC_STATE/completed" ]; then lc_message '反部署已完成；审计与恢复副本仍保留，无重复删除。'; return 0; fi
   lc_find_fzf || return 1
-  lc_choice="$(printf 'backup\t数据库数据备份（默认，校验后清源）\nclear\t数据库数据清零（不可恢复）\ncancel\t取消，不修改\n' | lc_pick '数据处理 > ')" || return 130
-  case "$lc_choice" in backup|clear) ;; *) return 130;; esac
+  local reset_requested=0 choice_status reset_entry="$DEPLOY_ROOT/公共组件/数据库数据归零/启动.sh"
+  if [ ! -f "$LC_STATE/data-completed" ]; then
+    [ ! -e "$LC_STATE/data-pending" ] || { lc_error '上一轮的数据事务未完成；请按旧收据恢复或核对，当前入口保留现场。'; return 1; }
+    if /bin/sh "$reset_entry" --ask-undeploy; then
+      reset_requested=1
+    else
+      choice_status=$?
+      [ "$choice_status" = 3 ] || return "$choice_status"
+    fi
+  fi
   lc_message "准确数据范围：$SERVER_ROOT/data；配置：$SERVER_ROOT/.runtime/config.env"
   if [ -f "$LC_STATE/cache-origin/root" ]; then lc_message "外置专属依赖范围：$(cat "$LC_STATE/cache-origin/root")/.tools 与 .runtime；仅按子收据精确恢复。"; fi
   lc_message '仅回收清单归属资源，原有与共享环境保留。'
-  lc_confirm="$(printf 'cancel\t取消（默认）\napply\t确认反部署并%s本项目源数据\n' "$(if [ "$lc_choice" = backup ]; then printf '备份后清理'; else printf '永久清零'; fi)" | lc_pick '危险操作确认 > ')" || return 130
+  lc_confirm="$(printf 'cancel\t取消（默认）\napply\t确认反部署\n' | lc_pick '危险操作确认 > ')" || return 130
   [ "$lc_confirm" = apply ] || return 130
   jobs_prompt_output printf '按一次空格后回车复核授权；其它输入取消：' >&2
   IFS= read -r lc_space || return 130
@@ -1040,20 +1274,42 @@ lc_undeploy_main() {
   lc_acquire_lock || return 1
   LC_AUDIT_ACTIVE=1
   umask 077
-  lc_message "确认反部署；数据模式=$lc_choice；资源原点=$LC_STATE；PID按已登记身份核验。"
+  lc_message "确认反部署；请求归零=$reset_requested；资源原点=$LC_STATE；PID按已登记身份核验。"
   trap 'lc_release_lock' EXIT
   trap 'lc_release_lock; exit 130' INT TERM HUP
-  if [ ! -f "$LC_STATE/data-completed" ]; then lc_backup_and_clear_data "$lc_choice" || return 1; fi
+  if [ -f "$LC_STATE/completed" ]; then return 0; fi
+  if [ ! -f "$LC_STATE/data-completed" ]; then
+    if [ "$reset_requested" = 1 ]; then
+      local reset_config="$SERVER_ROOT/.runtime/config.env" reset_config_hash
+      reset_config_hash="$(awk -F '\t' '$1=="F" && $4==".runtime/config.env" {print $2}' "$LC_STATE/after.tsv")" || return 1
+      if [ -n "$reset_config_hash" ]; then
+        [ -f "$reset_config" ] && [ ! -L "$reset_config" ] && [ "$(lc_hash "$reset_config")" = "$reset_config_hash" ] || {
+          lc_error '部署配置偏离已确认原点，未执行归零。'; return 1;
+        }
+      elif [ -e "$reset_config" ] || [ -L "$reset_config" ]; then
+        lc_error '部署配置未登记在当前原点，未执行归零。'; return 1
+      fi
+      FZF_BIN="$LC_FZF" /bin/sh "$reset_entry" --embedded "$SERVER_ROOT" || return $?
+      printf 'reset\n' > "$LC_STATE/data-completed" || return 1
+    else
+      lc_message '已跳过数据库归零，保留业务数据。'
+      printf 'retained\n' > "$LC_STATE/data-completed" || return 1
+    fi
+  fi
   lc_restore_resources || return 1
   lc_restore_cache || return 1
   printf 'completed\n' > "$LC_STATE/completed" || return 1
   lc_release_lock || return 1
-  lc_message '反部署已完成；已恢复清单内变更，原有资源与恢复审计保留。'
+  lc_message --success '反部署已完成；已恢复清单内变更，原有资源与恢复审计保留。'
 }
 # 外置缓存仍按本项目原点管理，原有/共享及后改对象不整片清除。
 lc_cache_root() {
-  local lc_cache_id lc_cache_base lc_cache_cursor
-  lc_cache_id="$(printf '%s' "$SERVER_ROOT" | lc_hash /dev/stdin)" || return 1
+  local lc_cache_id lc_cache_base lc_cache_cursor lc_cache_key="$SERVER_ROOT"
+  # 保留迁移前项目外专属依赖缓存的归属。
+  case "$lc_cache_key" in
+    */代码/项目代码/后端/后端代码) lc_cache_key="${lc_cache_key%/项目代码/后端/后端代码}/后端/后端代码" ;;
+  esac
+  lc_cache_id="$(printf '%s' "$lc_cache_key" | lc_hash /dev/stdin)" || return 1
   if [ "${PLATFORM_ID:-}" = MacOS ]; then lc_cache_base="$HOME/Library/Caches"; else lc_cache_base="${XDG_CACHE_HOME:-$HOME/.cache}"; fi
   LC_CACHE_ROOT="$lc_cache_base/AcademicServices/deployment/project-$lc_cache_id"
   case "$LC_CACHE_ROOT" in /*) ;; *) lc_error '外置缓存必须使用绝对路径。'; return 1;; esac
@@ -1078,27 +1334,34 @@ lc_cache_begin() {
   lc_cache_root || return 1
   local lc_cache_state="$LC_STATE/cache-origin"
   if [ -f "$lc_cache_state/root" ]; then
-    [ "$(cat "$lc_cache_state/root")" = "$LC_CACHE_ROOT" ] || { lc_error '缓存归属路径已改变，保留原件。'; return 1; }
+    [ "$(cat "$lc_cache_state/root")" = "$LC_CACHE_ROOT" ] || { lc_message '部署预检未通过：缓存归属路径已改变，保留原件。'; return 1; }
     if [ -f "$lc_cache_state/after.tsv" ]; then
-      lc_manifest "$LC_CACHE_ROOT" "$lc_cache_state/current.tsv" '.runtime .tools' || return 1
-      lc_redeploy_matches "$lc_cache_state/after.tsv" "$lc_cache_state/current.tsv" || { lc_error '项目外缓存出现后续变化，保留现场。'; return 1; }
-    else lc_error '上一轮外置缓存未封口，先检查恢复清单。'; return 1; fi
+      lc_run_stage '依赖缓存' '扫描上次项目外依赖缓存' lc_manifest "$LC_CACHE_ROOT" "$lc_cache_state/current.tsv" '.runtime .tools' || return 1
+      if ! lc_run_stage '依赖缓存' '核对项目外缓存清单' lc_redeploy_matches "$lc_cache_state/after.tsv" "$lc_cache_state/current.tsv"; then
+        lc_message "部署预检未通过：项目外缓存与上次封存不一致。请核对 $lc_cache_state/after.tsv 与 $lc_cache_state/current.tsv。"
+        return 1
+      fi
+    else lc_message '部署预检未通过：上一轮外置缓存未封存，请检查恢复清单。'; return 1; fi
   else
     [ ! -L "$lc_cache_state" ] || return 1
     mkdir -p "$lc_cache_state" || return 1
     printf '%s\n' "$LC_CACHE_ROOT" > "$lc_cache_state/root" || return 1
-    lc_manifest "$LC_CACHE_ROOT" "$lc_cache_state/before.tsv" '.runtime .tools' || return 1
-    (SERVER_ROOT="$LC_CACHE_ROOT"; LC_STATE="$lc_cache_state"; lc_copy_originals) || return 1
+    lc_run_stage '依赖缓存' '扫描项目外缓存原点' lc_manifest "$LC_CACHE_ROOT" "$lc_cache_state/before.tsv" '.runtime .tools' || return 1
+    (SERVER_ROOT="$LC_CACHE_ROOT"; LC_STATE="$lc_cache_state"; lc_run_stage '依赖缓存' '保存项目外缓存原件' lc_copy_originals) || return 1
   fi
   LC_CACHE_ACTIVE=1
   lc_cache_register_session
+}
+# 扫描并发布项目外依赖缓存清单。
+lc_cache_write_checkpoint() {
+  lc_manifest "$LC_CACHE_ROOT" "$LC_STATE/cache-origin/after.tsv.next" '.runtime .tools' || return 1
+  mv "$LC_STATE/cache-origin/after.tsv.next" "$LC_STATE/cache-origin/after.tsv" || return 1
 }
 # 仅当前已核验会话封存外置缓存；失败路径亦保留本轮部分获取的恢复依据。
 lc_cache_seal() {
   [ "${LC_CACHE_ACTIVE:-0}" = 1 ] || return 0
   lc_cache_root || return 1
-  lc_manifest "$LC_CACHE_ROOT" "$LC_STATE/cache-origin/after.tsv.next" '.runtime .tools' || return 1
-  mv "$LC_STATE/cache-origin/after.tsv.next" "$LC_STATE/cache-origin/after.tsv" || return 1
+  lc_run_stage '资源封存' '封存项目外依赖缓存' lc_cache_write_checkpoint
 }
 # 停止本轮服务后再复核占用和摘要；未知使用者/后改缓存只能保留并报告。
 lc_restore_cache() {
@@ -1116,7 +1379,7 @@ lc_restore_cache() {
 # 按入口位置解析源码，不依赖终端工作目录。
 prepare_display_context() {
   SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SCRIPT_ENTRY")" && pwd -P)" || exit 1
-  CODE_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../../../代码" && pwd -P)" || exit 1
+  CODE_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../../../代码/项目代码" && pwd -P)" || exit 1
   DEPLOY_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd -P)" || exit 1
   SERVER_ROOT="$CODE_ROOT/后端/后端代码"
   LOG_FILE="$SERVER_ROOT/.runtime/logs/deploy-$(date '+%Y%m%d-%H%M%S').log"
@@ -1128,6 +1391,7 @@ show_script_intro_and_wait() {
   printf '\n知序服务｜FreeBSD 部署\n'
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[0;34m'; fi
   printf '%s\n' '1、配置本工程账户和监听地址，必要时下载官方Go SDK并校验SHA256。' '2、回车后用fzf选择本地部署或服务器部署；本地默认仅本机／模拟器，可另选局域网或临时公网穿透。' '默认回环和局域网不启动隧道。临时公网穿透为Demo，服务器部署只运行后端。' '静态锁仅Bootstrap；选模式后查询官方最新Go/fzf，临时公网穿透另查cloudflared，验证后采用项目外版本缓存；不改全局PATH、系统服务或防火墙。' '3、后端 .deployment-state 保存原点清单与恢复副本；.tools、.runtime、data 保存本工程资源。' '4、Go模块默认使用goproxy.cn镜像，失败回退官方源；可用GOPROXY覆盖，仅当前进程生效。'
+  printf '%s\n' '页面就绪后可用 fzf 打开前端用户页或后端管理页；默认不打开。'
   printf '源码：%s\n日志：%s\n' "$SERVER_ROOT" "$LOG_FILE"
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[0m'; fi
   if [ "${1:-}" = --check ] && [ $# -eq 1 ]; then
@@ -1147,7 +1411,19 @@ show_script_intro_and_wait() {
 log() {
   printf '%s\n' "$*" | jobs_prompt_tee "$LOG_FILE"
 }
+# 只给已完成结果上色，日志写入去除颜色后的原文。
+log_success() {
+  printf '\033[32m%s\033[0m\n' "$*" | jobs_prompt_tee "$LOG_FILE"
+}
 # 裸地址独占一行方便复制；终端醒目展示，日志始终保留纯文本。
+# 缺少已构建管理端时提示准备产物，避免显示无效的访问地址。
+log_admin_url() {
+  if [ -f "${ADMIN_STATIC_DIR:-}/index.html" ]; then
+    log_access_url "$@"
+  else
+    log '管理端页面尚未构建，请按部署说明提供 Flutter Web 成品。'
+  fi
+}
 log_access_url() {
   printf '\n%s\n%s\n' "$1" "$2" >> "$LOG_FILE" || return 1
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
@@ -1184,7 +1460,7 @@ initialize_runtime() {
 }
 # 拒绝缺少源码的半份拷贝。
 check_source() {
-  [ -f "$SERVER_ROOT/go.mod" ] && [ -d "$SERVER_ROOT/cmd/server" ] || { printf '%s\n' '请保持根目录部署与代码/后端/后端代码的相对结构；缺少 go.mod 或 cmd/server。' >&2; exit 1; }
+  [ -f "$SERVER_ROOT/go.mod" ] && [ -d "$SERVER_ROOT/cmd/server" ] || { printf '%s\n' '请保持根目录部署与代码/项目代码/后端/后端代码的相对结构；缺少 go.mod 或 cmd/server。' >&2; exit 1; }
 }
 # 检查目标系统，避免拿错平台入口。
 check_platform() {
@@ -1353,7 +1629,7 @@ build_server() {
   build_locked_module "$SERVER_ROOT" "$SERVER_ROOT/.runtime/bin/server.next" ./cmd/server 后端 || build_code=$?
   if [ "$build_code" -ne 0 ]; then log '编译失败，原程序与数据已保留。'; return "$build_code"; fi
   mv "$SERVER_ROOT/.runtime/bin/server.next" "$SERVER_ROOT/.runtime/bin/server"
-  log '编译通过。'
+  log_success '编译通过。'
   qr_helper="$DEPLOY_ROOT/公共组件/地址二维码/集成.sh/集成.sh"
   if [ -f "$qr_helper" ] && [ ! -L "$qr_helper" ]; then
     . "$qr_helper"
@@ -1372,6 +1648,7 @@ run_server() {
   lc_record_process server "$OWN_SERVER_PID" || fail '无法登记后端进程身份。'
   log "运行日志｜$local_server_log"
   if command -v qr_server_access >/dev/null 2>&1; then qr_server_access; fi
+  offer_deployment_browser "${PUBLIC_BASE_URL:-http://127.0.0.1:${LISTEN_ADDR##*:}}"
   wait "$OWN_SERVER_PID"
 }
 # 检查锁清单并映射当前宿主架构，不修改环境。
@@ -1479,10 +1756,20 @@ select_deployment_mode() {
   choose_deployment_mode || exit $?
   log "部署模式｜$DEPLOY_MODE"
 }
-choose_deployment_option() {
-  local prompt="$1" header="$2" selector_code
+# 共用 fzf 选择协议，由调用者处理各阶段的取消。
+select_deployment_item() {
+  local prompt="$1" header="$2"
   shift 2
-  if selected_mode="$(printf '%s\n' "$@" | FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$FZF_EXE" --height=45% --layout=reverse --border --no-multi --delimiter="$(printf '\t')" --with-nth=2 --accept-nth=1 --prompt="$prompt > " --header="$header")"; then selector_code=0; else selector_code=$?; fi
+  printf '%s\n' "$@" | (run_deployment_selector "$prompt" "$header")
+}
+# 从管道或候选文件读取同一套 fzf 选项。
+run_deployment_selector() {
+  local prompt="$1" header="$2"
+  FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= exec "$FZF_EXE" --height=45% --layout=reverse --border --no-multi --delimiter="$(printf '\t')" --with-nth=2 --accept-nth=1 --prompt="$prompt > " --header="$header"
+}
+choose_deployment_option() {
+  local selector_code
+  if selected_mode="$(select_deployment_item "$@")"; then selector_code=0; else selector_code=$?; fi
   case "$selector_code" in
     0) ;;
     1|130) printf '%s\n' '已取消选择；未停止旧实例、准备Go、修改配置或启动后端。'; return 130 ;;
@@ -1620,6 +1907,7 @@ prepare_debug_tls() {
 }
 # 只停止本次直接启动的进程，绝不按名字或端口杀其它服务。
 cleanup_owned_processes() {
+  cleanup_deployment_browser
   stop_dependency_children
   trap - INT TERM HUP
   for owned_pid in "${OWN_TUNNEL_PID:-}" "${OWN_SERVER_PID:-}"; do
@@ -1695,7 +1983,7 @@ start_local_backend() {
   done
   [ "$health_attempt" -lt 30 ] || fail "后端健康检查超时；见 $local_server_log"
   rm -f -- "$LOCAL_TLS_KEY" || fail '无法清理本轮临时 TLS 私钥。'
-  log "本机后端健康｜${LOCAL_URL}｜本次PID $OWN_SERVER_PID"
+  log_success "本机后端健康｜${LOCAL_URL}｜本次PID $OWN_SERVER_PID"
   log "首次在浏览器或手机使用前请信任本部署专用根证书｜$DEBUG_TLS_DIRECTORY/root-ca.cer"
   log "根证书 SHA-256｜$(lc_hash "$DEBUG_TLS_DIRECTORY/root-ca.cer")"
 }
@@ -1707,9 +1995,11 @@ run_lan_debug() {
   fi
   log '同一 Wi-Fi 真机调试｜手机和 Mac 连接同一 Wi-Fi，使用下方本轮实际地址。'
   log_access_url '手机浏览器｜用户端（复制下方整行）' "$LOCAL_URL/client/"
+  log_admin_url '同一 Wi-Fi｜管理端' "$LOCAL_URL/admin/"
   log_access_url 'Flutter 真机｜API_BASE_URL（复制下方整行）' "$LOCAL_URL/api/v1"
   if command -v qr_display >/dev/null 2>&1; then qr_display "$LOCAL_URL" '知序｜同一 Wi-Fi 真机调试'; fi
   log_terminal_lifetime_notice
+  offer_deployment_browser "$LOCAL_URL" "$DEBUG_TLS_DIRECTORY/root-ca.cer"
   local server_result=0
   wait "$OWN_SERVER_PID" || server_result=$?
   OWN_SERVER_PID=''
@@ -1719,12 +2009,155 @@ run_lan_debug() {
 run_private_debug() {
   start_local_backend
   log_access_url '仅本机／模拟器｜用户端（复制下方整行）' "$LOCAL_URL/client/"
+  log_admin_url '仅本机／模拟器｜管理端' "$LOCAL_URL/admin/"
   log_access_url '仅本机／模拟器｜API_BASE_URL（复制下方整行）' "$LOCAL_URL/api/v1"
   log_terminal_lifetime_notice
+  offer_deployment_browser "$LOCAL_URL" "$DEBUG_TLS_DIRECTORY/root-ca.cer"
   local server_result=0
   wait "$OWN_SERVER_PID" || server_result=$?
   OWN_SERVER_PID=''
   return "$server_result"
+}
+# 桌面应用与选择器不接收服务密码或外部服务凭据。
+clear_deployment_browser_environment() {
+  unset ADMIN_PASSWORD DEMO_CUSTOMER_PASSWORD DATABASE_URL JOBS_IM_HOST_CHAT_TOKEN SHOP_PAYMENT_QR \
+    SMTP_USERNAME SMTP_PASSWORD GOPROXY JOBS_IM_HOST_CHAT_CONFIG LOCAL_DEBUG_PASSWORDS
+}
+
+# 结束本轮选择器，并回收只供该菜单使用的输入与结果。
+cleanup_deployment_browser() {
+  if [ -n "${BROWSER_SELECTOR_PID:-}" ]; then
+    local browser_parent
+    browser_parent="$(ps -p "$BROWSER_SELECTOR_PID" -o ppid= 2>/dev/null | tr -d '[:space:]')"
+    if [ "$browser_parent" = "$$" ]; then
+      kill -TERM "$BROWSER_SELECTOR_PID" 2>/dev/null || true
+      if kill -0 "$BROWSER_SELECTOR_PID" 2>/dev/null; then
+        sleep 0.2
+        browser_parent="$(ps -p "$BROWSER_SELECTOR_PID" -o ppid= 2>/dev/null | tr -d '[:space:]')"
+        [ "$browser_parent" != "$$" ] || kill -KILL "$BROWSER_SELECTOR_PID" 2>/dev/null || true
+      fi
+    fi
+    wait "$BROWSER_SELECTOR_PID" 2>/dev/null || true
+    BROWSER_SELECTOR_PID=''
+    if [ -n "${BROWSER_SELECTOR_MODE:-}" ]; then
+      stty "$BROWSER_SELECTOR_MODE" </dev/tty 2>/dev/null || true
+    fi
+  fi
+  if [ -n "${BROWSER_SELECTOR_DIR:-}" ] && [ -d "$BROWSER_SELECTOR_DIR" ] && [ ! -L "$BROWSER_SELECTOR_DIR" ]; then
+    rm -f -- "$BROWSER_SELECTOR_DIR/items" "$BROWSER_SELECTOR_DIR/result" 2>/dev/null || true
+    rmdir -- "$BROWSER_SELECTOR_DIR" 2>/dev/null || true
+  fi
+  BROWSER_SELECTOR_DIR=''
+  BROWSER_SELECTOR_MODE=''
+}
+
+# 唤起桌面应用后立即回到部署终端，桌面应用不属于服务清理范围。
+open_deployment_target() (
+  clear_deployment_browser_environment
+  if [ "$TARGET_OS" = darwin ]; then
+    if [ "$1" = certificate ]; then /usr/bin/open -a "Keychain Access" "$2"; else /usr/bin/open "$2"; fi
+  else
+    (nohup "$browser_opener" "$2" </dev/null >/dev/null 2>&1 ||
+      log '桌面未能打开所选内容，请使用已显示的访问地址或证书路径。') &
+  fi
+)
+# 已就绪的访问地址只在有桌面的交互终端提供手动打开。
+offer_deployment_browser() {
+  [ -t 0 ] && [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] &&
+    [ -z "${SSH_CONNECTION:-}${SSH_TTY:-}" ] && [ "${IS_SOURCETREE_RUNTIME:-0}" != 1 ] &&
+    [ -n "${FZF_EXE:-}" ] && [ -x "$FZF_EXE" ] || return 0
+  local browser_base="${1%/}" browser_ca="${2:-}" browser_opener
+  local browser_choice browser_status browser_http browser_attempt browser_tab browser_item
+  if [ "$TARGET_OS" = darwin ]; then
+    [ -x /usr/bin/open ] || return 0
+  else
+    [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 0
+    browser_opener="$(command -v xdg-open)" || return 0
+  fi
+  case "$browser_base" in http://?*|https://?*) ;; *) return 0;; esac
+  case "$browser_base" in *[[:space:][:cntrl:]]*|*'@'*|*'?'*|*'#'*|*'\'*) return 0;; esac
+
+  if [ -z "$browser_ca" ]; then
+    # 正式网址与公网隧道只使用系统信任，且不把未就绪地址交给浏览器。
+    if ! command -v curl >/dev/null 2>&1; then return 0; fi
+    for browser_attempt in 1 2 3; do
+      browser_http="$(curl --disable --fail --silent --output /dev/null --max-time 2 --write-out '%{http_code}' "$browser_base/healthz")" || browser_http=''
+      [ "$browser_http" != 200 ] || break
+      [ "$browser_attempt" = 3 ] || sleep 1
+    done
+    [ "$browser_http" = 200 ] || { log '浏览器菜单已跳过：本轮访问地址尚未通过健康检查。'; return 0; }
+  fi
+
+  browser_tab="$(printf '\t')"
+  set -- "skip${browser_tab}不打开浏览器（默认）"
+  if [ -n "${CLIENT_STATIC_DIR:-}" ] && [ -f "$CLIENT_STATIC_DIR/index.html" ]; then
+    set -- "$@" "client${browser_tab}打开前端用户页"
+  fi
+  if [ -n "${ADMIN_STATIC_DIR:-}" ] && [ -f "$ADMIN_STATIC_DIR/index.html" ]; then
+    set -- "$@" "admin${browser_tab}打开后端管理页"
+  fi
+  [ "$#" -ne 3 ] || set -- "$@" "both${browser_tab}打开前端用户页和后端管理页"
+  if [ -n "$browser_ca" ] && [ -f "$browser_ca" ] && [ ! -L "$browser_ca" ]; then
+    set -- "$@" "certificate${browser_tab}打开公开调试 CA，手动设置信任"
+  fi
+  [ "$#" -gt 1 ] || return 0
+
+  BROWSER_SELECTOR_MODE="$(stty -g </dev/tty 2>/dev/null)" || return 0
+  log_success '部署成功｜可选择打开前端用户页或后端管理页。'
+  BROWSER_SELECTOR_DIR="$(mktemp -d "${TMPDIR:-/tmp}/academic-browser.XXXXXXXX")" || return 0
+  if ! printf '%s\n' "$@" > "$BROWSER_SELECTOR_DIR/items"; then cleanup_deployment_browser; return 0; fi
+  while :; do
+    (
+      clear_deployment_browser_environment
+      run_deployment_selector '浏览器访问' '↑/↓ 选择、回车确认；Esc 跳过，服务继续运行'
+    ) < "$BROWSER_SELECTOR_DIR/items" > "$BROWSER_SELECTOR_DIR/result" &
+    BROWSER_SELECTOR_PID=$!
+    while kill -0 "$BROWSER_SELECTOR_PID" 2>/dev/null; do
+      if ! kill -0 "$OWN_SERVER_PID" 2>/dev/null ||
+        { [ -n "${OWN_TUNNEL_PID:-}" ] && ! kill -0 "$OWN_TUNNEL_PID" 2>/dev/null; } ||
+        { [ -n "${OWN_JOBSIM_PID:-}" ] && ! kill -0 "$OWN_JOBSIM_PID" 2>/dev/null; }; then
+        cleanup_deployment_browser
+        return 0
+      fi
+      sleep 0.2
+    done
+    browser_status=0
+    wait "$BROWSER_SELECTOR_PID" || browser_status=$?
+    BROWSER_SELECTOR_PID=''
+    case "$browser_status" in
+      1|130) break ;;
+      0) ;;
+      *) log "浏览器菜单暂不可用（fzf 退出码 $browser_status）；请复制已显示的访问地址。"; break ;;
+    esac
+    browser_choice="$(cat "$BROWSER_SELECTOR_DIR/result")" || break
+    # fzf 只能打开本轮菜单中确实提供的对象。
+    for browser_item do
+      [ "${browser_item%%"$browser_tab"*}" != "$browser_choice" ] || break
+    done
+    [ "${browser_item%%"$browser_tab"*}" = "$browser_choice" ] || break
+    kill -0 "$OWN_SERVER_PID" 2>/dev/null || break
+    [ -z "${OWN_TUNNEL_PID:-}" ] || kill -0 "$OWN_TUNNEL_PID" 2>/dev/null || break
+    [ -z "${OWN_JOBSIM_PID:-}" ] || kill -0 "$OWN_JOBSIM_PID" 2>/dev/null || break
+    case "$browser_choice" in
+      skip) break ;;
+      certificate)
+        [ -f "$browser_ca" ] && [ ! -L "$browser_ca" ] || break
+        log '请核对 SHA-256 指纹，在证书界面确认信任后回到本菜单。'
+        open_deployment_target certificate "$browser_ca" ||
+          log '未能打开公开调试 CA，请使用已显示的文件路径。'
+        ;;
+      client|admin|both)
+        if [ "$browser_choice" != admin ]; then
+          open_deployment_target page "$browser_base/client/" || log '前端用户页未能打开，请复制访问地址。'
+        fi
+        if [ "$browser_choice" != client ]; then
+          open_deployment_target page "$browser_base/admin/" || log '后端管理页未能打开，请复制访问地址。'
+        fi
+        break
+        ;;
+    esac
+  done
+  cleanup_deployment_browser
 }
 # 已验证本轮后端后再建立临时隧道。
 run_local_with_tunnel() {
@@ -1735,6 +2168,7 @@ run_local_with_tunnel() {
   start_isolated_quick_child > "$local_tunnel_log" 2>&1 &
   OWN_TUNNEL_PID=$!
   lc_record_process tunnel "$OWN_TUNNEL_PID" || fail '无法登记隧道进程身份。'
+  local browser_offered=0
   public_url=''
   tunnel_wait=0
   tunnel_timeout="${TUNNEL_START_TIMEOUT:-45}"
@@ -1746,10 +2180,15 @@ run_local_with_tunnel() {
     if [ -n "$latest_public_url" ] && [ "$latest_public_url" != "$public_url" ]; then
       public_url="$latest_public_url"
       if [ -n "$public_url" ]; then
-        log "公网临时地址｜$public_url/client/｜管理端 $public_url/admin/"
+        log_access_url '公网临时地址｜用户端（复制下方整行）' "$public_url/client/"
+        log_admin_url '公网临时地址｜管理端（复制下方整行）' "$public_url/admin/"
         if command -v qr_display >/dev/null 2>&1; then qr_display "$public_url" '知序｜公网临时访问入口'; fi
         log_terminal_lifetime_notice
         log '地址已生成不等于公网验收；请用手机移动网络验证真实登录/写入/重读和文件权限。'
+        if [ "$browser_offered" = 0 ]; then
+          browser_offered=1
+          offer_deployment_browser "$public_url"
+        fi
       fi
     fi
     if [ -z "$public_url" ]; then
@@ -1772,8 +2211,17 @@ run_selected_mode() {
 
 # 初始化本脚本内嵌的恢复协议；记录原点之前先准备退出解锁。
 initialize_deployment_lifecycle() {
+  if [ "$reset_requested" = 1 ]; then
+    lc_message '已收到归零选择，先完成部署预检，再打开数据库归零菜单。'
+  else
+    lc_message '已跳过数据库归零，正在进行部署预检。'
+  fi
   trap 'cleanup_owned_processes; lc_finalize' EXIT
   lc_begin || exit 1
+  if [ "$reset_requested" = 1 ]; then
+    lc_message --success '部署预检完成，正在准备打开数据库归零菜单。'
+    FZF_BIN="${FZF_EXE:-${FZF_BIN:-}}" /bin/sh "$reset_entry" --embedded "$SERVER_ROOT" || exit $?
+  fi
 }
 # 运行目录准备完成后启用完整信号清理。
 initialize_deployment_runtime() {
@@ -1841,7 +2289,7 @@ wait_for_build() {
   elapsed=$((now - BUILD_STAGE_STARTED))
   BUILD_STAGE_NAME=''
   if [ "$code" -eq 0 ]; then
-    log "编译阶段｜${stage}｜完成，用时 ${elapsed}s"
+    log_success "编译阶段｜${stage}｜完成，用时 ${elapsed}s"
   else
     log "编译阶段｜${stage}｜失败（退出码 ${code}），用时 ${elapsed}s"
   fi
@@ -1936,7 +2384,7 @@ accept_latest_dependency() {
   if dependency_comparison="$("$DEPENDENCY_RESOLVER" --compare "$dependency_current" --at-least "$dependency_latest" 2>> "$LOG_FILE")"; then :; else return 1; fi
   [ "$dependency_comparison" = 1 ] || return 1
   case "$dependency_name" in go) GO_EXE="$dependency_candidate";; fzf) FZF_EXE="$dependency_candidate";; cloudflared) CLOUDFLARED_EXE="$dependency_candidate";; esac
-  log "采用版本｜$dependency_name ${dependency_current}（满足官方最新稳定基线 ${dependency_latest}）"
+  log_success "采用版本｜$dependency_name ${dependency_current}（满足官方最新稳定基线 ${dependency_latest}）"
 }
 # 下载、校验与健康检查都在独立版本目录完成，验证前不改变选定工具。
 ensure_latest_dependency() {
@@ -2027,6 +2475,14 @@ main() {
   show_script_intro_and_wait "$@" # 先说明影响范围并等待确认。
   check_platform # 确认前不写本系统外资源。
   check_source # 检查移植目录完整性。
+  reset_entry="$DEPLOY_ROOT/公共组件/数据库数据归零/启动.sh"
+  reset_requested=0
+  if /bin/sh "$reset_entry" --ask-deploy; then
+    reset_requested=1
+  else
+    reset_choice=$?
+    [ "$reset_choice" = 3 ] || return "$reset_choice"
+  fi
   initialize_deployment_lifecycle # 先登记原点并注册退出恢复。
   initialize_deployment_runtime # 确认后创建运行目录并接入中断清理。
   select_deployment_mode # fzf明确选择，取消不准备Go或业务配置。

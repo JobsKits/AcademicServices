@@ -1,7 +1,7 @@
 // Created by Jobs. Run with node --test; no network or production state changes.
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),{createRequire}=require('node:module');
-const base=path.resolve(__dirname,'../../../代码/前端/微信小程序');
+const base=path.resolve(__dirname,'../../../代码/项目代码/前端/微信小程序');
 const {ShopClient,seeds,bannerSeeds,editableOrder,validLink}=require(path.join(base,'Utils/shop'));
 const {appearance,strings,locales}=require(path.join(base,'Utils/ui'));
 const customer={id:'customer',role:'customer',name:'Customer'};

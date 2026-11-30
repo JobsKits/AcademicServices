@@ -1,4 +1,4 @@
-﻿# 脚本自述：按本工程Windows原点精确反部署，fzf默认备份数据后清理本次新建源数据。
+﻿# 脚本自述：按本工程Windows原点精确反部署，可调用共用数据库归零入口，跳过时保留数据。
 # 只处理已记录且摘要未变的资源；原有data、共享资源、外部PostgreSQL与未知旧部署保留并报告。
 param([switch]$Check,[switch]$Plan)
 # Jobs enter-choice emphasis is display-only; input and business decisions stay with callers.
@@ -263,23 +263,9 @@ try {
     }
 # BEGIN JOBS_TERMINAL_STYLE_ORIGINAL_BODY
 # Keep control sequences out of redirected output and PowerShell information records.
-function Test-JobsEnterChoiceColor {
-    if ($null -ne [Environment]::GetEnvironmentVariable('NO_COLOR', 'Process') -or
-        $env:TERM -ieq 'dumb' -or
-        ($env:OS -ne 'Windows_NT' -and -not $env:TERM) -or
-        $env:PLAIN_OUTPUT -eq '1' -or $env:IS_SOURCETREE_RUNTIME -eq '1') { return $false }
-    if ($Host.Name -cne 'ConsoleHost' -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
-        return $false
-    }
-    foreach ($name in [Environment]::GetEnvironmentVariables('Process').Keys) {
-        if ($name -match '^(SOURCETREE|SOURCE_TREE)') { return $false }
-    }
-    return $true
-}
-
 function Write-JobsEnterChoiceText {
     param([Parameter(Position=0)][string]$Text, [switch]$NoNewline)
-    if (-not (Test-JobsEnterChoiceColor)) {
+    if (-not (Test-JobsDisplayColor)) {
         if ($Host.Name -ne 'ConsoleHost') {
             Write-Host $Text -NoNewline:$NoNewline
         } elseif ($NoNewline) {
@@ -313,9 +299,30 @@ function Read-JobsEnterChoiceHost {
 
 
 $ErrorActionPreference = 'Stop'
-$ServerRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../代码/后端/后端代码'))
+$ServerRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../代码/项目代码/后端/后端代码'))
 
 # BEGIN JOBS DEPLOYMENT LIFECYCLE
+# 交互提示和完成提示共用控制台配色判断。
+function Test-JobsDisplayColor {
+    if ($null -ne [Environment]::GetEnvironmentVariable('NO_COLOR', 'Process') -or
+        $env:TERM -ieq 'dumb' -or
+        ($env:OS -ne 'Windows_NT' -and -not $env:TERM) -or
+        $env:PLAIN_OUTPUT -eq '1' -or $env:IS_SOURCETREE_RUNTIME -eq '1') { return $false }
+    if ($Host.Name -cne 'ConsoleHost' -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        return $false
+    }
+    foreach ($name in [Environment]::GetEnvironmentVariables('Process').Keys) {
+        if ($name -match '^(SOURCETREE|SOURCE_TREE)') { return $false }
+    }
+    return $true
+}
+
+# 只为当前控制台的成功提示着色，记录仍使用原始文字。
+function Write-DeploymentSuccess([string]$Text) {
+    if (Test-JobsDisplayColor) { Write-Host $Text -ForegroundColor Green }
+    else { Write-Host $Text }
+}
+
 # 原点与恢复函数由本脚本内嵌；严格模式仅限定在生命周期函数内。
 function Assert-PlainPath([string]$Path) {
     Set-StrictMode -Version 2
@@ -394,7 +401,27 @@ function Exit-OriginLock($Lock) {
     } finally { $Lock.stream.Dispose() }
 }
 
-function Get-ArtifactInventory([string]$Root,[string[]]$Parts = @('.runtime','.tools')) {
+# 单独计时每个预检阶段。
+function Start-OriginProgress([string]$Title) {
+    Write-Host "${Title}｜开始"
+    return @{ title = $Title; timer = [System.Diagnostics.Stopwatch]::StartNew(); nextUpdate = 5 }
+}
+
+# 每隔至少五秒显示实际已处理项，避免逐项刷屏。
+function Update-OriginProgress($Progress,[int]$Count,[string]$Activity) {
+    $elapsed = $Progress.timer.Elapsed.TotalSeconds
+    if ($elapsed -ge $Progress.nextUpdate) {
+        Write-Host ('{0}｜进行中，已用 {1}s（{2} {3} 项）' -f $Progress.title,[Math]::Floor($elapsed),$Activity,$Count)
+        $Progress.nextUpdate = $elapsed + 5
+    }
+}
+
+# 该阶段校验成功后报告总耗时。
+function Complete-OriginProgress($Progress) {
+    Write-DeploymentSuccess ('{0}｜完成，用时 {1}s' -f $Progress.title,[Math]::Floor($Progress.timer.Elapsed.TotalSeconds))
+}
+
+function Get-ArtifactInventory([string]$Root,[string[]]$Parts = @('.runtime','.tools'),$Progress) {
     Set-StrictMode -Version 2
     $rows = @()
     foreach ($part in $Parts) {
@@ -411,6 +438,7 @@ function Get-ArtifactInventory([string]$Root,[string[]]$Parts = @('.runtime','.t
             $sddl = ''
             if ($env:OS -eq 'Windows_NT') { $sddl = (Get-Acl -LiteralPath $item.FullName).Sddl }
             $rows += [pscustomobject]@{ path=$relative; hash=$hash; acl=$sddl }
+            if ($Progress) { Update-OriginProgress $Progress $rows.Count '已核对' }
         }
     }
     return @($rows | Sort-Object path)
@@ -451,8 +479,9 @@ function Read-Origin([string]$Root) {
     return $receipt
 }
 
-function Copy-OriginFiles([string]$Root,$Rows,[string]$Destination) {
+function Copy-OriginFiles([string]$Root,$Rows,[string]$Destination,$Progress) {
     Set-StrictMode -Version 2
+    $copied = 0
     foreach ($row in @($Rows | Where-Object { $null -ne $_ } | Sort-Object { $_.path.Length })) {
         $source = Join-Path $Root $row.path
         $target = Join-Path $Destination $row.path
@@ -464,16 +493,21 @@ function Copy-OriginFiles([string]$Root,$Rows,[string]$Destination) {
             Copy-Item -LiteralPath $source -Destination $target
             if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne $row.hash -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $row.hash) { throw '原点复制时文件变化，未开始部署。' }
         }
+        $copied++
+        if ($Progress) { Update-OriginProgress $Progress $copied '已备份' }
     }
 }
 
-function Start-Origin([string]$Root) {
+function Start-Origin([string]$Root, [scriptblock]$BeforeChanges) {
     Set-StrictMode -Version 2
     $receipt = Read-Origin $Root
     if ($receipt -and $receipt.status -ne 'complete') {
         if ($receipt.status -ne 'deployed') { throw '上轮部署或反部署未完成，请先按原点核对恢复；禁止覆盖依据。' }
-        $current = Get-ArtifactInventory $Root
+        $progress = Start-OriginProgress '部署预检｜核对上次部署资源'
+        $current = Get-ArtifactInventory $Root -Progress $progress
         if ((Get-InventoryDigest $current -IncludeAcl) -cne (Get-InventoryDigest $receipt.after -IncludeAcl)) { throw '上轮产物已被后续修改，请先核对反部署原点，不覆盖后续内容。' }
+        Complete-OriginProgress $progress
+        if ($BeforeChanges) { & $BeforeChanges }
         $receipt.status = 'deploying'
         Save-Origin $Root $receipt
         return
@@ -483,25 +517,32 @@ function Start-Origin([string]$Root) {
     if ($receipt) {
         throw '此原点已完成反部署。重新部署前请把整个 .deployment-state 私密归档到项目外，保留审计；不自动覆盖或复用旧原点。'
     } elseif (Test-Path -LiteralPath $directory) { throw '原点目录无有效收据，保留以供人工核查。' }
-    $before = @(Get-ArtifactInventory $Root)
+    if ($BeforeChanges) { & $BeforeChanges }
+    $progress = Start-OriginProgress '部署预检｜扫描首次部署原点'
+    $before = @(Get-ArtifactInventory $Root -Progress $progress)
+    Complete-OriginProgress $progress
     $null = New-Item -ItemType Directory -Path $directory
     Protect-Origin $directory
     $receipt = [pscustomobject]@{ schema=1; id=[guid]::NewGuid().ToString('N'); root=$Root; status='preparing'; before=$before; after=@(); dataExisted=(Test-Path -LiteralPath (Join-Path $Root 'data')); database='file'; processes=@(); undo=$null }
     Save-Origin $Root $receipt
-    Copy-OriginFiles $Root $before (Join-Path $directory 'original')
+    $progress = Start-OriginProgress '部署预检｜备份首次部署原点'
+    Copy-OriginFiles $Root $before (Join-Path $directory 'original') -Progress $progress
+    Complete-OriginProgress $progress
     $receipt.status = 'deploying'
     Save-Origin $Root $receipt
 }
 
-function Complete-Origin([string]$Root,[string]$DatabaseURL) {
+function Complete-Origin([string]$Root,[string]$DatabaseURL,[string]$ProgressTitle = '部署收尾｜封存部署产物') {
     Set-StrictMode -Version 2
     $receipt = Read-Origin $Root
     if (-not $receipt -or $receipt.status -ne 'deploying') { throw '部署原点未开始，禁止伪造完成记录。' }
-    $receipt.after = @(Get-ArtifactInventory $Root)
+    $progress = Start-OriginProgress $ProgressTitle
+    $receipt.after = @(Get-ArtifactInventory $Root -Progress $progress)
     $receipt.database = $(if ($DatabaseURL) { 'postgresql-external' } else { 'file' })
     $receipt | Add-Member -MemberType NoteProperty -Name stoppedMarker -Value (Get-OwnedStoppedMarker $Root $receipt) -Force
     $receipt.status = 'deployed'
     Save-Origin $Root $receipt
+    Complete-OriginProgress $progress
 }
 
 # Windows强制结束子进程可能留下O_EXCL标记；仅封存同一收据进程所写且已死亡的标记。
@@ -527,18 +568,20 @@ function Get-OwnedStoppedMarker([string]$Root,$Receipt) {
     return [pscustomobject]@{ pid=$markerPid; hash=$hash; started=$rows[0].started }
 }
 
-function Add-OriginProcess([string]$Root,$Process) {
+function Add-OriginProcess([string]$Root,$Process,[string]$Role = 'service') {
     Set-StrictMode -Version 2
     $receipt = Read-Origin $Root
     $Process.Refresh()
     if ($Process.HasExited) { return }
-    $receipt.processes = @($receipt.processes) + @([pscustomobject]@{ pid=$Process.Id; started=$Process.StartTime.ToUniversalTime().Ticks.ToString(); path=$Process.Path })
+    $receipt.processes = @($receipt.processes) + @([pscustomobject]@{ pid=$Process.Id; started=$Process.StartTime.ToUniversalTime().Ticks.ToString(); path=$Process.Path; role=$Role })
     Save-Origin $Root $receipt
 }
 
 function Stop-OriginProcesses([string]$Root,$Receipt) {
     Set-StrictMode -Version 2
-    foreach ($row in @($Receipt.processes)) {
+    # 学术后端先停，受管 JobsIM 由本轮 Job 确保其全部子进程一起回收。
+    $ordered = @($Receipt.processes | Sort-Object { [int]($_.PSObject.Properties['role'] -and $_.role -ceq 'jobsim') })
+    foreach ($row in $ordered) {
         $process = Get-Process -Id ([int]$row.pid) -ErrorAction SilentlyContinue
         if (-not $process) { continue }
         try {
@@ -594,8 +637,14 @@ function New-UndoBackup([string]$Root,$Receipt) {
 
 function Assert-UndoSnapshot([string]$Root,$Receipt) {
     Set-StrictMode -Version 2
-    if ((Get-InventoryDigest (Get-ArtifactInventory $Root) -IncludeAcl) -cne (Get-InventoryDigest $Receipt.after -IncludeAcl)) { throw '产物清单含后续变化或未知对象，保留全部业务数据与产物。' }
+    $progress = Start-OriginProgress '反部署预检｜核对上次部署资源'
+    if ((Get-InventoryDigest (Get-ArtifactInventory $Root -Progress $progress) -IncludeAcl) -cne (Get-InventoryDigest $Receipt.after -IncludeAcl)) { throw '产物清单含后续变化或未知对象，保留全部业务数据与产物。' }
+    Complete-OriginProgress $progress
+    $progress = Start-OriginProgress '反部署预检｜复核将恢复的资源'
+    $checked = 0
     foreach ($row in @($Receipt.after)) {
+        Update-OriginProgress $progress $checked '已核对'
+        $checked++
         $before = @($Receipt.before | Where-Object { $_.path -ceq $row.path })
         if ($before.Count -eq 1 -and $before[0].hash -ceq $row.hash -and $before[0].acl -ceq $row.acl) { continue }
         $path = Join-Path $Root $row.path
@@ -604,6 +653,7 @@ function Assert-UndoSnapshot([string]$Root,$Receipt) {
         if ($row.hash -eq 'directory') { continue }
         if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $row.hash) { throw "产物已改变或缺失，保留并停止：$($row.path)" }
     }
+    Complete-OriginProgress $progress
 }
 
 function Move-UndoData([string]$Root,$Receipt,[string]$Policy) {
@@ -771,14 +821,16 @@ function Invoke-OriginUndo([string]$Root,[ValidateSet('backup','clear')][string]
         if ((Get-InventoryDigest (Get-ArtifactInventory $Root) -IncludeAcl) -cne (Get-InventoryDigest $receipt.before -IncludeAcl)) { throw '仍有未知或变更产物，部分恢复；原点保留。' }
         $receipt.status = 'complete'
         Save-Origin $Root $receipt
-        Write-Host ('反部署完成；原点：' + (Get-OriginLocation $Root))
+        Write-DeploymentSuccess ('反部署完成；原点：' + (Get-OriginLocation $Root))
         if ($receipt.undo.backup) { Write-Host ('数据备份：' + $receipt.undo.backup.path) }
     } finally { Exit-OriginLock $lock }
 }
 # 外置缓存位置由项目路径标识，保留原有工具与真正共享资源。
 function Get-DependencyCacheRoot([string]$Root) {
+    # 保留迁移前项目外专属依赖缓存的归属。
+    $cacheKey = $Root -creplace '([\\/])项目代码(?=[\\/]后端[\\/]后端代码$)', ''
     $sha = [Security.Cryptography.SHA256]::Create()
-    try { $id = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Root)))).Replace('-','').ToLowerInvariant() }
+    try { $id = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($cacheKey)))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
     $base = $env:LOCALAPPDATA
     if (-not $base) { $base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.cache' }
@@ -804,10 +856,10 @@ function Restore-DependencyCache([string]$Root) {
 
 function Show-UndoIntroduction {
     Write-Host '知序服务 | Windows 反部署' -ForegroundColor Red
-    Write-Host '按部署原点核对 .runtime、.tools、data 及登记的项目外专属缓存，默认备份至后端实现目录外的 UndeploymentBackups，再清理本次新建的数据。' -ForegroundColor Blue
-    Write-Host '先关闭部署运行窗口。原有数据/共享或已改变资源保留，外部PostgreSQL没有原生备份能力时停止全部操作。'
+    Write-Host '按部署原点核对 .runtime、.tools 及登记的项目外专属缓存。可先复用数据库归零流程；跳过时保留业务数据。' -ForegroundColor Blue
+    Write-Host '优先正常关闭部署窗口。确认后停止登记进程；资源按原点逐项恢复。'
     Write-Host 'fzf方向键/Tab选择；Esc取消。最后确认默认取消，选中执行后还须按空格复核。'
-    Write-Host '取消不停止进程、不创建日志/备份或修改业务。原点及重试记录保留在 .deployment-state/windows。'
+    Write-Host '反部署授权前取消不停止进程。归零子流程取消或失败时保留业务数据，停止后续资源恢复。原点和重试记录保留。'
     Write-Host ('目标：' + $ServerRoot)
     if ($Check -or $Plan) { return }
     if ([Console]::IsInputRedirected) { throw '请使用交互终端。' }
@@ -868,6 +920,42 @@ function Select-UndoOption([string]$Fzf,[string[]]$Rows,[string]$Title) {
     return ($selection -split '\|',2)[0]
 }
 
+# 数据归零由共享入口负责；主反部署仅执行已登记的资源恢复。
+function Invoke-ProjectOriginUndo([string]$Root, [string]$Fzf, [bool]$ResetRequested) {
+    $lock = Enter-OriginLock $Root
+    try {
+        $receipt = Read-Origin $Root
+        if (-not $receipt -or $receipt.status -notin @('deployed','undoing')) { throw '部署原点不允许本次反部署。' }
+        if ($receipt.undo -and -not $receipt.undo.dataDone) { throw '旧数据事务未完成，请核对原点和已保存的恢复记录。' }
+        Stop-OriginProcesses $Root $receipt
+        if (-not $receipt.undo) {
+            Assert-UndoSnapshot $Root $receipt
+            if ($ResetRequested) {
+                Write-DeploymentSuccess '反部署预检完成，正在准备打开数据库归零菜单。'
+                $status = Invoke-AcademicDatabaseReset $Root $Fzf
+                if ($status -eq 130) { throw [OperationCanceledException]::new('已取消数据库归零，反部署未继续。') }
+                if ($status -ne 0) { throw "数据库归零失败（退出码 $status），反部署未继续。" }
+                $policy = 'reset'
+            } else {
+                Write-Host '已跳过数据库归零，保留业务数据。'
+                $policy = 'retain'
+            }
+            $receipt.undo = [pscustomobject]@{ policy=$policy; backup=$null; dataDone=$true; done=@() }
+            $receipt.status = 'undoing'
+            Save-Origin $Root $receipt
+        } elseif ($receipt.undo.policy -ceq 'backup') {
+            $backup = $receipt.undo.backup
+            if (-not $backup -or (Get-InventoryDigest (Get-ArtifactInventory $backup.path @('data','.runtime/config.env'))) -cne $backup.hash) { throw '原备份无法复核，保留全部剩余对象。' }
+        }
+        Restore-OriginArtifacts $Root $receipt
+        Restore-DependencyCache $Root
+        if ((Get-InventoryDigest (Get-ArtifactInventory $Root) -IncludeAcl) -cne (Get-InventoryDigest $receipt.before -IncludeAcl)) { throw '仍有未知或变更产物，部分恢复；原点保留。' }
+        $receipt.status = 'complete'
+        Save-Origin $Root $receipt
+        Write-DeploymentSuccess ('反部署资源恢复完成；原点：' + (Get-OriginLocation $Root))
+    } finally { Exit-OriginLock $lock }
+}
+
 function Main {
     Show-UndoIntroduction
     if ($Check -and $Plan) { throw '-Check与-Plan不能同时使用。' }
@@ -876,28 +964,37 @@ function Main {
     if ($Check -or $Plan) {
         Write-Host ('原点状态：' + $receipt.status)
         Write-Host ('原有data：' + $receipt.dataExisted + '；数据库：' + $receipt.database)
-        Write-Host '计划：只核对清单内资源；备份完整data及账户配置。备份损坏、内容变化、未知锁、外部数据库均保留并停止。'
+        Write-Host '计划：只核对清单内资源和数据库归零检查点；未停止进程或修改数据。'
         return
     }
     if ($env:OS -ne 'Windows_NT') { throw '实际反部署仅支持Windows；当前系统仅支持-Check/-Plan。' }
     if ($receipt.status -eq 'complete') { Write-Host '此原点已完成，无需重复清理。'; return }
+    . (Join-Path $PSScriptRoot '../database-reset.ps1')
+    $resetRequested = $false
+    if ($receipt.undo -and -not $receipt.undo.dataDone) { throw '旧数据事务未完成，请核对原点和已保存的恢复记录。' }
+    if (-not $receipt.undo) { $resetRequested = Read-AcademicResetPreference -Undeploy }
+    if ($resetRequested) { Write-Host '已收到归零选择，确认反部署并完成预检后打开数据库归零菜单。' }
     $selector = Find-UndoSelector
-    $policy = Select-UndoOption $selector @('backup|数据库数据备份（默认）：完整data和配置，验证后清理本次新建源数据','clear|数据库数据清零：不备份，不可恢复','cancel|取消并保留当前状态') '选择数据策略；Esc取消'
-    if ($policy -eq 'cancel') { return }
     Write-Host ('准确数据范围：' + (Join-Path $ServerRoot 'data'))
     Write-Host ('程序/配置/依赖范围：' + (Join-Path $ServerRoot '.runtime') + '；' + (Join-Path $ServerRoot '.tools'))
     $cachePointer=Join-Path (Get-OriginLocation $ServerRoot) 'dependency-cache-root.txt'
     if (Test-Path -LiteralPath $cachePointer) { Write-Host ('外置专属依赖范围：' + [IO.File]::ReadAllText($cachePointer).Trim() + '；仅按子收据精确恢复。') }
     Write-Host ('原有data：' + $receipt.dataExisted + '；原有/共享/未知对象保留；原点文件不清除。')
+    if (@($receipt.processes | Where-Object { $_.PSObject.Properties['role'] -and $_.role -ceq 'jobsim' }).Count) {
+        Write-Host '关联的调试 JobsIM 只按本轮登记身份回收；其独立数据由 JobsIM 自身管理。'
+    }
     $confirm = Select-UndoOption $selector @('cancel|取消，保留当前状态','execute|确认按上述数据策略反部署') '危险操作：默认取消；请核对范围'
     if ($confirm -ne 'execute') { return }
     Write-Host '最后复核：按空格执行；其它键取消。' -ForegroundColor Red
     if ([Console]::ReadKey($true).Key -ne [ConsoleKey]::Spacebar) { return }
-    Invoke-OriginUndo $ServerRoot $policy
+    Write-Host '反部署预检｜正在核对已登记的服务和资源。'
+    Invoke-ProjectOriginUndo $ServerRoot $selector $resetRequested
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    try { Main } catch { Write-Host $_.Exception.Message -ForegroundColor Red; exit 1 }
+    try { Main }
+    catch [OperationCanceledException] { Write-Host $_.Exception.Message; exit 130 }
+    catch { Write-Host $_.Exception.Message -ForegroundColor Red; exit 1 }
 }
 
 # END JOBS_TERMINAL_STYLE_ORIGINAL_BODY

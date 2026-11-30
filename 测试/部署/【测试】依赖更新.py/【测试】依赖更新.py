@@ -254,6 +254,67 @@ Write-Output 'CACHE-ORIGIN-OK'
             result=subprocess.run([pwsh,'-NoLogo','-NoProfile','-File',str(fixture),str(ROOT/'部署/Windows/【Windows】部署.ps1/【Windows】部署.ps1'),str(project),str(ROOT/'部署/Windows/【Windows】反部署.ps1/【Windows】反部署.ps1')],env={**self.env,'LOCALAPPDATA':str(self.work/'ps-cache'),'MODIFY_CACHE':modified,'SELECTOR_FIXTURE':'#!'+sys.executable+'\n'+self.fzf('0.75.0')},cwd='/',capture_output=True,text=True,timeout=20)
             self.assert_ok(result);self.assertIn('CACHE-ORIGIN-OK',result.stdout)
 
+    def test_12_external_cache_progress_stays_out_of_manifests(self):
+        clock = self.work / 'clock'
+        clock.write_text('100\n')
+        verified_scan = self.work / 'verified-scan.tsv'
+        result = self.run_native(r'''
+date() {
+  if [ "${1:-}" != +%s ]; then
+    command date "$@"
+    return $?
+  fi
+  local now
+  IFS= read -r now < "$FIXTURE_CLOCK" || return 1
+  now=$((now + 5))
+  printf '%s\n' "$now" > "$FIXTURE_CLOCK" || return 1
+  printf '%s\n' "$now"
+}
+mkdir -p "$DEPENDENCY_CACHE_ROOT/.tools"
+i=1
+while [ "$i" -le 70 ]; do
+  printf 'fixture %s\n' "$i" > "$DEPENDENCY_CACHE_ROOT/.tools/fixture-$i"
+  i=$((i + 1))
+done
+
+lc_cache_seal
+LC_CACHE_ACTIVE=0
+lc_cache_begin
+cp "$LC_STATE/cache-origin/current.tsv" "$FIXTURE_VERIFIED_SCAN"
+
+printf 'later change\n' > "$DEPENDENCY_CACHE_ROOT/.tools/fixture-1"
+LC_CACHE_ACTIVE=0
+if lc_cache_begin; then
+  printf '%s\n' 'invalid cache reuse' >&2
+  exit 91
+fi
+[ "$LC_CACHE_ACTIVE" = 0 ]
+''', changes={'FIXTURE_CLOCK': str(clock), 'FIXTURE_VERIFIED_SCAN': str(verified_scan)})
+        self.assert_ok(result)
+        receipt = self.project / '.deployment-state' / 'posix' / 'cache-origin'
+        cache = Path((receipt / 'root').read_text().strip())
+        expected_rows = []
+        for item in [cache / '.runtime', cache / '.runtime/test-run', cache / '.tools']:
+            mode = item.stat().st_mode & 0o777
+            expected_rows.append(f'D\t-\t{mode:o}\t{item.relative_to(cache)}\n')
+        for number in range(1, 71):
+            item = cache / '.tools' / f'fixture-{number}'
+            mode = item.stat().st_mode & 0o777
+            digest = hashlib.sha256(f'fixture {number}\n'.encode()).hexdigest()
+            expected_rows.append(f'F\t{digest}\t{mode:o}\t{item.relative_to(cache)}\n')
+        expected = ''.join(sorted(expected_rows)).encode()
+        self.assertEqual((receipt / 'after.tsv').read_bytes(), expected)
+        self.assertEqual(verified_scan.read_bytes(), expected)
+        self.assertEqual((cache / '.tools/fixture-1').read_text(), 'later change\n')
+        self.assertEqual(len((receipt / 'current.tsv').read_text().splitlines()), len(expected_rows))
+        terminal = result.stdout + result.stderr
+        for label in ('依赖缓存｜扫描上次项目外依赖缓存', '资源封存｜封存项目外依赖缓存'):
+            progress = label + '｜进行中'
+            self.assertIn(progress, terminal)
+            self.assertIn(progress, self.log.read_text())
+        self.assertIn('已核对 64 项', terminal)
+        self.assertIn('项目外缓存与上次封存不一致', terminal)
+
     def cancel_case(self,body,changes):
         child=self.work/'child-pid';env={**self.env,**changes,'FIXTURE_CHILD':str(child)}
         script=self.script("trap 'stop_dependency_children; exit 130' INT TERM\n"+body+'\nprintf unexpected')

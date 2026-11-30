@@ -5,7 +5,7 @@
 
 <hr>
 <h2 id="前言-heading">🔥 <span id="前言">前言</span></h2>
-<p>本文记录已实现的自营课程／服务商品、交易订单、演示支付、交付、评价及写操作幂等。现有应用使用文件原子快照，或可选的数据库单行聚合事务；两种存储实现使用同一商城数据模型。实际建表定义见<a href="../../%E4%BB%A3%E7%A0%81/%E5%90%8E%E7%AB%AF/%E5%90%8E%E7%AB%AF%E4%BB%A3%E7%A0%81/Migrations/001_runtime.sql">001_runtime.sql</a>。1.0.0 人工确认的数据职责见<a href="#manual-payment-data">订单协作设计</a>，业务要求见<a href="../%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1/%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1.md#manual-payment-v1">主评审</a>。</p>
+<p>本文记录已实现的自营课程／服务商品、交易订单、演示支付、交付、评价及写操作幂等。现有应用使用文件原子快照，或可选的数据库单行聚合事务；两种存储实现使用同一商城数据模型。实际建表定义见<a href="../../代码/项目代码/后端/后端代码/Migrations/001_runtime.sql">001_runtime.sql</a>。1.0.0 人工确认的数据职责见<a href="#manual-payment-data">订单协作设计</a>，业务要求见<a href="../%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1/%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1.md#manual-payment-v1">主评审</a>。</p>
 <h2 id="storage-heading">一、<span id="storage">实际存储与关系</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <ul>
 <li>沿用文件原子快照；可选 <a href="https://www.postgresql.org/"><strong>PostgreSQL</strong></a> 的 <code>academic_runtime_state</code> 单行 JSONB 聚合。业务、审计与收据在同一存储事务中提交，文件模式由现有实例锁／互斥锁保护，数据库模式由 <code>FOR UPDATE</code> 串行化写入。</li>

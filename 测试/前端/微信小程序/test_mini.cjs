@@ -1,9 +1,9 @@
 // Created by Jobs. Run: node --test 测试/前端/微信小程序/test_mini.cjs
 const {test}=require('node:test');const assert=require('node:assert/strict');
-const {Client}=require('../../../代码/前端/微信小程序/Utils/api');
+const {Client}=require('../../../代码/项目代码/前端/微信小程序/Utils/api');
 const fs=require('node:fs');const path=require('node:path');const vm=require('node:vm');
 function pageHarness(page,api,wx={}){
-  let definition;vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../代码/前端/微信小程序/Pages',page,'index.js'),'utf8'),{Page:value=>definition=value,getApp:()=>({api}),wx,require});
+  let definition;vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../代码/项目代码/前端/微信小程序/Pages',page,'index.js'),'utf8'),{Page:value=>definition=value,getApp:()=>({api}),wx,require});
   return {...definition,data:JSON.parse(JSON.stringify(definition.data)),setData(value){Object.assign(this.data,value)}};
 }
 function harness(handler){const wx={getStorageSync(){return ''},setStorageSync(){},request(o){handler(o)}};return new Client(wx)}

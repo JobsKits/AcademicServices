@@ -18,9 +18,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 TEST_ROOT = ROOT / "测试"
-SERVER = ROOT / "代码/后端/后端代码"
-DESKTOP = ROOT / "代码/前端/PC端/Python/Zhixu"
-FLUTTER = ROOT / "代码/前端/移动端/Flutter"
+SERVER = ROOT / "代码/项目代码/后端/后端代码"
+DESKTOP = ROOT / "代码/项目代码/前端/PC端/Python/Zhixu"
+FLUTTER = ROOT / "代码/项目代码/前端/移动端/Flutter"
 GROUPS = {
     "go": "后端同包单元／并发回归及 vet；缺专用 PG 库会明确跳过数据库用例",
     "desktop": "桌面数据、离屏界面、打包与引导保护；不生成 APP／DMG／EXE",

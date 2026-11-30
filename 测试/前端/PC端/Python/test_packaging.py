@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = next(parent for parent in Path(__file__).resolve().parents if (parent / '代码').is_dir() and (parent / '测试').is_dir())
-SCRIPT = ROOT / "代码/前端/PC端/Python/Zhixu/Scripts/manage.py"
+SCRIPT = ROOT / "代码/项目代码/前端/PC端/Python/Zhixu/Scripts/manage.py"
 SPEC = importlib.util.spec_from_file_location("zhixu_manage", SCRIPT)
 manage = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(manage)

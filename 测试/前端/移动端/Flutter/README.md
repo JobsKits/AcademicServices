@@ -22,7 +22,7 @@
 python3 './测试/运行测试.py/运行测试.py' --group flutter
 ```
 
-只运行商城用例时，在 `../../../../代码/前端/移动端/Flutter/` 执行：
+只运行商城用例时，在 `../../../../代码/项目代码/前端/移动端/Flutter/` 执行：
 
 ```shell
 flutter test --no-pub ../../../../测试/前端/移动端/Flutter/shop_test.dart

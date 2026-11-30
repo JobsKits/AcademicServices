@@ -1,6 +1,6 @@
 ﻿# 脚本自述：在当前后端配置、准备本地Go、编译并启动，不修改全局PATH或防火墙。
 # 双击同级【Windows】部署.cmd包内的同名启动器进入；首次设置两组不同密码。-Check仅读取，不下载或写入。
-param([switch]$Check,[switch]$Plan)
+param([switch]$Check,[switch]$Plan,[switch]$Standalone)
 # Jobs enter-choice emphasis is display-only; input and business decisions stay with callers.
 # BEGIN JOBS_TERMINAL_STYLE_V1 - session-only colors; no profile or registry changes.
 function New-JobsTerminalStyleState {
@@ -263,23 +263,9 @@ try {
     }
 # BEGIN JOBS_TERMINAL_STYLE_ORIGINAL_BODY
 # Keep control sequences out of redirected output and PowerShell information records.
-function Test-JobsEnterChoiceColor {
-    if ($null -ne [Environment]::GetEnvironmentVariable('NO_COLOR', 'Process') -or
-        $env:TERM -ieq 'dumb' -or
-        ($env:OS -ne 'Windows_NT' -and -not $env:TERM) -or
-        $env:PLAIN_OUTPUT -eq '1' -or $env:IS_SOURCETREE_RUNTIME -eq '1') { return $false }
-    if ($Host.Name -cne 'ConsoleHost' -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
-        return $false
-    }
-    foreach ($name in [Environment]::GetEnvironmentVariables('Process').Keys) {
-        if ($name -match '^(SOURCETREE|SOURCE_TREE)') { return $false }
-    }
-    return $true
-}
-
 function Write-JobsEnterChoiceText {
     param([Parameter(Position=0)][string]$Text, [switch]$NoNewline)
-    if (-not (Test-JobsEnterChoiceColor)) {
+    if (-not (Test-JobsDisplayColor)) {
         if ($Host.Name -ne 'ConsoleHost') {
             Write-Host $Text -NoNewline:$NoNewline
         } elseif ($NoNewline) {
@@ -313,17 +299,41 @@ function Read-JobsEnterChoiceHost {
 
 
 $ErrorActionPreference = 'Stop'
-$CodeRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../代码'))
+$CodeRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../代码/项目代码'))
 $DeployRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $ServerRoot = Join-Path $CodeRoot '后端/后端代码'
 $LogFile = Join-Path $ServerRoot ('.runtime/logs/deploy-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
 $GoExe = ''
 $DeployMode = ''; $CloudflaredExe = ''; $LocalUrl = ''; $LanAddress = ''; $LanPort = 0
 $DebugCaDirectory = ''; $DebugTlsStage = ''; $DebugTlsDirectory = ''
-$OwnServer = $null; $OwnTunnel = $null
+$OwnServer = $null; $OwnTunnel = $null; $OwnJobsIM = $null
+$JointJobsIM = $null; $JointOnlineConnection = $null; $JointPwsh = ''
+$JointJobsIMState = ''; $JointDebugPort = 0
+$SessionRecordPath = ''; $SessionStopPath = ''
 $OriginLock = $null
 # 打印自述并等待执行确认。
 # BEGIN JOBS DEPLOYMENT LIFECYCLE
+# 交互提示和完成提示共用控制台配色判断。
+function Test-JobsDisplayColor {
+    if ($null -ne [Environment]::GetEnvironmentVariable('NO_COLOR', 'Process') -or
+        $env:TERM -ieq 'dumb' -or
+        ($env:OS -ne 'Windows_NT' -and -not $env:TERM) -or
+        $env:PLAIN_OUTPUT -eq '1' -or $env:IS_SOURCETREE_RUNTIME -eq '1') { return $false }
+    if ($Host.Name -cne 'ConsoleHost' -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        return $false
+    }
+    foreach ($name in [Environment]::GetEnvironmentVariables('Process').Keys) {
+        if ($name -match '^(SOURCETREE|SOURCE_TREE)') { return $false }
+    }
+    return $true
+}
+
+# 只为当前控制台的成功提示着色，记录仍使用原始文字。
+function Write-DeploymentSuccess([string]$Text) {
+    if (Test-JobsDisplayColor) { Write-Host $Text -ForegroundColor Green }
+    else { Write-Host $Text }
+}
+
 # 原点与恢复函数由本脚本内嵌；严格模式仅限定在生命周期函数内。
 function Assert-PlainPath([string]$Path) {
     Set-StrictMode -Version 2
@@ -402,7 +412,27 @@ function Exit-OriginLock($Lock) {
     } finally { $Lock.stream.Dispose() }
 }
 
-function Get-ArtifactInventory([string]$Root,[string[]]$Parts = @('.runtime','.tools')) {
+# 单独计时每个预检阶段。
+function Start-OriginProgress([string]$Title) {
+    Write-Host "${Title}｜开始"
+    return @{ title = $Title; timer = [System.Diagnostics.Stopwatch]::StartNew(); nextUpdate = 5 }
+}
+
+# 每隔至少五秒显示实际已处理项，避免逐项刷屏。
+function Update-OriginProgress($Progress,[int]$Count,[string]$Activity) {
+    $elapsed = $Progress.timer.Elapsed.TotalSeconds
+    if ($elapsed -ge $Progress.nextUpdate) {
+        Write-Host ('{0}｜进行中，已用 {1}s（{2} {3} 项）' -f $Progress.title,[Math]::Floor($elapsed),$Activity,$Count)
+        $Progress.nextUpdate = $elapsed + 5
+    }
+}
+
+# 该阶段校验成功后报告总耗时。
+function Complete-OriginProgress($Progress) {
+    Write-DeploymentSuccess ('{0}｜完成，用时 {1}s' -f $Progress.title,[Math]::Floor($Progress.timer.Elapsed.TotalSeconds))
+}
+
+function Get-ArtifactInventory([string]$Root,[string[]]$Parts = @('.runtime','.tools'),$Progress) {
     Set-StrictMode -Version 2
     $rows = @()
     foreach ($part in $Parts) {
@@ -419,6 +449,7 @@ function Get-ArtifactInventory([string]$Root,[string[]]$Parts = @('.runtime','.t
             $sddl = ''
             if ($env:OS -eq 'Windows_NT') { $sddl = (Get-Acl -LiteralPath $item.FullName).Sddl }
             $rows += [pscustomobject]@{ path=$relative; hash=$hash; acl=$sddl }
+            if ($Progress) { Update-OriginProgress $Progress $rows.Count '已核对' }
         }
     }
     return @($rows | Sort-Object path)
@@ -459,8 +490,9 @@ function Read-Origin([string]$Root) {
     return $receipt
 }
 
-function Copy-OriginFiles([string]$Root,$Rows,[string]$Destination) {
+function Copy-OriginFiles([string]$Root,$Rows,[string]$Destination,$Progress) {
     Set-StrictMode -Version 2
+    $copied = 0
     foreach ($row in @($Rows | Where-Object { $null -ne $_ } | Sort-Object { $_.path.Length })) {
         $source = Join-Path $Root $row.path
         $target = Join-Path $Destination $row.path
@@ -472,16 +504,21 @@ function Copy-OriginFiles([string]$Root,$Rows,[string]$Destination) {
             Copy-Item -LiteralPath $source -Destination $target
             if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne $row.hash -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $row.hash) { throw '原点复制时文件变化，未开始部署。' }
         }
+        $copied++
+        if ($Progress) { Update-OriginProgress $Progress $copied '已备份' }
     }
 }
 
-function Start-Origin([string]$Root) {
+function Start-Origin([string]$Root, [scriptblock]$BeforeChanges) {
     Set-StrictMode -Version 2
     $receipt = Read-Origin $Root
     if ($receipt -and $receipt.status -ne 'complete') {
         if ($receipt.status -ne 'deployed') { throw '上轮部署或反部署未完成，请先按原点核对恢复；禁止覆盖依据。' }
-        $current = Get-ArtifactInventory $Root
+        $progress = Start-OriginProgress '部署预检｜核对上次部署资源'
+        $current = Get-ArtifactInventory $Root -Progress $progress
         if ((Get-InventoryDigest $current -IncludeAcl) -cne (Get-InventoryDigest $receipt.after -IncludeAcl)) { throw '上轮产物已被后续修改，请先核对反部署原点，不覆盖后续内容。' }
+        Complete-OriginProgress $progress
+        if ($BeforeChanges) { & $BeforeChanges }
         $receipt.status = 'deploying'
         Save-Origin $Root $receipt
         return
@@ -491,25 +528,32 @@ function Start-Origin([string]$Root) {
     if ($receipt) {
         throw '此原点已完成反部署。重新部署前请把整个 .deployment-state 私密归档到项目外，保留审计；不自动覆盖或复用旧原点。'
     } elseif (Test-Path -LiteralPath $directory) { throw '原点目录无有效收据，保留以供人工核查。' }
-    $before = @(Get-ArtifactInventory $Root)
+    if ($BeforeChanges) { & $BeforeChanges }
+    $progress = Start-OriginProgress '部署预检｜扫描首次部署原点'
+    $before = @(Get-ArtifactInventory $Root -Progress $progress)
+    Complete-OriginProgress $progress
     $null = New-Item -ItemType Directory -Path $directory
     Protect-Origin $directory
     $receipt = [pscustomobject]@{ schema=1; id=[guid]::NewGuid().ToString('N'); root=$Root; status='preparing'; before=$before; after=@(); dataExisted=(Test-Path -LiteralPath (Join-Path $Root 'data')); database='file'; processes=@(); undo=$null }
     Save-Origin $Root $receipt
-    Copy-OriginFiles $Root $before (Join-Path $directory 'original')
+    $progress = Start-OriginProgress '部署预检｜备份首次部署原点'
+    Copy-OriginFiles $Root $before (Join-Path $directory 'original') -Progress $progress
+    Complete-OriginProgress $progress
     $receipt.status = 'deploying'
     Save-Origin $Root $receipt
 }
 
-function Complete-Origin([string]$Root,[string]$DatabaseURL) {
+function Complete-Origin([string]$Root,[string]$DatabaseURL,[string]$ProgressTitle = '部署收尾｜封存部署产物') {
     Set-StrictMode -Version 2
     $receipt = Read-Origin $Root
     if (-not $receipt -or $receipt.status -ne 'deploying') { throw '部署原点未开始，禁止伪造完成记录。' }
-    $receipt.after = @(Get-ArtifactInventory $Root)
+    $progress = Start-OriginProgress $ProgressTitle
+    $receipt.after = @(Get-ArtifactInventory $Root -Progress $progress)
     $receipt.database = $(if ($DatabaseURL) { 'postgresql-external' } else { 'file' })
     $receipt | Add-Member -MemberType NoteProperty -Name stoppedMarker -Value (Get-OwnedStoppedMarker $Root $receipt) -Force
     $receipt.status = 'deployed'
     Save-Origin $Root $receipt
+    Complete-OriginProgress $progress
 }
 
 # Windows强制结束子进程可能留下O_EXCL标记；仅封存同一收据进程所写且已死亡的标记。
@@ -535,18 +579,20 @@ function Get-OwnedStoppedMarker([string]$Root,$Receipt) {
     return [pscustomobject]@{ pid=$markerPid; hash=$hash; started=$rows[0].started }
 }
 
-function Add-OriginProcess([string]$Root,$Process) {
+function Add-OriginProcess([string]$Root,$Process,[string]$Role = 'service') {
     Set-StrictMode -Version 2
     $receipt = Read-Origin $Root
     $Process.Refresh()
     if ($Process.HasExited) { return }
-    $receipt.processes = @($receipt.processes) + @([pscustomobject]@{ pid=$Process.Id; started=$Process.StartTime.ToUniversalTime().Ticks.ToString(); path=$Process.Path })
+    $receipt.processes = @($receipt.processes) + @([pscustomobject]@{ pid=$Process.Id; started=$Process.StartTime.ToUniversalTime().Ticks.ToString(); path=$Process.Path; role=$Role })
     Save-Origin $Root $receipt
 }
 
 function Stop-OriginProcesses([string]$Root,$Receipt) {
     Set-StrictMode -Version 2
-    foreach ($row in @($Receipt.processes)) {
+    # 学术后端先停，受管 JobsIM 由本轮 Job 确保其全部子进程一起回收。
+    $ordered = @($Receipt.processes | Sort-Object { [int]($_.PSObject.Properties['role'] -and $_.role -ceq 'jobsim') })
+    foreach ($row in $ordered) {
         $process = Get-Process -Id ([int]$row.pid) -ErrorAction SilentlyContinue
         if (-not $process) { continue }
         try {
@@ -602,8 +648,14 @@ function New-UndoBackup([string]$Root,$Receipt) {
 
 function Assert-UndoSnapshot([string]$Root,$Receipt) {
     Set-StrictMode -Version 2
-    if ((Get-InventoryDigest (Get-ArtifactInventory $Root) -IncludeAcl) -cne (Get-InventoryDigest $Receipt.after -IncludeAcl)) { throw '产物清单含后续变化或未知对象，保留全部业务数据与产物。' }
+    $progress = Start-OriginProgress '反部署预检｜核对上次部署资源'
+    if ((Get-InventoryDigest (Get-ArtifactInventory $Root -Progress $progress) -IncludeAcl) -cne (Get-InventoryDigest $Receipt.after -IncludeAcl)) { throw '产物清单含后续变化或未知对象，保留全部业务数据与产物。' }
+    Complete-OriginProgress $progress
+    $progress = Start-OriginProgress '反部署预检｜复核将恢复的资源'
+    $checked = 0
     foreach ($row in @($Receipt.after)) {
+        Update-OriginProgress $progress $checked '已核对'
+        $checked++
         $before = @($Receipt.before | Where-Object { $_.path -ceq $row.path })
         if ($before.Count -eq 1 -and $before[0].hash -ceq $row.hash -and $before[0].acl -ceq $row.acl) { continue }
         $path = Join-Path $Root $row.path
@@ -612,6 +664,7 @@ function Assert-UndoSnapshot([string]$Root,$Receipt) {
         if ($row.hash -eq 'directory') { continue }
         if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $row.hash) { throw "产物已改变或缺失，保留并停止：$($row.path)" }
     }
+    Complete-OriginProgress $progress
 }
 
 function Move-UndoData([string]$Root,$Receipt,[string]$Policy) {
@@ -779,14 +832,16 @@ function Invoke-OriginUndo([string]$Root,[ValidateSet('backup','clear')][string]
         if ((Get-InventoryDigest (Get-ArtifactInventory $Root) -IncludeAcl) -cne (Get-InventoryDigest $receipt.before -IncludeAcl)) { throw '仍有未知或变更产物，部分恢复；原点保留。' }
         $receipt.status = 'complete'
         Save-Origin $Root $receipt
-        Write-Host ('反部署完成；原点：' + (Get-OriginLocation $Root))
+        Write-DeploymentSuccess ('反部署完成；原点：' + (Get-OriginLocation $Root))
         if ($receipt.undo.backup) { Write-Host ('数据备份：' + $receipt.undo.backup.path) }
     } finally { Exit-OriginLock $lock }
 }
 # 外置缓存位置由项目路径标识，保留原有工具与真正共享资源。
 function Get-DependencyCacheRoot([string]$Root) {
+    # 保留迁移前项目外专属依赖缓存的归属。
+    $cacheKey = $Root -creplace '([\\/])项目代码(?=[\\/]后端[\\/]后端代码$)', ''
     $sha = [Security.Cryptography.SHA256]::Create()
-    try { $id = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Root)))).Replace('-','').ToLowerInvariant() }
+    try { $id = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($cacheKey)))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
     $base = $env:LOCALAPPDATA
     if (-not $base) { $base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.cache' }
@@ -812,14 +867,21 @@ function Restore-DependencyCache([string]$Root) {
 
 function Show-Intro {
     Write-Host "知序服务 | Windows 部署" -ForegroundColor Red
-    $intro = '1、自述回车后选择本地部署或服务器部署。本地默认仅本机／模拟器，另可选择局域网或临时公网穿透。'
-    if (Test-JobsEnterChoiceColor) { Write-Host $intro -ForegroundColor Blue }
+    $intro = if ($Standalone) { '自述回车后选择单项目本地部署或服务器部署。' } else {
+        '自述回车后输入或拖入独立 JobsIM 项目，再选本轮隔离调试或线上接入。'
+    }
+    if (Test-JobsDisplayColor) { Write-Host $intro -ForegroundColor Blue }
     else { Write-Host $intro }
-    Write-Host '静态锁仅Bootstrap；选模式后查官方最新稳定Go/fzf，本地另查cloudflared；摘要及健康通过后采用项目外版本缓存。' -ForegroundColor Blue
-    Write-Host '默认回环和局域网不启动隧道。临时公网穿透为Demo，服务器部署只运行后端。'
-    Write-Host '2、记录部署原点，再写 .runtime、data 和项目外专属缓存；原.tools只读复用，专属新缓存按原点撤回，不改全局PATH、系统服务或防火墙。'
-    Write-Host '3、编译成功后在当前窗口运行；Ctrl+C停止，业务数据保留。'
-    Write-Host '4、Go模块默认goproxy.cn，失败回退官方；GOPROXY可覆盖，仅当前进程生效。'
+    if ($Standalone) {
+        Write-Host '本地默认回环 HTTPS，另可选同 Wi-Fi 或需单独确认的临时公网穿透。'
+        Write-Host '服务器模式复用生产配置，只运行后端。'
+    } else {
+        Write-Host '联合调试默认从本机浏览器／模拟器使用，可选同一 Wi-Fi；两服务使用本轮私有数据。'
+        Write-Host '线上先核验既有 JobsIM HTTPS 和接入令牌。原单项目模式通过 -Standalone 进入。'
+    }
+    Write-Host '记录部署原点和专属缓存归属后编译，在当前窗口运行。Ctrl+C 停止，业务数据保留。'
+    Write-Host '模式确认后核验官方稳定 Go／fzf；Go 模块可由 GOPROXY 覆盖，仅作用于本次进程。'
+    Write-Host '页面就绪后可用 fzf 打开前端用户页或后端管理页；默认不打开。'
     Write-Host "源码：$ServerRoot"
     Write-Host "日志：$LogFile"
     if ($Check -or $Plan) { return }
@@ -829,7 +891,7 @@ function Show-Intro {
 # 检查源码与Windows平台。
 function Test-Source {
     if ($env:OS -ne 'Windows_NT') { throw '请使用当前系统专属入口。' }
-    if (-not (Test-Path (Join-Path $ServerRoot 'go.mod')) -or -not (Test-Path (Join-Path $ServerRoot 'cmd/server'))) { throw '请保持根目录部署与代码/后端/后端代码的相对结构。' }
+    if (-not (Test-Path (Join-Path $ServerRoot 'go.mod')) -or -not (Test-Path (Join-Path $ServerRoot 'cmd/server'))) { throw '请保持根目录部署与代码/项目代码/后端/后端代码的相对结构。' }
 }
 # 创建本次日志和工程内运行目录。
 function Initialize-Runtime {
@@ -943,6 +1005,9 @@ function Configure-Server {
     }
     $env:DATA_DIR = Join-Path $ServerRoot 'data'
     Select-StaticRoots
+    Initialize-ServerBuildEnvironment
+}
+function Initialize-ServerBuildEnvironment {
     if (-not $env:GOPROXY) { $env:GOPROXY = 'https://goproxy.cn|https://proxy.golang.org|direct' }
     $env:GOTELEMETRY = 'off'
     $env:GOMODCACHE = Join-Path $DependencyCacheRoot '.tools/gomodcache'
@@ -988,14 +1053,23 @@ function Expire-AccessQr {
 function Show-AccessQr([string]$BaseUrl,[string]$Title,[string]$UserLabel = '用户端（复制下方整行）') {
     $base = $BaseUrl.TrimEnd('/')
     Write-AccessUrl $UserLabel "$base/client/"
-    Write-AccessUrl '管理端（复制下方整行）' "$base/admin/"
+    $adminReady = Write-AdminAccessUrl '管理端（复制下方整行）' "$base/admin/"
     if (-not $script:QrReady -or ([uri]$base).IsLoopback -or ([uri]$base).Host -eq '0.0.0.0') { return }
     try {
-        $qrArgs = @('--output-dir',$QrOutput,'--title',$Title,'--entry',"用户端|$base/client/",'--entry',"管理端|$base/admin/",'--terminal-width','0')
+        $qrArgs = @('--output-dir',$QrOutput,'--title',$Title,'--entry',"用户端|$base/client/",'--terminal-width','0')
+        if ($adminReady) { $qrArgs += @('--entry',"管理端|$base/admin/") }
         if (Test-Path -LiteralPath (Join-Path $QrOutput 'index.html')) { Expire-AccessQr }
         & $QrBinary @qrArgs
         if ($LASTEXITCODE -ne 0) { throw '二维码参数或写入失败。' }
     } catch { Expire-AccessQr; Write-Host '警告：二维码未生成；原URL仍可复制，服务继续运行。' -ForegroundColor Yellow }
+}
+function Write-AdminAccessUrl([string]$Label,[string]$Url) {
+    if ($env:ADMIN_STATIC_DIR -and (Test-Path -LiteralPath (Join-Path $env:ADMIN_STATIC_DIR 'index.html') -PathType Leaf)) {
+        Write-AccessUrl $Label $Url
+        return $true
+    }
+    Write-Host '管理端页面尚未构建，请按部署说明提供 Flutter Web 成品。'
+    return $false
 }
 function Write-AccessUrl([string]$Label,[string]$Url) {
     Write-Host $Label
@@ -1004,6 +1078,137 @@ function Write-AccessUrl([string]$Label,[string]$Url) {
         try { Write-Host $Url } finally { [Console]::Write(([char]27).ToString() + '[0m') }
     } else { Write-Host $Url }
 }
+
+# 只等待本轮 fzf，并保持已有服务退出和会话交接的监测。
+function Read-DeploymentBrowserChoice([string[]]$Choices) {
+    $selector = $null; $items = $null; $result = $null
+    $options = @{}
+    $consoleModes = @{}
+    try {
+        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+            if (-not ('Jobs.DeploymentBrowserConsole' -as [type])) {
+                Add-Type -Namespace Jobs -Name DeploymentBrowserConsole -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int n);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr h, out uint mode);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint mode);
+'@
+            }
+            foreach ($number in @(-10,-11)) {
+                $handle = [Jobs.DeploymentBrowserConsole]::GetStdHandle($number)
+                $mode = [uint32]0
+                if (-not [Jobs.DeploymentBrowserConsole]::GetConsoleMode($handle,[ref]$mode)) { return 'skip' }
+                $consoleModes[$handle] = $mode
+            }
+            $cursorVisible = [Console]::CursorVisible
+        }
+        foreach ($key in @('FZF_DEFAULT_COMMAND','FZF_DEFAULT_OPTS','FZF_DEFAULT_OPTS_FILE')) {
+            $options[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+            [Environment]::SetEnvironmentVariable($key,$null,'Process')
+        }
+        $items = [IO.Path]::GetTempFileName()
+        $result = [IO.Path]::GetTempFileName()
+        [IO.File]::WriteAllLines($items,$Choices,(New-Object Text.UTF8Encoding($false)))
+        $parameters = Get-DeploymentSelectorArguments '浏览器访问' '↑/↓ 选择、回车确认；Esc 跳过，服务继续运行'
+        $arguments = ($parameters | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
+        $selector = Start-Process -FilePath $FzfExe -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardInput $items -RedirectStandardOutput $result
+        while (-not $selector.WaitForExit(250)) {
+            if ((Test-AcademicSessionStop) -or $OwnServer.HasExited -or ($OwnTunnel -and $OwnTunnel.HasExited) -or
+                ($OwnJobsIM -and $OwnJobsIM.HasExited)) { return 'skip' }
+        }
+        if ($selector.ExitCode -in @(1,130)) { return 'skip' }
+        if ($selector.ExitCode -ne 0) { throw "fzf 退出码 $($selector.ExitCode)" }
+        $selection = [IO.File]::ReadAllLines($result,[Text.Encoding]::UTF8)
+        if ($selection.Length -ne 1) { return 'skip' }
+        return $selection[0]
+    } finally {
+        if ($selector) {
+            if (-not $selector.HasExited) {
+                Stop-Process -InputObject $selector -ErrorAction SilentlyContinue
+                $null = $selector.WaitForExit(1000)
+                foreach ($handle in $consoleModes.Keys) {
+                    $null = [Jobs.DeploymentBrowserConsole]::SetConsoleMode($handle,$consoleModes[$handle])
+                }
+                if ($consoleModes.Count) { [Console]::CursorVisible = $cursorVisible }
+            }
+            $selector.Dispose()
+        }
+        foreach ($temporary in @($items,$result)) {
+            if ($temporary) { Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue }
+        }
+        foreach ($key in $options.Keys) { [Environment]::SetEnvironmentVariable($key,$options[$key],'Process') }
+    }
+}
+
+# 只在可交互的桌面打开已发布的同源网页；证书只交给系统证书界面。
+function Show-DeploymentBrowserChoice([string]$BaseUrl,[string]$PublicCertificate = '') {
+    if (-not [Environment]::UserInteractive -or $Host.Name -cne 'ConsoleHost' -or
+        [Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or
+        $env:TERM -ieq 'dumb' -or $env:SSH_CONNECTION -or $env:SSH_TTY -or
+        $env:IS_SOURCETREE_RUNTIME -eq '1' -or -not $FzfExe -or -not $OwnServer) { return }
+    $origin = $null
+    if ($BaseUrl -match '[\s\p{Cc}?#@\\]' -or -not [uri]::TryCreate($BaseUrl,[UriKind]::Absolute,[ref]$origin) -or
+        $origin.Scheme -notin @('http','https') -or -not $origin.Host) { return }
+    $base = $origin.AbsoluteUri.TrimEnd('/')
+    if (-not $PublicCertificate) {
+        # 服务器和公网隧道地址必须使用系统信任并通过健康检查。
+        $healthy = $false
+        for ($attempt = 0; $attempt -lt 3; $attempt++) {
+            try {
+                $response = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 2 -Uri "$base/healthz"
+                $healthy = ($response.StatusCode -eq 200)
+            } catch {}
+            if ($healthy -or $OwnServer.HasExited -or (Test-AcademicSessionStop)) { break }
+            if ($attempt -lt 2) { Start-Sleep -Seconds 1 }
+        }
+        if (-not $healthy) { Write-Host '浏览器菜单已跳过：本轮访问地址尚未通过健康检查。'; return }
+    }
+    $choices = @("skip`t不打开浏览器（默认）")
+    if ($env:CLIENT_STATIC_DIR -and (Test-Path -LiteralPath (Join-Path $env:CLIENT_STATIC_DIR 'index.html') -PathType Leaf)) {
+        $choices += "client`t打开前端用户页"
+    }
+    if ($env:ADMIN_STATIC_DIR -and (Test-Path -LiteralPath (Join-Path $env:ADMIN_STATIC_DIR 'index.html') -PathType Leaf)) {
+        $choices += "admin`t打开后端管理页"
+    }
+    if ($choices.Count -eq 3) { $choices += "both`t打开前端用户页和后端管理页" }
+    if ($PublicCertificate -and (Test-Path -LiteralPath $PublicCertificate -PathType Leaf)) {
+        try {
+            Assert-PlainPath $PublicCertificate
+            $choices += "certificate`t打开公开调试 CA，手动设置信任"
+        } catch { Write-Warning '公开调试 CA 路径无法核验，证书选项不可用。' }
+    }
+    if ($choices.Count -eq 1) { return }
+    Write-DeploymentSuccess '部署成功｜可选择打开前端用户页或后端管理页。'
+    $privateKeys = @('ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','DATABASE_URL','JOBS_IM_HOST_CHAT_TOKEN','SHOP_PAYMENT_QR',
+        'SMTP_USERNAME','SMTP_PASSWORD','GOPROXY','JOBS_IM_HOST_CHAT_CONFIG','LOCAL_DEBUG_PASSWORDS')
+    $saved = @{}
+    try {
+        foreach ($key in $privateKeys) {
+            $saved[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+            [Environment]::SetEnvironmentVariable($key,$null,'Process')
+        }
+        while ($true) {
+            $selected = Read-DeploymentBrowserChoice $choices
+            if ($selected -ceq 'skip' -or $OwnServer.HasExited -or (Test-AcademicSessionStop) -or
+                ($OwnTunnel -and $OwnTunnel.HasExited) -or ($OwnJobsIM -and $OwnJobsIM.HasExited) -or
+                -not ($choices | Where-Object { $_.StartsWith("$selected`t",[StringComparison]::Ordinal) })) { return }
+            try {
+                if ($selected -ceq 'certificate') {
+                    Assert-PlainPath $PublicCertificate
+                    Write-Host '请核对 SHA-256 指纹，在证书界面确认信任后回到本菜单。'
+                    Start-Process -FilePath $PublicCertificate
+                    continue
+                }
+                if ($selected -cne 'admin') { Start-Process -FilePath "$base/client/" }
+                if ($selected -cne 'client') { Start-Process -FilePath "$base/admin/" }
+            } catch { Write-Warning '未能打开所选内容，请复制已显示的访问地址或证书路径。' }
+            return
+        }
+    } catch { Write-Warning '浏览器菜单暂不可用，请复制已显示的访问地址。' }
+    finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key,$saved[$key],'Process') }
+    }
+}
+
 # 外部入口需显式配置；回环地址明确标注不能用手机访问。
 function Show-ServerAccess {
     if ($env:PUBLIC_BASE_URL -and ($env:PUBLIC_BASE_URL -notmatch '^https?://[^/?#@]+(?:/[^?#@]*)?$')) { Write-Host 'PUBLIC_BASE_URL必须为不含账户、查询参数或片段的HTTP/HTTPS入口；未显示该配置值。'; return }
@@ -1013,17 +1218,26 @@ function Show-ServerAccess {
         if ($port -match '^\d+$') {
             Write-Host '仅本机：回环地址不能供手机扫码访问；请配置PUBLIC_BASE_URL为实际HTTPS域名后重新部署。'
             Write-AccessUrl '仅本机｜用户端' "http://127.0.0.1:$port/client/"
-            Write-AccessUrl '仅本机｜管理端' "http://127.0.0.1:$port/admin/"
+            [void](Write-AdminAccessUrl '仅本机｜管理端' "http://127.0.0.1:$port/admin/")
         }
     }
 }
 # 前台启动，错误可见，Ctrl+C停止。
 function Start-Server {
     Write-Host "启动 | $env:LISTEN_ADDR | 管理端 /admin/ | Ctrl+C停止"
-    $script:OwnServer = Start-Process -FilePath (Join-Path $ServerRoot '.runtime/bin/server.exe') -WorkingDirectory $ServerRoot -NoNewWindow -PassThru
+    $binary = Join-Path $ServerRoot '.runtime/bin/server.exe'
+    if ($DeployMode -ceq 'online') {
+        Initialize-JointProcessJob
+        $script:OwnServer = [AcademicDeploymentJob]::Start($binary,(ConvertTo-NativeArgument $binary),$ServerRoot,$null)
+    } else {
+        $script:OwnServer = Start-Process -FilePath $binary -WorkingDirectory $ServerRoot -NoNewWindow -PassThru
+    }
     Add-OriginProcess $ServerRoot $script:OwnServer
     Show-ServerAccess
-    while (-not $OwnServer.WaitForExit(1000)) { }
+    $base = $env:PUBLIC_BASE_URL
+    if (-not $base) { $base = 'http://127.0.0.1:' + ($env:LISTEN_ADDR -split ':')[-1] }
+    Show-DeploymentBrowserChoice $base
+    while (-not $OwnServer.WaitForExit(1000)) { if (Test-AcademicSessionStop) { return } }
     if ($OwnServer.ExitCode -ne 0) { throw "服务退出码 $($OwnServer.ExitCode)" }
 }
 # 当前宿主架构只映射真实存在的原生资产。
@@ -1108,6 +1322,11 @@ function Ensure-LocalTool([string]$Name) {
     if (-not (Test-LocalTool $Name $local)) { throw '工具发布复检失败。' }
     return $local
 }
+# 开始菜单和就绪后菜单共用 fzf 的显示与返回协议。
+function Get-DeploymentSelectorArguments([string]$Prompt,[string]$Header) {
+    return @('--height=45%','--layout=reverse','--border','--no-multi',"--delimiter=`t",
+        '--with-nth=2','--accept-nth=1',"--prompt=$Prompt > ","--header=$Header")
+}
 # fzf接收UTF8显示文本；局部编码和选项随后恢复。
 function Select-DeploymentOption([string]$Fzf,[string]$Prompt,[string[]]$Choices) {
     $savedOutput = $OutputEncoding
@@ -1122,7 +1341,8 @@ function Select-DeploymentOption([string]$Fzf,[string]$Prompt,[string[]]$Choices
         [Console]::InputEncoding = $utf8
         [Console]::OutputEncoding = $utf8
         $env:FZF_DEFAULT_OPTS = ''; $env:FZF_DEFAULT_OPTS_FILE = ''; $env:FZF_DEFAULT_COMMAND = ''
-        $selected = $Choices | & $Fzf --height=45% --layout=reverse --border --no-multi "--delimiter=`t" --with-nth=2 --accept-nth=1 "--prompt=$Prompt > " '--header=回车选择；Esc取消，不启动后端'
+        $parameters = Get-DeploymentSelectorArguments $Prompt '回车选择；Esc取消，不启动后端'
+        $selected = $Choices | & $Fzf @parameters
         $selectorCode = $LASTEXITCODE
     } finally {
         $OutputEncoding = $savedOutput
@@ -1143,14 +1363,20 @@ function Get-PrivateLanAddresses {
 function Confirm-LanAccess([string]$Fzf) {
     $addresses = @(Get-PrivateLanAddresses)
     if (-not $addresses.Count) { throw '局域网调试未启动：找不到本机接口已分配的私网 IPv4。' }
-    $script:LanAddress = if ($addresses.Count -eq 1) { $addresses[0] } else { Select-DeploymentOption $Fzf '选择和手机同网的 IPv4' @($addresses | ForEach-Object { "$_`t$_" }) }
+    $candidates = @($addresses | ForEach-Object { "$_`t$_" })
+    $script:LanAddress = if ($addresses.Count -eq 1) { $addresses[0] } elseif (Test-JointDebugMode) {
+        Select-JointOption '选择和手机同网的 IPv4' $candidates
+    } else { Select-DeploymentOption $Fzf '选择和手机同网的 IPv4' $candidates }
     if ($addresses -cnotcontains $LanAddress) { throw '所选地址未分配给本机接口。' }
-    $config = Join-Path $ServerRoot '.runtime/config.env'
-    Assert-PlainPath $config
-    $portText = '8080'
-    if (Test-Path -LiteralPath $config -PathType Leaf) {
-        $listenLine = Get-Content -LiteralPath $config | Where-Object { $_.StartsWith('LISTEN_ADDR=') } | Select-Object -Last 1
-        if ($listenLine) { $portText = ($listenLine -split ':')[-1] }
+    $portText = [string]$JointDebugPort
+    if (-not (Test-JointDebugMode)) {
+        $config = Join-Path $ServerRoot '.runtime/config.env'
+        Assert-PlainPath $config
+        $portText = '8080'
+        if (Test-Path -LiteralPath $config -PathType Leaf) {
+            $listenLine = Get-Content -LiteralPath $config | Where-Object { $_.StartsWith('LISTEN_ADDR=') } | Select-Object -Last 1
+            if ($listenLine) { $portText = ($listenLine -split ':')[-1] }
+        }
     }
     $port = 0
     if ($portText -notmatch '^\d{1,5}$' -or -not [int]::TryParse($portText,[ref]$port) -or $port -lt 1 -or $port -gt 65535) { throw '局域网调试端口必须为1至65535。' }
@@ -1160,6 +1386,482 @@ function Confirm-LanAccess([string]$Fzf) {
     $answer = Read-JobsEnterChoiceHost '确认本次仅局域网访问，直接回车继续；其它输入取消'
     if ($null -eq $answer -or $answer.Length -ne 0) { throw [OperationCanceledException]::new('已取消局域网部署。') }
 }
+# 独立 JobsIM 工程必须与学术工程分离，选择路径只按文件系统数据解析。
+function Resolve-JointJobsIMProject([string]$InputPath) {
+    $candidate = $InputPath.Trim()
+    if ($candidate.StartsWith('& ')) { $candidate = $candidate.Substring(2).TrimStart() }
+    if ($candidate.Length -ge 2 -and (
+        ($candidate[0] -eq '"' -and $candidate[-1] -eq '"') -or
+        ($candidate[0] -eq "'" -and $candidate[-1] -eq "'"))) {
+        $quotedWithSingle = $candidate[0] -eq "'"
+        $candidate = $candidate.Substring(1,$candidate.Length-2)
+        if ($quotedWithSingle) { $candidate = $candidate.Replace("''","'") }
+    }
+    if ($candidate -match '[\p{Cc}]' -or -not [IO.Path]::IsPathRooted($candidate) -or $candidate -match '^[A-Za-z]:[^\/]') { throw '请输入完整的独立 JobsIM 项目根目录。' }
+    $directory = Get-Item -LiteralPath $candidate -Force
+    if (-not $directory.PSIsContainer) { throw 'JobsIM 项目应为文件夹。' }
+    $root = $directory.FullName
+    $academic = (Split-Path -Parent (Split-Path -Parent $CodeRoot)).TrimEnd('\','/')
+    $boundary = [IO.Path]::DirectorySeparatorChar
+    $chosen = $root.TrimEnd('\','/')
+    if (($chosen + $boundary).StartsWith($academic + $boundary,[StringComparison]::OrdinalIgnoreCase) -or
+        ($academic + $boundary).StartsWith($chosen + $boundary,[StringComparison]::OrdinalIgnoreCase)) {
+        throw '请选与学术服务分离的 JobsIM 项目根目录。'
+    }
+    $entry = Join-Path $root '部署/Windows/Deployment/【Windows】部署.ps1/【Windows】部署.ps1'
+    $sourceRoot = Join-Path $root '代码/项目代码'
+    if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) { $sourceRoot = Join-Path $root '代码' }
+    $module = Join-Path $sourceRoot '后端/Go/go.mod'
+    $widget = Join-Path $sourceRoot '前端/Web/Public/JobsIMHostChat.js'
+    foreach ($file in @($entry,$module,$widget)) {
+        Assert-PlainPath $file
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw '缺少 JobsIM 部署入口、后端模块或 Web 聊天组件。' }
+    }
+    if ([IO.File]::ReadAllText($module) -cnotmatch '(?m)^module[ \t]+jobsim/backend[ \t]*\r?$') { throw 'JobsIM 后端模块标识不匹配。' }
+    return [pscustomobject]@{ path=$root; entry=$entry }
+}
+
+function Select-JointJobsIMProject {
+    while ($true) {
+        $answer = Read-JobsEnterChoiceHost '请输入或拖入独立 JobsIM 项目根目录（Ctrl+C 取消）'
+        if ($null -eq $answer) { throw [OperationCanceledException]::new('已取消选择 JobsIM 项目。') }
+        if ([string]::IsNullOrWhiteSpace($answer)) {
+            Write-Warning '未输入 JobsIM 项目目录，请重新输入或拖入。'
+            continue
+        }
+        try { $script:JointJobsIM = Resolve-JointJobsIMProject $answer }
+        catch { Write-Warning ('目录未通过 JobsIM 项目检查：' + $_.Exception.Message); continue }
+        Write-Host ('已识别 JobsIM 工程：' + $JointJobsIM.path)
+        return
+    }
+}
+
+function Resolve-JointJobsIMOrigin([string]$Text) {
+    $value = $Text.Trim()
+    $uri = $null
+    if ($value -notmatch '^https://(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?/?$' -or
+        -not [Uri]::TryCreate($value,[UriKind]::Absolute,[ref]$uri) -or $uri.Port -lt 1 -or $uri.Port -gt 65535) {
+        throw '请输入有效的 JobsIM HTTPS 根地址。'
+    }
+    return $value.TrimEnd('/')
+}
+
+# 令牌从标准输入送给 curl，仅返回状态码与内容类型，进程参数与日志均无令牌。
+function Invoke-JointJobsIMProbe([string[]]$Arguments,[string]$Headers = '') {
+    $curl = (Get-Command curl.exe -CommandType Application -ErrorAction Stop).Source
+    $start = New-Object Diagnostics.ProcessStartInfo
+    $start.FileName = $curl
+    $start.Arguments = (@($Arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        if ($Headers) { $process.StandardInput.Write($Headers) }
+        $process.StandardInput.Close()
+        if (-not $process.WaitForExit(12000)) { $process.Kill(); throw 'JobsIM HTTPS 预检超时。' }
+        if ($process.ExitCode -ne 0) { throw 'JobsIM HTTPS 预检请求失败。' }
+        return $output.GetAwaiter().GetResult()
+    } finally {
+        if (-not $process.HasExited) { $process.Kill() }
+        $process.Dispose()
+    }
+}
+
+function Assert-JointJobsIMHost([string]$Origin,[string]$Bearer,[string]$CaFile = '') {
+    if (-not $Bearer -or $Bearer.Length -lt 32 -or $Bearer.Length -gt 4096 -or $Bearer -match '[\s\p{C}]') { throw 'JobsIM 接入令牌格式无效。' }
+    $arguments = @('--disable','--proto','=https','--silent','--fail','--max-time','8','--output','NUL')
+    if ($CaFile) { $arguments += @('--noproxy','*','--cacert',$CaFile) }
+    $status = Invoke-JointJobsIMProbe ($arguments + @('--header','@-','--data-binary','{"action":"health"}','--write-out','%{http_code}',"$Origin/api/host-chat")) ("Authorization: Bearer $Bearer`nContent-Type: application/json`n")
+    if ($status -cne '204') { throw 'JobsIM 的宿主健康接口未返回预期状态。' }
+    $asset = Invoke-JointJobsIMProbe ($arguments + @('--write-out','%{http_code} %{content_type}',"$Origin/JobsIMHostChat.js"))
+    if ($asset -notmatch '^200 (application/javascript|text/javascript|application/ecmascript)(?:;.*)?$') {
+        throw 'JobsIM Web 聊天组件缺失或响应类型无效。'
+    }
+}
+
+function Confirm-OnlineJobsIM {
+    $config = Join-Path $ServerRoot '.runtime/config.env'
+    Assert-PlainPath $config
+    $configured = @{}
+    if (Test-Path -LiteralPath $config -PathType Leaf) {
+        foreach ($line in [IO.File]::ReadAllLines($config)) {
+            if ($line -cmatch '^(JOBS_IM_BASE_URL|JOBS_IM_HOST_CHAT_TOKEN)=(.*)$') { $configured[$Matches[1]] = $Matches[2] }
+        }
+    }
+    $url = if ($env:JOBS_IM_BASE_URL) { $env:JOBS_IM_BASE_URL } else { $configured['JOBS_IM_BASE_URL'] }
+    if (-not $url) { $url = Read-JobsEnterChoiceHost '请输入线上 JobsIM HTTPS 根地址（空回车取消）' }
+    if ([string]::IsNullOrWhiteSpace($url)) { throw [OperationCanceledException]::new('已取消线上接入。') }
+    $origin = Resolve-JointJobsIMOrigin $url
+    $token = if ($env:JOBS_IM_HOST_CHAT_TOKEN) { $env:JOBS_IM_HOST_CHAT_TOKEN } else { $configured['JOBS_IM_HOST_CHAT_TOKEN'] }
+    if (-not $token) {
+        $secret = Read-JobsEnterChoiceHost '请输入 JobsIM 接入令牌（隐藏输入，空回车取消）' -AsSecureString
+        if (-not $secret -or -not $secret.Length) { throw [OperationCanceledException]::new('已取消线上接入。') }
+        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
+        try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer); $secret.Dispose() }
+    }
+    Assert-JointJobsIMHost $origin $token
+    $script:JointOnlineConnection = [pscustomobject]@{ origin=$origin; token=$token }
+    Write-DeploymentSuccess "独立 JobsIM 线上接入预检通过：$origin"
+}
+
+# 首次启动可在无 fzf 时直接编号选择，取消发生在获取工具和占用原点之前。
+function Select-JointOption([string]$Title,[string[]]$Choices) {
+    $fzf = if ($env:FZF_BIN) { $env:FZF_BIN } else { (Get-Command fzf.exe -CommandType Application -ErrorAction SilentlyContinue).Source }
+    if ($fzf -and (Test-LocalTool 'fzf' $fzf)) { return (Select-DeploymentOption $fzf $Title $Choices) }
+    Write-Host $Title
+    for ($i=0; $i -lt $Choices.Count; $i++) { Write-Host ('{0}. {1}' -f ($i+1),($Choices[$i] -split "`t",2)[1]) }
+    $answer = Read-JobsEnterChoiceHost '回车选择第一项；输入编号选择；输入 q 取消'
+    if ($null -eq $answer -or $answer -eq 'q') { throw [OperationCanceledException]::new('已取消选择；未改写配置或启动后端。') }
+    if ($answer -eq '') { return ($Choices[0] -split "`t",2)[0] }
+    $index = 0
+    if (-not [int]::TryParse($answer,[ref]$index) -or $index -lt 1 -or $index -gt $Choices.Count) { throw '选择无效，未启动业务。' }
+    return ($Choices[$index-1] -split "`t",2)[0]
+}
+
+function Test-JointDebugMode { return ($DeployMode -in @('integration-private','integration-lan')) }
+
+function Select-JointDeploymentMode {
+    $mode = Select-JointOption '部署方式' @("debug`t调试模式","online`t线上模式")
+    if ($mode -ceq 'online') {
+        Confirm-OnlineJobsIM
+        $script:DeployMode = 'online'
+        return
+    }
+    if ($mode -cne 'debug') { throw '无法识别部署模式。' }
+    $port = 8180
+    if ($env:ACADEMIC_DEBUG_PORT -and ($env:ACADEMIC_DEBUG_PORT -notmatch '^\d{1,5}$' -or -not [int]::TryParse($env:ACADEMIC_DEBUG_PORT,[ref]$port) -or $port -lt 1 -or $port -gt 65535)) {
+        throw 'ACADEMIC_DEBUG_PORT 须为 1 至 65535。'
+    }
+    $script:JointDebugPort = $port
+    $script:DeployMode = Select-JointOption '调试访问范围' @("integration-private`t本机浏览器／模拟器（默认）","integration-lan`t同一 Wi-Fi 真机与浏览器")
+    if ($DeployMode -ceq 'integration-lan') { Confirm-LanAccess '' }
+    elseif ($DeployMode -cne 'integration-private') { throw '无法识别调试访问范围。' }
+    $source = (Get-Command pwsh.exe -CommandType Application -ErrorAction Stop).Source
+    Assert-PlainPath $source
+    $version = & $source -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
+    if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$' -or [version]$version -lt [version]'7.4') { throw '联合调试需要 PowerShell 7.4 或更新的稳定版本。' }
+    $script:JointPwsh = $source
+}
+
+function New-JointDebugPassword {
+    $bytes = New-Object byte[] 12
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes); return [BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant() }
+    finally { $rng.Dispose() }
+}
+
+function Initialize-JointDebugRuntime {
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('academic-jobsim-' + [guid]::NewGuid().ToString('N'))
+    Assert-PlainPath $root
+    $null = New-Item -ItemType Directory -Path $root
+    Protect-Origin $root
+    $script:JointJobsIMState = Join-Path $root 'jobsim'
+    $env:DATA_DIR = Join-Path $root 'academic'
+    $null = New-Item -ItemType Directory -Path $env:DATA_DIR
+    $env:ADMIN_PASSWORD = New-JointDebugPassword
+    $env:DEMO_CUSTOMER_PASSWORD = New-JointDebugPassword
+    Select-StaticRoots
+    Initialize-ServerBuildEnvironment
+    Write-Host "调试数据｜Academic $env:DATA_DIR"
+    Write-Host "调试数据｜JobsIM $JointJobsIMState"
+}
+
+# 会话 Job 在启动子进程之前生效。宿主异常离开时由 Windows 回收已登记子树。
+function Initialize-JointProcessJob {
+    if ('AcademicDeploymentJob' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class AcademicDeploymentJob {
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    struct StartupInfo {
+        public int cb; public string reserved,desktop,title; public int x,y,xSize,ySize,xChars,yChars,fill,flags;
+        public short show,reservedSize; public IntPtr reservedPointer,input,output,error;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo { public IntPtr process,thread; public uint pid,tid; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct SecurityAttributes { public int length; public IntPtr descriptor; public int inherit; }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern IntPtr CreateFileW(string path,uint access,uint share,ref SecurityAttributes security,uint mode,uint attributes,IntPtr template);
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicLimit {
+        public long processTime,jobTime; public uint flags; public UIntPtr minWorking,maxWorking;
+        public uint activeProcessLimit; public UIntPtr affinity; public uint priority,scheduling;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoCounters { public ulong readOps,writeOps,otherOps,readBytes,writeBytes,otherBytes; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ExtendedLimit { public BasicLimit basic; public IoCounters io; public UIntPtr processMemory,jobMemory,peakProcess,peakJob; }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern IntPtr CreateJobObjectW(IntPtr security,string name);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool SetInformationJobObject(IntPtr job,int kind,ref ExtendedLimit limits,uint length);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern bool CreateProcessW(string image,StringBuilder command,IntPtr pa,IntPtr ta,bool inherit,uint flags,IntPtr environment,string directory,ref StartupInfo startup,out ProcessInfo process);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process,uint code);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    static IntPtr handle;
+    static void Open() {
+        if(handle!=IntPtr.Zero) return;
+        IntPtr job=CreateJobObjectW(IntPtr.Zero,null);
+        if(job==IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var limits=new ExtendedLimit(); limits.basic.flags=0x2000;
+        if(!SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf(limits))) {
+            int error=Marshal.GetLastWin32Error(); CloseHandle(job); throw new Win32Exception(error);
+        }
+        handle=job;
+    }
+    static IntPtr OpenStandardHandle(string path,uint access,uint mode) {
+        var security=new SecurityAttributes(); security.length=Marshal.SizeOf(security); security.inherit=1;
+        IntPtr file=CreateFileW(path,access,3,ref security,mode,128,IntPtr.Zero);
+        if(file==new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return file;
+    }
+    public static Process Start(string image,string command,string directory,string logPrefix=null) {
+        Open();
+        var startup=new StartupInfo(); startup.cb=Marshal.SizeOf(startup);
+        const uint CreateSuspended=4, NewProcessGroup=512, UseStdHandles=256;
+        bool redirect=!String.IsNullOrEmpty(logPrefix);
+        try {
+            if(redirect) {
+                startup.input=OpenStandardHandle("NUL",0x80000000,3);
+                startup.output=OpenStandardHandle(logPrefix+".stdout.log",0x40000000,2);
+                startup.error=OpenStandardHandle(logPrefix+".stderr.log",0x40000000,2);
+                startup.flags=(int)UseStdHandles;
+            }
+            ProcessInfo created;
+            if(!CreateProcessW(image,new StringBuilder(command),IntPtr.Zero,IntPtr.Zero,redirect,
+                CreateSuspended|NewProcessGroup,IntPtr.Zero,directory,ref startup,out created))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            try {
+                if(!AssignProcessToJobObject(handle,created.process) || ResumeThread(created.thread)==UInt32.MaxValue) {
+                    int error=Marshal.GetLastWin32Error(); TerminateProcess(created.process,2); throw new Win32Exception(error);
+                }
+                return Process.GetProcessById((int)created.pid);
+            } finally { CloseHandle(created.thread); CloseHandle(created.process); }
+        } finally {
+            if(startup.input!=IntPtr.Zero) CloseHandle(startup.input);
+            if(startup.output!=IntPtr.Zero) CloseHandle(startup.output);
+            if(startup.error!=IntPtr.Zero) CloseHandle(startup.error);
+        }
+    }
+    public static void Close() {
+        if(handle==IntPtr.Zero) return;
+        var job=handle; handle=IntPtr.Zero; CloseHandle(job);
+    }
+}
+'@
+}
+
+function Assert-JointJobsIMPrivateFile([string]$Path) {
+    Assert-PlainPath $Path
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw 'JobsIM 私有回执未就绪。' }
+    if ($env:OS -ne 'Windows_NT') { return }
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $trusted = @($user,'S-1-5-18','S-1-5-32-544')
+    $acl = Get-Acl -LiteralPath $Path
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw 'JobsIM 私有回执归属无效。' }
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and $rule.IdentityReference.Value -notin $trusted) {
+            throw 'JobsIM 私有回执向其他账户开放，未读取令牌。'
+        }
+    }
+}
+
+function Assert-JointJobsIMProcessReceipt([string]$State,$Process) {
+    $hostReceipt = Join-Path $State 'host-process.json'
+    Assert-JointJobsIMPrivateFile $hostReceipt
+    if ((Get-Item -LiteralPath $hostReceipt).Length -gt 16384) { throw 'JobsIM 进程回执大小异常。' }
+    try { $processRecord = [IO.File]::ReadAllText($hostReceipt) | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw 'JobsIM 进程回执无效。' }
+    if ($processRecord.active -isnot [bool] -or -not $processRecord.active -or
+        [string]$processRecord.pid -cne [string]$Process.Id -or
+        [string]$processRecord.started -cne $Process.StartTime.ToUniversalTime().Ticks.ToString()) {
+        throw 'JobsIM 回执与本轮启动进程身份不符。'
+    }
+}
+
+function Read-JointJobsIMReady([string]$State,$Process) {
+    Assert-JointJobsIMProcessReceipt $State $Process
+    $ready = Join-Path $State 'host-chat-ready.json'
+    Assert-JointJobsIMPrivateFile $ready
+    if ((Get-Item -LiteralPath $ready).Length -gt 16384) { throw 'JobsIM 回执大小异常。' }
+    try { $receipt = [IO.File]::ReadAllText($ready) | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw 'JobsIM 回执不是有效 JSON。' }
+    $origin = Resolve-JointJobsIMOrigin ([string]$receipt.url)
+    $ca = Join-Path $State 'TLS/ca.crt'
+    $deploymentId = [guid]::Empty
+    if ($origin -cnotmatch '^https://127\.0\.0\.1:[1-9][0-9]{0,4}$' -or [string]$receipt.caFile -ine $ca -or
+        -not [guid]::TryParseExact([string]$receipt.deploymentId,'D',[ref]$deploymentId) -or $deploymentId -eq [guid]::Empty) {
+        throw 'JobsIM 回执的回环地址、证书归属或部署身份无效。'
+    }
+    Assert-PlainPath $ca
+    if (-not (Test-Path -LiteralPath $ca -PathType Leaf)) { throw '未找到本轮 JobsIM 证书。' }
+    Assert-JointJobsIMHost $origin ([string]$receipt.bearer) $ca
+    try {
+        $live = Invoke-JointJobsIMProbe @('--disable','--proto','=https','--noproxy','*','--cacert',$ca,'--silent','--fail','--max-time','8','--max-filesize','16384',"$origin/api/bootstrap") | ConvertFrom-Json -ErrorAction Stop
+    } catch { throw '无法通过本轮 JobsIM CA 核验实时部署身份。' }
+    if ([string]$live.deploymentId -cne [string]$receipt.deploymentId) { throw 'JobsIM 就绪回执与实时部署身份不一致。' }
+    return [pscustomobject]@{ origin=$origin; ca=$ca; token=[string]$receipt.bearer }
+}
+
+# 两种 JobsIM 子调用都只继承系统与开发环境，不继承学术服务的私有配置。
+function Invoke-JointJobsIMProcess($Project,[string[]]$ActionArguments) {
+    Initialize-JointProcessJob
+    $arguments = @($JointPwsh,'-NoLogo','-NoProfile','-NonInteractive','-File',$Project.entry) + $ActionArguments
+    $command = (@($arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
+    $saved = @{}
+    $scopedKeys = @('APP_ENV','DEMO_MODE','PAYMENT_MODE','LISTEN_ADDR','DATA_DIR','DATABASE_URL','ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','LAN_DEBUG_HTTP','LAN_DEBUG_HTTPS','LOCAL_TLS_CERT','LOCAL_TLS_KEY','LOCAL_DEBUG_PASSWORDS','SHOP_PAYMENT_QR','PUBLIC_BASE_URL','GOMODCACHE','GOCACHE','GOPROXY','GOTOOLCHAIN','CGO_ENABLED')
+    $scopedKeys += @(Get-ChildItem Env: | Where-Object { $_.Name -like 'JOBS_IM_*' -or $_.Name -like 'SMTP_*' } | ForEach-Object { $_.Name })
+    try {
+        foreach ($key in $scopedKeys) { $saved[$key] = [Environment]::GetEnvironmentVariable($key,'Process'); [Environment]::SetEnvironmentVariable($key,$null,'Process') }
+        return [AcademicDeploymentJob]::Start($JointPwsh,$command,$Project.path,$null)
+    } finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key,$saved[$key],'Process') }
+    }
+}
+
+function Start-JointJobsIM {
+    $timeout = 900
+    if ($env:ACADEMIC_JOBSIM_START_TIMEOUT -and ($env:ACADEMIC_JOBSIM_START_TIMEOUT -notmatch '^\d{1,4}$' -or -not [int]::TryParse($env:ACADEMIC_JOBSIM_START_TIMEOUT,[ref]$timeout) -or $timeout -lt 1 -or $timeout -gt 1800)) {
+        throw 'ACADEMIC_JOBSIM_START_TIMEOUT 须为 1 至 1800 秒。'
+    }
+    $project = Resolve-JointJobsIMProject $JointJobsIM.path
+    $script:OwnJobsIM = Invoke-JointJobsIMProcess $project @('host-run','-State',$JointJobsIMState,'-Yes')
+    Add-OriginProcess $ServerRoot $OwnJobsIM 'jobsim'
+    $ready = Join-Path $JointJobsIMState 'host-chat-ready.json'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Write-Host "启动独立 JobsIM 调试｜$($project.path)｜诊断 $JointJobsIMState"
+    while (-not (Test-Path -LiteralPath $ready -PathType Leaf)) {
+        if (Test-AcademicSessionStop) { throw [OperationCanceledException]::new('本轮联合调试应同项目新会话请求停止。') }
+        if ($OwnJobsIM.WaitForExit(1000)) { throw "独立 JobsIM 调试启动失败；诊断 $JointJobsIMState" }
+        if ($clock.Elapsed.TotalSeconds -ge $timeout) { throw "等待独立 JobsIM 就绪超时；诊断 $JointJobsIMState" }
+    }
+    $connection = Read-JointJobsIMReady $JointJobsIMState $OwnJobsIM
+    if ($OwnJobsIM.HasExited) { throw '独立 JobsIM 通过预检后已退出。' }
+    $env:JOBS_IM_BASE_URL = $connection.origin
+    $env:JOBS_IM_HOST_CHAT_TOKEN = $connection.token
+    $env:JOBS_IM_CA_FILE = $connection.ca
+    Write-DeploymentSuccess ('独立 JobsIM 调试已就绪｜' + $connection.origin)
+}
+
+function Show-JointFlutterTargets {
+    $flutter = Join-Path $CodeRoot '前端/移动端/Flutter'
+    Write-Host "Flutter 工程｜$flutter"
+    if (Test-Path -LiteralPath (Join-Path $flutter 'lib/main.dart') -PathType Leaf) { Write-Host "付款人｜flutter run -d DEVICE_ID -t lib/main.dart --dart-define=API_BASE_URL=$LocalUrl/api/v1" }
+    if (Test-Path -LiteralPath (Join-Path $flutter 'lib/main_coordinator.dart') -PathType Leaf) { Write-Host "协调人员｜flutter run -d DEVICE_ID -t lib/main_coordinator.dart --dart-define=API_BASE_URL=$LocalUrl/api/v1" }
+}
+
+# 正常收尾先经 JobsIM 自己的状态合同停止同一轮；Job 关闭兜底回收子树。
+function Stop-JointJobsIM {
+    if (-not $OwnJobsIM) { return }
+    try {
+        if ($OwnJobsIM.HasExited) { return }
+        $hostReceipt = Join-Path $JointJobsIMState 'host-process.json'
+        if (-not (Test-Path -LiteralPath $hostReceipt -PathType Leaf)) { return }
+        Assert-JointJobsIMProcessReceipt $JointJobsIMState $OwnJobsIM
+        $project = Resolve-JointJobsIMProject $JointJobsIM.path
+        $stop = Invoke-JointJobsIMProcess $project @('stop','-State',$JointJobsIMState,'-Yes','-NoBackup')
+        try {
+            if (-not $stop.WaitForExit(95000) -or $stop.ExitCode -ne 0 -or -not $OwnJobsIM.WaitForExit(1000)) {
+                throw 'JobsIM 未在时限内完成正常停止。'
+            }
+        } finally { $stop.Dispose() }
+    } catch { Write-Warning ('将通过本轮会话 Job 回收 JobsIM，诊断留在 ' + $JointJobsIMState) }
+}
+
+# 新会话只与同项目、同原点的旧运行会话协作交接，准备或反部署中的锁交由原入口处理。
+function Request-AcademicSessionHandoff {
+    $directory = Get-OriginLocation $ServerRoot
+    $sessionFile = Join-Path $directory 'running-session.json'
+    Assert-PlainPath $sessionFile
+    if (-not (Test-Path -LiteralPath $sessionFile -PathType Leaf)) { return }
+    try { $record = [IO.File]::ReadAllText($sessionFile) | ConvertFrom-Json -ErrorAction Stop }
+    catch {
+        if (-not (Test-Path -LiteralPath $sessionFile -PathType Leaf)) { return }
+        throw '已有会话记录无法核验，保留其进程。'
+    }
+    $origin = Read-Origin $ServerRoot
+    $id = 0
+    if (-not $origin -or $record.root -cne $ServerRoot -or $record.originId -cne $origin.id -or
+        $record.ticket -cnotmatch '^[a-f0-9]{32}$' -or -not [int]::TryParse([string]$record.pid,[ref]$id) -or $id -lt 2) {
+        throw '已有会话不属于当前工程原点，未接管。'
+    }
+    $old = Get-Process -Id $id -ErrorAction SilentlyContinue
+    if (-not $old) { return }
+    try {
+        $pidFile = Join-Path $ServerRoot '.deployment-state/operation-lock/pid'
+        $identityFile = Join-Path $ServerRoot '.deployment-state/operation-lock/identity'
+        Assert-PlainPath $pidFile
+        Assert-PlainPath $identityFile
+        if ($old.StartTime.ToUniversalTime().Ticks.ToString() -cne [string]$record.started -or
+            -not (Test-Path -LiteralPath $pidFile -PathType Leaf) -or [IO.File]::ReadAllText($pidFile).Trim() -cne [string]$record.pid -or
+            -not (Test-Path -LiteralPath $identityFile -PathType Leaf) -or [IO.File]::ReadAllText($identityFile).Trim() -cne [string]$record.started) {
+            throw '旧会话进程与操作锁身份不一致，未接管。'
+        }
+        $request = Join-Path $directory ('stop-' + $record.ticket)
+        Assert-PlainPath $request
+        if (-not (Test-Path -LiteralPath $request -PathType Leaf)) {
+            try {
+                $stream = [IO.File]::Open($request,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+                $stream.Dispose()
+            } catch [IO.IOException] {
+                if (-not (Test-Path -LiteralPath $request -PathType Leaf)) { throw }
+            }
+        }
+        Write-Host '等待同项目旧会话确认退出并封存本轮状态。'
+        if (-not $old.WaitForExit(120000)) { throw '旧会话未按请求退出，保留旧实例和原点。' }
+    } finally { $old.Dispose() }
+}
+
+function Register-AcademicSession {
+    $directory = Get-OriginLocation $ServerRoot
+    $path = Join-Path $directory 'running-session.json'
+    Assert-PlainPath $path
+    if (Test-Path -LiteralPath $path) { throw '有未封存的运行会话记录，保留现场。' }
+    $origin = Read-Origin $ServerRoot
+    $ticket = [guid]::NewGuid().ToString('N')
+    $record = [pscustomobject]@{
+        root=$ServerRoot; originId=$origin.id; ticket=$ticket; pid=$PID
+        started=(Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks.ToString()
+    }
+    $temporary = Join-Path $directory ('session-' + $ticket + '.tmp')
+    [IO.File]::WriteAllText($temporary,($record | ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
+    [IO.File]::Move($temporary,$path)
+    $script:SessionRecordPath = $path
+    $script:SessionStopPath = Join-Path $directory ('stop-' + $ticket)
+}
+
+function Test-AcademicSessionStop {
+    if (-not $SessionStopPath) { return $false }
+    Assert-PlainPath $SessionStopPath
+    return (Test-Path -LiteralPath $SessionStopPath -PathType Leaf)
+}
+
+function Clear-AcademicSession {
+    if (-not $SessionRecordPath) { return }
+    Assert-PlainPath $SessionRecordPath
+    $record = [IO.File]::ReadAllText($SessionRecordPath) | ConvertFrom-Json -ErrorAction Stop
+    if ($record.root -cne $ServerRoot -or $record.pid -ne $PID -or (Split-Path -Leaf $SessionStopPath) -cne ('stop-' + $record.ticket)) {
+        throw '运行会话记录变化，保留以供核查。'
+    }
+    if (Test-AcademicSessionStop) { [IO.File]::Delete($SessionStopPath) }
+    [IO.File]::Delete($SessionRecordPath)
+}
+
 function Select-DeploymentMode {
     $fzf = Ensure-LocalTool 'fzf'
     $selected = Select-DeploymentOption $fzf '部署方式' @("local`t本地部署", "server`t服务器部署（仅运行后端）")
@@ -1180,12 +1882,15 @@ function Select-DeploymentMode {
 }
 # 计划与检查仅读取路径和平台，不创建日志或联网。
 function Show-Plan {
-    Write-Host '计划：自述回车 -> Bootstrap fzf -> 两模式选择 -> 官方最新稳定工具核验 -> 业务依赖更新报告 -> 密码配置/只读锁构建。'
-    Write-Host '本地默认回环仅供本机／模拟器，不生成二维码。局域网须确认本机私网地址，健康后显示手机网页、API及二维码；两者均不使用隧道。临时公网穿透须另选并确认。'
-    Write-Host '服务器：DEMO_MODE=0、不公开凭据；保留原配置，仅运行后端；不建立隧道。'
-    Write-Host '静态锁部署/deploy-tools.lock.tsv仅作Bootstrap；正常选模式后查官方最新Go/fzf，本地另查cloudflared。已有工具须健康且版本达标，显式旧路径停止；下载验摘要后采用项目外版本缓存。'
-    Write-Host '官方最新无对应原生资产时只接受显式指定且已验证的同平台新版本，否则停止，不混用架构。业务依赖只报告当前模块路径更新，独立回归后另行更新；客户端SDK不由后端部署升级。'
-    Write-Host 'Quick免费、无SLA、200在途、无SSE、大陆可达性需实测。此计划未联网查询最新、下载、编译、写配置或发布。'
+    if ($Standalone) {
+        Write-Host '单项目：选择本地或服务器部署，再确认本机、局域网或临时公网穿透；本机默认回环 HTTPS。'
+        Write-Host '服务器复用原配置。临时公网穿透须另行确认，并验证本轮 HTTPS 源站后发布。'
+    } else {
+        Write-Host '联合部署：选择独立 JobsIM 工程与访问模式；调试使用两套隔离数据和 HTTPS，线上先检查既有 JobsIM 服务。'
+        Write-Host '选择完成前不接管旧会话、不取得原点，也不执行数据库归零。原单项目模式通过 -Standalone 进入。'
+    }
+    Write-Host '静态锁仅用于 Bootstrap。所需 Go／fzf 以及确需穿透时的 cloudflared 使用官方稳定版本和项目外专属缓存。'
+    Write-Host '业务依赖只报告可用更新，继续按工程原锁构建。此计划未联网、下载、编译、写配置或发布。'
 }
 # 控制台只写样式，Host输出正文，让Transcript仅记录纯文本。
 function Write-TerminalLifetimeNotice {
@@ -1199,6 +1904,32 @@ function Write-TerminalLifetimeNotice {
 function Prepare-SelectedMode {
     $env:DEMO_MODE = '0'
     Remove-Item Env:LAN_DEBUG_HTTP,Env:LAN_DEBUG_HTTPS,Env:LOCAL_TLS_CERT,Env:LOCAL_TLS_KEY,Env:LOCAL_DEBUG_PASSWORDS -ErrorAction SilentlyContinue
+    if (Test-JointDebugMode) {
+        foreach ($name in @('JOBS_IM_BASE_URL','JOBS_IM_HOST_CHAT_TOKEN','JOBS_IM_CA_FILE','SHOP_PAYMENT_QR','DATABASE_URL','PUBLIC_BASE_URL')) {
+            [Environment]::SetEnvironmentVariable($name,$null,'Process')
+        }
+        if ($env:ACADEMIC_DEBUG_SMTP -ne '1') {
+            foreach ($name in @('SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','SMTP_FROM','SMTP_TLS_MODE')) {
+                [Environment]::SetEnvironmentVariable($name,$null,'Process')
+            }
+        }
+        $env:APP_ENV = 'debug'; $env:PAYMENT_MODE = 'manual'; $env:CORS_ORIGINS = ''
+        if ($DeployMode -ceq 'integration-lan') {
+            if (@(Get-PrivateLanAddresses) -cnotcontains $LanAddress) { throw '所选私网地址在确认后变化，请重新运行。' }
+            $env:LISTEN_ADDR = "${LanAddress}:$LanPort"; $env:LAN_DEBUG_HTTPS = '1'
+        } else { $env:LISTEN_ADDR = "127.0.0.1:$JointDebugPort" }
+        $script:LocalUrl = "https://$env:LISTEN_ADDR"
+        Write-TerminalLifetimeNotice
+        return
+    }
+    if ($DeployMode -ceq 'online') {
+        Remove-Item Env:JOBS_IM_CA_FILE -ErrorAction SilentlyContinue
+        $env:APP_ENV = 'production'; $env:PAYMENT_MODE = 'manual'
+        $env:JOBS_IM_BASE_URL = $JointOnlineConnection.origin
+        $env:JOBS_IM_HOST_CHAT_TOKEN = $JointOnlineConnection.token
+        $script:JointOnlineConnection = $null
+        return
+    }
     if ($DeployMode -eq 'lan') {
         if (@(Get-PrivateLanAddresses) -cnotcontains $LanAddress) { throw '所选私网地址在确认后变化，请重新运行。' }
         $env:APP_ENV = 'production'; $env:PAYMENT_MODE = 'mock'; $env:CORS_ORIGINS = ''; $env:LAN_DEBUG_HTTPS = '1'
@@ -1228,7 +1959,7 @@ function ConvertTo-NativeArgument([string]$Value) {
 }
 # 仅给确认后的本地模式签发会话证书，根目录沿用运行资料的原点清单。
 function Initialize-DebugTls {
-    if ($DeployMode -notin @('private','lan','local')) { return }
+    if ($DeployMode -notin @('private','lan','local','integration-private','integration-lan')) { return }
     if (-not (Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue)) { throw '严格核验本地 HTTPS 需要 curl.exe。' }
     $script:DebugCaDirectory = Join-Path $ServerRoot '.runtime/local-https-ca'
     $script:DebugTlsStage = Join-Path $ServerRoot ('.runtime/tls-session-' + [guid]::NewGuid().ToString('N'))
@@ -1240,7 +1971,7 @@ function Initialize-DebugTls {
     $caSource = $DebugCaDirectory
     if (-not (Test-Path -LiteralPath $caSource)) { $caSource = Join-Path $DebugTlsStage 'root.pending' }
     $arguments = @('-prepare-debug-tls',$DebugTlsDirectory,'-local-ca-dir',$caSource)
-    if ($DeployMode -eq 'lan') { $arguments += @('-lan-ip',$LanAddress) }
+    if ($DeployMode -in @('lan','integration-lan')) { $arguments += @('-lan-ip',$LanAddress) }
     & (Join-Path $ServerRoot '.runtime/bin/server.exe') @arguments
     if ($LASTEXITCODE -ne 0) { throw '本地 HTTPS 证书准备失败。' }
     if ($caSource -cne $DebugCaDirectory) {
@@ -1261,8 +1992,19 @@ function Start-OwnedProcess([string]$File,[string[]]$Arguments,[string]$Prefix) 
     $quoted = @($Arguments | ForEach-Object { ConvertTo-NativeArgument $_ })
     $parameters = @{ FilePath=$File; WorkingDirectory=$ServerRoot; NoNewWindow=$true; PassThru=$true; RedirectStandardOutput="$Prefix.stdout.log"; RedirectStandardError="$Prefix.stderr.log" }
     if ($quoted.Count) { $parameters.ArgumentList = $quoted -join ' ' }
-    $process = Start-Process @parameters
-    Add-OriginProcess $ServerRoot $process
+    if (Test-JointDebugMode) {
+        Initialize-JointProcessJob
+        $command = (ConvertTo-NativeArgument $File)
+        if ($quoted.Count) { $command += ' ' + ($quoted -join ' ') }
+        $process = [AcademicDeploymentJob]::Start($File,$command,$ServerRoot,$Prefix)
+    } else { $process = Start-Process @parameters }
+    try {
+        Add-OriginProcess $ServerRoot $process
+    } catch {
+        if (-not $process.HasExited) { Stop-Process -InputObject $process -ErrorAction SilentlyContinue }
+        $process.Dispose()
+        throw
+    }
     return $process
 }
 # 仅回收本次直接创建的两个Process，等待有界。
@@ -1277,6 +2019,15 @@ function Stop-OwnedProcesses {
         finally { $process.Dispose() }
     }
     $script:OwnTunnel = $null; $script:OwnServer = $null
+    try { Stop-JointJobsIM }
+    finally {
+        if ('AcademicDeploymentJob' -as [type]) { [AcademicDeploymentJob]::Close() }
+        if ($OwnJobsIM) {
+            try {
+                if (-not $OwnJobsIM.WaitForExit(5000)) { Write-Warning '未能核验本轮 JobsIM 已退出；保留诊断目录。' }
+            } finally { $OwnJobsIM.Dispose(); $script:OwnJobsIM = $null }
+        }
+    }
 }
 # 非HTTP服务占用也拒绝；绝不发布已在运行的服务。
 function Test-LocalPort {
@@ -1318,24 +2069,35 @@ function Start-HealthyLocalServer {
     }
     if (-not $healthy) { throw "后端健康检查超时；见 $serverPrefix.stderr.log" }
     Remove-Item -LiteralPath $env:LOCAL_TLS_KEY -Force
-    Write-Host "后端健康 | $LocalUrl | 本次PID $($OwnServer.Id)"
+    Write-DeploymentSuccess "后端健康 | $LocalUrl | 本次PID $($OwnServer.Id)"
     $publicCa = Join-Path $DebugTlsDirectory 'root-ca.cer'
     Write-Host ('首次在浏览器或手机使用前请信任本部署专用根证书｜' + $publicCa)
     Write-Host ('根证书 SHA-256｜' + (Get-FileHash -LiteralPath $publicCa -Algorithm SHA256).Hash)
 }
 function Start-LocalDebug {
     Start-HealthyLocalServer
-    if ($DeployMode -eq 'lan') {
+    if (Test-AcademicSessionStop) { return }
+    if ($OwnJobsIM -and $OwnJobsIM.HasExited) { throw '独立 JobsIM 在学术服务启动期间退出，未公布调试地址。' }
+    if ($DeployMode -in @('lan','integration-lan')) {
         if (-not (Test-LocalHttps '/client/' 4000)) { throw '用户端页面无法访问，未公布手机调试地址。' }
         Write-Host '同一 Wi-Fi 真机调试｜手机和部署主机连接同一网络，使用本轮实际地址。'
         Show-AccessQr $LocalUrl '知序｜同一 Wi-Fi 真机调试' '手机浏览器｜用户端（复制下方整行）'
         Write-AccessUrl 'Flutter 真机｜API_BASE_URL（复制下方整行）' "$LocalUrl/api/v1"
     } else {
         Write-AccessUrl '仅本机／模拟器｜用户端（复制下方整行）' "$LocalUrl/client/"
+        [void](Write-AdminAccessUrl '仅本机／模拟器｜管理端' "$LocalUrl/admin/")
         Write-AccessUrl '仅本机／模拟器｜API_BASE_URL（复制下方整行）' "$LocalUrl/api/v1"
     }
+    if (Test-JointDebugMode) {
+        [Console]::WriteLine("本轮学术调试账号（仅当前终端）`n付款人 customer：$env:DEMO_CUSTOMER_PASSWORD`n协调人员 admin：$env:ADMIN_PASSWORD")
+        Show-JointFlutterTargets
+    }
     Write-TerminalLifetimeNotice
-    while (-not $OwnServer.WaitForExit(1000)) { }
+    Show-DeploymentBrowserChoice $LocalUrl (Join-Path $DebugTlsDirectory 'root-ca.cer')
+    while (-not $OwnServer.WaitForExit(1000)) {
+        if (Test-AcademicSessionStop) { return }
+        if ($OwnJobsIM -and $OwnJobsIM.HasExited) { throw "独立 JobsIM 调试服务已退出；诊断 $JointJobsIMState" }
+    }
     if ($OwnServer.ExitCode -ne 0) { throw "服务退出码 $($OwnServer.ExitCode)" }
 }
 # 经显式确认且后端验证通过后，始终只为本轮进程建立隧道。
@@ -1356,7 +2118,7 @@ function Start-LocalTunnel {
         if (-not [int]::TryParse($env:TUNNEL_START_TIMEOUT,[ref]$deadline) -or $deadline -lt 1 -or $deadline -gt 300) { throw 'TUNNEL_START_TIMEOUT须为1至300秒。' }
     }
     Write-Host "等待临时HTTPS；隧道日志 $tunnelPrefix.stderr.log；Ctrl+C停止。"
-    $url = ''; $elapsed = 0
+    $url = ''; $elapsed = 0; $browserOffered = $false
     while ($true) {
         $OwnServer.Refresh(); $OwnTunnel.Refresh()
         if ($OwnServer.HasExited -or $OwnTunnel.HasExited) { throw '本次后端或隧道已退出，回收另一子进程；请检查各自日志。' }
@@ -1368,6 +2130,10 @@ function Start-LocalTunnel {
             Show-AccessQr $url '知序｜公网临时访问入口'
             Write-TerminalLifetimeNotice
             Write-Host '请以手机移动网络验真实登录、写入刷新重读和私有文件权限，页面演示数据不算验收。'
+            if (-not $browserOffered) {
+                $browserOffered = $true
+                Show-DeploymentBrowserChoice $url
+            }
         } elseif (-not $url -and $elapsed -ge $deadline) { throw "隧道地址超时；检查网络或按README改用cpolar；见 $tunnelPrefix.stderr.log" }
         Start-Sleep -Seconds 1; $elapsed++
     }
@@ -1471,7 +2237,7 @@ function Test-LatestDependency([string]$Name,[string]$Candidate,[string]$Latest)
     Write-Host "依赖检查 | $Name | 当前 $version | 官方目标 $Latest | $Candidate"
     $comparison = & $DependencyResolver --compare $version --at-least $Latest
     if ($LASTEXITCODE -ne 0 -or $comparison -cne '1') { return $false }
-    Write-Host "采用版本 | $Name $version（满足官方最新稳定基线 $Latest）"
+    Write-DeploymentSuccess "采用版本 | $Name $version（满足官方最新稳定基线 $Latest）"
     return $true
 }
 # 新版本在暂存目录校验通过后发布，不覆盖旧版本或显式工具。
@@ -1539,7 +2305,7 @@ function Invoke-TimedGoBuild([string]$Stage,[string]$Source,[string[]]$BuildArgu
             $failure.Data['NativeBuildExitCode'] = $code
             throw $failure
         }
-        Write-Host "编译阶段｜$Stage｜完成，用时 ${elapsed}s"
+        Write-DeploymentSuccess "编译阶段｜$Stage｜完成，用时 ${elapsed}s"
     } finally {
         if ($null -ne $process) {
             if (-not $process.HasExited) {
@@ -1599,45 +2365,81 @@ function Main {
     Show-Intro # 先说明影响并等待确认。
     Test-Source # 检查平台和完整源码。
     if ($Check -and $Plan) { throw 'Check和Plan不能同时使用。' }
-    if ($Check) { Write-Host '检查通过；未编译、安装或启动。'; return }
+    if ($Check) { Write-DeploymentSuccess '检查通过；未编译、安装或启动。'; return }
     if ($Plan) { Show-Plan; return }
-    $environmentKeys = @('APP_ENV','LISTEN_ADDR','ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','DATABASE_URL','CORS_ORIGINS','GOPROXY','DATA_DIR','ADMIN_STATIC_DIR','CLIENT_STATIC_DIR','GOTELEMETRY','GOMODCACHE','GOCACHE','CGO_ENABLED','GOTOOLCHAIN','PUBLIC_BASE_URL','DEMO_MODE','PAYMENT_MODE','LAN_DEBUG_HTTP','LAN_DEBUG_HTTPS','LOCAL_TLS_CERT','LOCAL_TLS_KEY','LOCAL_DEBUG_PASSWORDS','JOBS_IM_BASE_URL','JOBS_IM_HOST_CHAT_TOKEN','SHOP_PAYMENT_QR')
+    if (-not $Standalone) {
+        Select-JointJobsIMProject
+        Select-JointDeploymentMode
+    }
+    . (Join-Path $DeployRoot 'Windows/database-reset.ps1')
+    $resetRequested = $false
+    if (-not (Test-JointDebugMode)) {
+        $resetRequested = Read-AcademicResetPreference
+        if ($resetRequested) { Write-Host '已收到归零选择，正在进行部署预检。稍后打开数据库归零菜单。' }
+        else { Write-Host '已跳过数据库归零，正在进行部署预检。' }
+    }
+    if (-not $Standalone) { Request-AcademicSessionHandoff }
+    $environmentKeys = @('APP_ENV','LISTEN_ADDR','ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','DATABASE_URL','CORS_ORIGINS','GOPROXY','DATA_DIR','ADMIN_STATIC_DIR','CLIENT_STATIC_DIR','GOTELEMETRY','GOMODCACHE','GOCACHE','CGO_ENABLED','GOTOOLCHAIN','PUBLIC_BASE_URL','DEMO_MODE','PAYMENT_MODE','LAN_DEBUG_HTTP','LAN_DEBUG_HTTPS','LOCAL_TLS_CERT','LOCAL_TLS_KEY','LOCAL_DEBUG_PASSWORDS','JOBS_IM_BASE_URL','JOBS_IM_HOST_CHAT_TOKEN','JOBS_IM_CA_FILE','SHOP_PAYMENT_QR','SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','SMTP_FROM','SMTP_TLS_MODE')
     $savedEnvironment = @{}
     foreach ($key in $environmentKeys) { $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
     $script:OriginLock = Enter-OriginLock $ServerRoot
     $originStarted = $false
     try {
-        Start-Origin $ServerRoot # 在任何部署写入前保存原状态与归属。
+        Start-Origin $ServerRoot {
+            if ($resetRequested) {
+                Write-Host '正在准备打开数据库归零菜单。'
+                $resetStatus = Invoke-AcademicDatabaseReset $ServerRoot
+                if ($resetStatus -eq 130) { throw [OperationCanceledException]::new('已取消数据库归零，部署未继续。') }
+                if ($resetStatus -ne 0) { throw "数据库归零失败（退出码 $resetStatus），部署未继续。" }
+            }
+        }
         $originStarted = $true
         Initialize-Runtime # 确认后建立工具目录和日志。
-        Select-DeploymentMode # fzf确认，取消不准备Go或业务配置。
-        foreach ($part in @('.runtime/bin','data')) { New-Item -ItemType Directory -Force -Path (Join-Path $ServerRoot $part) | Out-Null }
+        if ($Standalone) { Select-DeploymentMode }
+        $parts = @('.runtime/bin')
+        if (-not (Test-JointDebugMode)) { $parts += 'data' }
+        foreach ($part in $parts) { New-Item -ItemType Directory -Force -Path (Join-Path $ServerRoot $part) | Out-Null }
         Ensure-Go # Bootstrap：只准备标准库查询器所需Go。
         Prepare-LatestDependencies # 官方最新稳定、摘要与健康校验后切换版本化缓存。
-        Configure-Server # 初次密码配置，其后只读复用。
+        if (Test-JointDebugMode) { Initialize-JointDebugRuntime } else { Configure-Server }
         Prepare-SelectedMode # 本地模式工具与公网发布确认。
         Show-BusinessDependencyUpdates # 只报告现有模块路径更新，独立回归后更新。
         Build-Server # 临时modfile、readonly构建，源锁不变。
         Initialize-DebugTls
-        if ($DeployMode -in @('local','lan') -or ($DeployMode -eq 'server' -and $env:PUBLIC_BASE_URL)) { Build-AccessQr }
+        if ($DeployMode -in @('local','lan','integration-lan') -or ($DeployMode -in @('server','online') -and $env:PUBLIC_BASE_URL)) { Build-AccessQr }
+        if (-not $Standalone) { Register-AcademicSession }
+        if (Test-JointDebugMode) { Start-JointJobsIM }
         switch ($DeployMode) {
             'local' { Start-LocalTunnel }
             'private' { Start-LocalDebug }
             'lan' { Start-LocalDebug }
             'server' { Start-Server }
+            'online' { Start-Server }
+            'integration-private' { Start-LocalDebug }
+            'integration-lan' { Start-LocalDebug }
         }
     } finally {
         Stop-OwnedProcesses
         try { Clear-DebugTls } catch { Write-Warning '本轮证书临时目录未能清理。' }
         Expire-AccessQr
         try { Stop-Transcript | Out-Null } catch { Write-Host '日志记录尚未启动或已结束。' }
-        try { if ($script:DependencyCacheStarted) { Complete-Origin $DependencyCacheRoot '' }; if ($originStarted) { Complete-Origin $ServerRoot $env:DATABASE_URL } }
+        try { if ($script:DependencyCacheStarted) { Complete-Origin $DependencyCacheRoot '' '部署收尾｜封存项目外依赖缓存' }; if ($originStarted) {
+                $database = if (Test-JointDebugMode) {
+                    # 联合调试不把隔离文件模式冒充既有正式实例的数据库类型。
+                    $existing = Read-Origin $ServerRoot
+                    if ($existing.database -ceq 'postgresql-external') { 'external' }
+                    elseif (Test-Path -LiteralPath (Join-Path $ServerRoot '.runtime/config.env') -PathType Leaf) {
+                        if (@([IO.File]::ReadAllLines((Join-Path $ServerRoot '.runtime/config.env')) | Where-Object { $_ -cmatch '^DATABASE_URL=.+$' }).Count) { 'external' }
+                    }
+                } else { $env:DATABASE_URL }
+                Complete-Origin $ServerRoot $database
+            } }
         finally {
             foreach ($key in $environmentKeys) {
                 if ($null -eq $savedEnvironment[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
                 else { [Environment]::SetEnvironmentVariable($key,$savedEnvironment[$key],'Process') }
             }
-            Exit-OriginLock $script:OriginLock
+            try { Clear-AcademicSession } finally { Exit-OriginLock $script:OriginLock }
         }
     }
 }

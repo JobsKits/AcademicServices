@@ -768,14 +768,14 @@ class DeploymentTests(unittest.TestCase):
         if os.uname().sysname!='Darwin':self.skipTest('Requires MacOS')
         with tempfile.TemporaryDirectory(prefix='知序 移动目录 ') as temp:
             code=Path(temp)/'改名工程/代码'
-            p=code/'后端/后端代码';(p/'cmd/server').mkdir(parents=True);(p/'go.mod').write_text('module fixture\ngo 1.27\n')
+            p=code/'项目代码/后端/后端代码';(p/'cmd/server').mkdir(parents=True);(p/'go.mod').write_text('module fixture\ngo 1.27\n')
             target=code.parent/'部署/MacOS';shutil.copytree(DEPLOY/'MacOS',target)
             r=subprocess.run(['zsh',str(target/'【MacOS】部署.command/【MacOS】部署.command'),'--check'],cwd='/',capture_output=True,text=True)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertIn('检查通过',r.stdout);self.assertFalse((p/'.runtime').exists())
     def test_05_eof_cancels_without_writes(self):
         if os.uname().sysname!='Darwin':self.skipTest('Requires MacOS')
         with tempfile.TemporaryDirectory() as temp:
-            code=Path(temp)/'代码';p=code/'后端/后端代码';target=code.parent/'部署/MacOS/【MacOS】部署.command/【MacOS】部署.command'
+            code=Path(temp)/'代码';p=code/'项目代码/后端/后端代码';target=code.parent/'部署/MacOS/【MacOS】部署.command/【MacOS】部署.command'
             (p/'cmd/server').mkdir(parents=True);(p/'go.mod').write_text('module fixture\ngo 1.27\n')
             shutil.copytree(DEPLOY/'MacOS',target.parent.parent)
             r=subprocess.run(['zsh',str(target)],input='',capture_output=True,text=True)
@@ -885,7 +885,7 @@ printf unexpected"""
             self.skipTest('Requires MacOS')
         with tempfile.TemporaryDirectory(prefix='快捷入口 中文 空格 ') as temp:
             root = Path(temp) / "改名工程 ! $ ` ' (测试)"
-            server = root / '代码/后端/后端代码'
+            server = root / '代码/项目代码/后端/后端代码'
             (server / 'cmd/server').mkdir(parents=True)
             (server / 'go.mod').write_text('module fixture\ngo 1.27\n')
             platform = root / '部署/MacOS'

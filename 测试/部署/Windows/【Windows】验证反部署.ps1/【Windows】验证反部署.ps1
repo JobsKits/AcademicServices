@@ -208,9 +208,10 @@ try {
     $errors = $null; $tokens = $null
     $entryAst = [Management.Automation.Language.Parser]::ParseFile($undeploymentEntry,[ref]$tokens,[ref]$errors)
     if ($errors) { throw '实际反部署入口无法解析。' }
-    $selectorFunctions = @($entryAst.EndBlock.Statements | Where-Object {
-        $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Select-UndoOption'
-    })
+    $selectorFunctions = @($entryAst.FindAll({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Select-UndoOption'
+    },$true))
     Assert-True ($selectorFunctions.Count -eq 1) '选择器函数不唯一或不可定位'
     . ([scriptblock]::Create($selectorFunctions[0].Extent.Text))
     $selector = Join-Path $Fixture 'selector.ps1'
@@ -224,6 +225,101 @@ try {
     Expect-Failure { Select-UndoOption $selector @('backup|备份','clear|清零') 'fixture' } '选择器非法结果没有阻断'
     Write-Fixture $selector '$input | Out-Null; exit 2'
     Expect-Failure { Select-UndoOption $selector @('backup|备份','clear|清零') 'fixture' } '选择器错误没有阻断'
+
+    # 载入 Windows 联合入口的真实读回、校验及 C# 控制桥，不启动新进程或发出网络请求。
+    $entryAst = [Management.Automation.Language.Parser]::ParseFile($deploymentEntry,[ref]$tokens,[ref]$errors)
+    foreach ($functionName in @('Resolve-JointJobsIMProject','Resolve-JointJobsIMOrigin','Assert-JointJobsIMHost','Assert-JointJobsIMPrivateFile','Assert-JointJobsIMProcessReceipt','Read-JointJobsIMReady','Initialize-JointProcessJob','Request-AcademicSessionHandoff','Register-AcademicSession','Test-AcademicSessionStop','Clear-AcademicSession')) {
+        $nodes = @($entryAst.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName},$true))
+        Assert-True ($nodes.Count -eq 1) "联合函数缺失或重复：$functionName"
+        . ([scriptblock]::Create($nodes[0].Extent.Text))
+    }
+    Initialize-JointProcessJob
+    Assert-True ($null -ne ('AcademicDeploymentJob' -as [type])) 'Windows Job 控制桥编译失败'
+    $CodeRoot = Join-Path $Fixture 'Academic/代码/项目代码'
+    $jobsim = Join-Path $Fixture "别的 独立 JobsIM ! [%] 具'名"
+    Write-Fixture (Join-Path $jobsim '部署/Windows/Deployment/【Windows】部署.ps1/【Windows】部署.ps1') '# fixture'
+    Write-Fixture (Join-Path $jobsim '代码/项目代码/后端/Go/go.mod') 'module jobsim/backend'
+    Write-Fixture (Join-Path $jobsim '代码/项目代码/前端/Web/Public/JobsIMHostChat.js') '// fixture'
+    Assert-True ((Resolve-JointJobsIMProject ('"' + $jobsim + '"')).path -ceq $jobsim) '带中文和特殊字符的独立目录不能解析'
+    Expect-Failure { Resolve-JointJobsIMProject (Split-Path -Parent (Split-Path -Parent $CodeRoot)) } '学术目录被错误识别为独立 JobsIM'
+    foreach ($invalid in @('http://example.test','https://example.test/path','https://a@b.test','https://example.test:0','https://example.test:65536')) {
+        Expect-Failure { Resolve-JointJobsIMOrigin $invalid } '危险或无效 HTTPS 源站未拒绝'
+    }
+    Assert-True ((Resolve-JointJobsIMOrigin 'https://example.test/') -ceq 'https://example.test') 'HTTPS 根路径未规范化'
+    $state = Join-Path $Fixture 'ready 状态'
+    $null = New-Item -ItemType Directory -Path $state
+    Protect-Origin $state
+    $started = [DateTime]::UtcNow
+    $child = [pscustomobject]@{ Id=12003; StartTime=$started }
+    $session = @{ active=$true; pid=$child.Id; started=$started.Ticks.ToString() }
+    $ready = @{ url='https://127.0.0.1:18443'; caFile=(Join-Path $state 'TLS/ca.crt'); deploymentId=[guid]::NewGuid().ToString('D'); bearer=('a'*40) }
+    $processFile = Join-Path $state 'host-process.json'
+    $readyFile = Join-Path $state 'host-chat-ready.json'
+    Write-Fixture $processFile ($session | ConvertTo-Json)
+    Write-Fixture $readyFile ($ready | ConvertTo-Json)
+    Write-Fixture $ready.caFile 'synthetic certificate'
+    $script:ProbeCalls = 0
+    $script:AssetContent = '200 application/javascript; charset=utf-8'
+    $script:ProbedDeployment = $ready.deploymentId
+    function Invoke-JointJobsIMProbe([string[]]$Arguments,[string]$Headers='') {
+        $script:ProbeCalls++
+        if (($Arguments -join ' ') -match ('a'*40)) { throw '令牌泄漏到 curl 参数。' }
+        if ($Arguments -notcontains '--cacert') { throw '回环预检未固定本轮 CA。' }
+        if ($Arguments[-1] -like '*/api/host-chat') {
+            if ($Headers -notlike 'Authorization: Bearer *') { throw '预检缺少私有授权头。' }
+            return '204'
+        }
+        if ($Arguments[-1] -like '*/JobsIMHostChat.js') { return $script:AssetContent }
+        return (@{deploymentId=$script:ProbedDeployment} | ConvertTo-Json)
+    }
+    Assert-True ((Read-JointJobsIMReady $state $child).origin -ceq $ready.url -and $script:ProbeCalls -eq 3) '回执与三项回环预检未共同通过'
+    $script:ProbedDeployment = [guid]::NewGuid().ToString('D')
+    Expect-Failure { Read-JointJobsIMReady $state $child } '实时 deploymentId 不匹配时未阻断'
+    $script:ProbedDeployment = $ready.deploymentId
+    $script:AssetContent = '200 text/html'
+    Expect-Failure { Read-JointJobsIMReady $state $child } '组件返回 HTML 时未阻断'
+    $script:AssetContent = '200 text/javascript'
+    $session.pid = 12004
+    Write-Fixture $processFile ($session | ConvertTo-Json)
+    $before = $script:ProbeCalls
+    Expect-Failure { Read-JointJobsIMReady $state $child } '外部 PID 回执未阻断'
+    Assert-True ($before -eq $script:ProbeCalls) '身份不符仍执行网络预检'
+    $session.pid = $child.Id
+    $session.active = $false
+    Write-Fixture $processFile ($session | ConvertTo-Json)
+    Expect-Failure { Read-JointJobsIMReady $state $child } '已关闭进程旧回执未阻断'
+    $session.active = $true
+    Write-Fixture $processFile ($session | ConvertTo-Json)
+    $ready.caFile = Join-Path $Fixture 'foreign-ca.crt'
+    Write-Fixture $readyFile ($ready | ConvertTo-Json)
+    Expect-Failure { Read-JointJobsIMReady $state $child } '外部 CA 路径未阻断'
+
+    # 本地假进程只验证实际会话收执及票据，不能发送信号或启动服务。
+    $ServerRoot = Join-Path $Fixture '会话交接'
+    $lock = Enter-OriginLock $ServerRoot
+    try {
+        Start-Origin $ServerRoot
+        Assert-True (-not (Test-AcademicSessionStop)) '无已登记会话被认为请求停止'
+        Register-AcademicSession
+        Assert-True (-not (Test-AcademicSessionStop)) '新会话错误继承旧停止标记'
+        $processTime = (Get-Process -Id $PID).StartTime
+        $script:HandoffFixtureProcess = [pscustomobject]@{ StartTime=$processTime; Waited=$false }
+        $script:HandoffFixtureProcess | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($timeout); $this.Waited = $true; return $timeout -eq 120000 }
+        $script:HandoffFixtureProcess | Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
+        function Get-Process { param([int]$Id,$ErrorAction) if ($Id -eq $PID) { $script:HandoffFixtureProcess } }
+        $identityFile = Join-Path $ServerRoot '.deployment-state/operation-lock/identity'
+        [IO.File]::WriteAllText($identityFile,'wrong-lock')
+        Expect-Failure { Request-AcademicSessionHandoff } '身份不符仍接管已有会话'
+        Assert-True (-not (Test-AcademicSessionStop) -and -not $script:HandoffFixtureProcess.Waited) '身份不符仍写停止票据'
+        [IO.File]::WriteAllText($identityFile,$processTime.ToUniversalTime().Ticks.ToString())
+        Request-AcademicSessionHandoff
+        Assert-True ((Test-AcademicSessionStop) -and $script:HandoffFixtureProcess.Waited) '有效身份未建立限时停止请求'
+        Clear-AcademicSession
+        Assert-True (-not (Test-AcademicSessionStop) -and -not (Test-Path -LiteralPath $SessionRecordPath)) '会话退出后票据或记录未收尾'
+    } finally {
+        Remove-Item Function:Get-Process -ErrorAction SilentlyContinue
+        Exit-OriginLock $lock
+    }
 
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $ProjectRoot '部署/Windows') -Recurse -File | Where-Object Extension -in @('.ps1','.psm1')) {
         $errors = $null; $tokens = $null

@@ -15,7 +15,7 @@ class BootstrapTests(unittest.TestCase):
         pwsh = shutil.which("pwsh")
         if not pwsh or os.name == "nt":
             self.skipTest("POSIX PowerShell fixture unavailable; Windows native remains separate")
-        source = ROOT / "代码/前端/PC端/Python/Zhixu/Scripts/bootstrap.ps1"
+        source = ROOT / "代码/项目代码/前端/PC端/Python/Zhixu/Scripts/bootstrap.ps1"
         with tempfile.TemporaryDirectory(prefix="知序 运行环境夹具 ") as temp:
             temp = Path(temp)
             tools = temp / ".tools/uv"

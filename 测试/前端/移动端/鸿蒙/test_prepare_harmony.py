@@ -7,7 +7,7 @@ import unittest
 
 ROOT = next(parent for parent in Path(__file__).resolve().parents if (parent / '代码').is_dir() and (parent / '测试').is_dir())
 
-spec = importlib.util.spec_from_file_location('prepare', ROOT / '代码/前端/移动端/Flutter/Tool/prepare_harmony.py')
+spec = importlib.util.spec_from_file_location('prepare', ROOT / '代码/项目代码/前端/移动端/Flutter/Tool/prepare_harmony.py')
 prepare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prepare)
 

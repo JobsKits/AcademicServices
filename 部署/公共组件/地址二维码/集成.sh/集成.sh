@@ -21,7 +21,10 @@ qr_display() {
   qr_host="${qr_host%%/*}"
   case "$qr_host" in 127.*|localhost|localhost:*|\[::1\]|\[::1\]:*|0.0.0.0|0.0.0.0:*) return 0 ;; esac
   qr_width=0
-  set -- --output-dir "$QR_OUTPUT" --title "$2" --entry "用户端|$qr_base/client/" --entry "管理端|$qr_base/admin/"
+  set -- --output-dir "$QR_OUTPUT" --title "$2" --entry "用户端|$qr_base/client/"
+  if [ -f "${ADMIN_STATIC_DIR:-}/index.html" ]; then
+    set -- "$@" --entry "管理端|$qr_base/admin/"
+  fi
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
     qr_width="${COLUMNS:-}"
     case "$qr_width" in ''|*[!0-9]*) qr_width="$(stty size 2>/dev/null | awk '{print $2}')" ;; esac
@@ -51,7 +54,7 @@ qr_server_access() {
     case "$PUBLIC_BASE_URL" in *'@'*|*'?'*|*'#'*) log 'PUBLIC_BASE_URL必须不含账户、查询参数或片段；未显示配置值。'; return 0 ;; esac
     qr_server_base="${PUBLIC_BASE_URL%/}"
     log_access_url '服务器访问地址｜用户端（按PUBLIC_BASE_URL配置，尚未公网验收）' "$qr_server_base/client/"
-    log_access_url '服务器访问地址｜管理端（按PUBLIC_BASE_URL配置，尚未公网验收）' "$qr_server_base/admin/"
+    log_admin_url '服务器访问地址｜管理端（按PUBLIC_BASE_URL配置，尚未公网验收）' "$qr_server_base/admin/"
     qr_display "$qr_server_base" '知序｜服务器访问入口'
   else
     qr_server_port="${LISTEN_ADDR##*:}"
@@ -59,6 +62,6 @@ qr_server_access() {
     qr_server_base="http://127.0.0.1:$qr_server_port"
     log '仅本机入口｜回环地址不能供手机扫码访问；请配置PUBLIC_BASE_URL为实际HTTPS域名后重新部署。'
     log_access_url '仅本机｜用户端' "$qr_server_base/client/"
-    log_access_url '仅本机｜管理端' "$qr_server_base/admin/"
+    log_admin_url '仅本机｜管理端' "$qr_server_base/admin/"
   fi
 }

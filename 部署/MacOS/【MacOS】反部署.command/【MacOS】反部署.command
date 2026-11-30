@@ -58,6 +58,7 @@ jobs_terminal_style_run() {
     jobs_style_stty=$(stty -g 2>/dev/null < /dev/tty) || jobs_terminal_style_plain "$@"
     jobs_style_saved=''
     jobs_style_saved_rows=''
+    jobs_style_original_rows=''
     jobs_style_applied_rows=''
     jobs_style_changed=0
     jobs_style_applied_complete=0
@@ -66,46 +67,169 @@ jobs_terminal_style_run() {
     jobs_style_exit_status=0
     jobs_style_esc=$(printf '\033')
     jobs_style_bel=$(printf '\007')
-    # 只接受本次请求对应的 RGB 响应；非协议输入使本次探测失败。
+    # 完整颜色帧有界重发；设置核验与退出恢复容忍帧外回车和明确方向键。
     jobs_terminal_style_query() {
         jobs_style_query_key=$1
-        printf '\033]%s;?\007' "$jobs_style_query_key" > /dev/tty || return 1
         jobs_style_reply=''
-        for jobs_style_attempt in 1 2 3; do
-            jobs_style_piece=$(dd bs=256 count=1 2>/dev/null < /dev/tty)
-            jobs_style_reply=$jobs_style_reply$jobs_style_piece
-            case $jobs_style_reply in
-                *"$jobs_style_bel"|*"$jobs_style_esc\\") break ;;
-                '') ;;
-                "$jobs_style_esc"*) ;;
-                *) break ;;
-            esac
-        done
-        case $jobs_style_reply in
-            "$jobs_style_esc]$jobs_style_query_key;rgb:"*"$jobs_style_bel")
-                jobs_style_rgb=${jobs_style_reply#"$jobs_style_esc]$jobs_style_query_key;rgb:"}
-                jobs_style_rgb=${jobs_style_rgb%"$jobs_style_bel"}
-                ;;
-            "$jobs_style_esc]$jobs_style_query_key;rgb:"*"$jobs_style_esc\\")
-                jobs_style_rgb=${jobs_style_reply#"$jobs_style_esc]$jobs_style_query_key;rgb:"}
-                jobs_style_rgb=${jobs_style_rgb%"$jobs_style_esc\\"}
-                ;;
-            *) return 1 ;;
-        esac
-        jobs_style_normalized=$(printf '%s\n' "$jobs_style_rgb" | LC_ALL=C awk -F/ '
-            NF != 3 { exit 1 }
-            {
-                for (i = 1; i <= 3; i++) {
-                    h = tolower($i)
-                    if (length(h) < 1 || length(h) > 4 || h ~ /[^0-9a-f]/) exit 1
-                    n = 0
-                    for (j = 1; j <= length(h); j++) n = n * 16 + index("0123456789abcdef", substr(h, j, 1)) - 1
-                    value[i] = int(n * 65535 / (16 ^ length(h) - 1) + 0.5)
-                }
-                printf "%d/%d/%d", value[1], value[2], value[3]
+        jobs_style_query_buffer=''
+        jobs_style_query_target_reply=''
+        jobs_style_query_target_normalized=''
+        jobs_style_query_target_rgb=''
+        jobs_style_query_st="${jobs_style_esc}\\"
+        jobs_style_query_stale_count=0
+        jobs_style_query_phase=${2:-strict}
+        jobs_style_query_cr=$(printf '\r')
+        jobs_style_query_lf=$(printf '\n.')
+        jobs_style_query_lf=${jobs_style_query_lf%.}
+        jobs_style_query_failure='未收到目标颜色的完整答复（最多 3 次查询，每次约 2 秒）'
+        for jobs_style_query_round in 1 2 3; do
+            printf '\033]%s;?\007' "$jobs_style_query_key" > /dev/tty || {
+                jobs_style_query_failure='无法向原终端发送配色查询'
+                return 1
             }
-        ') || return 1
-        [ -n "$jobs_style_normalized" ]
+            for jobs_style_attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                # 哨兵保留末尾换行，不能把只有回车的键盘输入误当成无答复。
+                jobs_style_piece=$(dd bs=256 count=1 2>/dev/null < /dev/tty; printf '.')
+                jobs_style_piece=${jobs_style_piece%.}
+                jobs_style_query_buffer=$jobs_style_query_buffer$jobs_style_piece
+                while [ -n "$jobs_style_query_buffer" ]; do
+                    # 设置核验与退出恢复阶段允许帧外的明确控制键，普通文字仍然失败。
+                    if [ "$jobs_style_query_phase" = cleanup ] || [ "$jobs_style_query_phase" = applied ]; then
+                        jobs_style_query_control_sequence=''
+                        jobs_style_query_control_partial=0
+                        case $jobs_style_query_buffer in
+                            "$jobs_style_query_cr"*) jobs_style_query_control_sequence=$jobs_style_query_cr ;;
+                            "$jobs_style_query_lf"*) jobs_style_query_control_sequence=$jobs_style_query_lf ;;
+                        esac
+                        if [ -z "$jobs_style_query_control_sequence" ]; then
+                            for jobs_style_query_direction in A B C D; do
+                                for jobs_style_query_control_candidate in \
+                                    "${jobs_style_esc}[${jobs_style_query_direction}" \
+                                    "${jobs_style_esc}O${jobs_style_query_direction}" \
+                                    "${jobs_style_esc}[1;2${jobs_style_query_direction}" \
+                                    "${jobs_style_esc}[1;3${jobs_style_query_direction}" \
+                                    "${jobs_style_esc}[1;4${jobs_style_query_direction}" \
+                                    "${jobs_style_esc}[1;5${jobs_style_query_direction}" \
+                                    "${jobs_style_esc}[1;6${jobs_style_query_direction}" \
+                                    "${jobs_style_esc}[1;7${jobs_style_query_direction}" \
+                                    "${jobs_style_esc}[1;8${jobs_style_query_direction}"; do
+                                    case $jobs_style_query_buffer in
+                                        "$jobs_style_query_control_candidate"*)
+                                            jobs_style_query_control_sequence=$jobs_style_query_control_candidate
+                                            break 2
+                                            ;;
+                                    esac
+                                    case $jobs_style_query_control_candidate in
+                                        "$jobs_style_query_buffer"*) jobs_style_query_control_partial=1 ;;
+                                    esac
+                                done
+                            done
+                        fi
+                        if [ -n "$jobs_style_query_control_sequence" ]; then
+                            jobs_style_phase_control_keys=$(( ${jobs_style_phase_control_keys:-0} + 1 ))
+                            if [ "$jobs_style_phase_control_keys" -gt 64 ]; then
+                                jobs_style_query_failure='本阶段已识别控制键超过 64 个，已停止自动恢复'
+                                return 1
+                            fi
+                            jobs_style_query_buffer=${jobs_style_query_buffer#"$jobs_style_query_control_sequence"}
+                            continue
+                        fi
+                        if [ "$jobs_style_query_control_partial" = 1 ]; then
+                            break
+                        fi
+                    fi
+                    case $jobs_style_query_buffer in
+                        "$jobs_style_esc"|"$jobs_style_esc]") break ;;
+                        "$jobs_style_esc]"*) ;;
+                        *) jobs_style_query_failure='收到非配色查询输入，已停止读取'; return 1 ;;
+                    esac
+                    jobs_style_query_head=''
+                    jobs_style_query_terminator=''
+                    case $jobs_style_query_buffer in
+                        *"$jobs_style_bel"*)
+                            jobs_style_query_head=${jobs_style_query_buffer%%"$jobs_style_bel"*}
+                            jobs_style_query_terminator=$jobs_style_bel
+                            ;;
+                    esac
+                    case $jobs_style_query_buffer in
+                        *"$jobs_style_query_st"*)
+                            jobs_style_query_st_head=${jobs_style_query_buffer%%"$jobs_style_query_st"*}
+                            if [ -z "$jobs_style_query_terminator" ] ||
+                               [ "${#jobs_style_query_st_head}" -lt "${#jobs_style_query_head}" ]; then
+                                jobs_style_query_head=$jobs_style_query_st_head
+                                jobs_style_query_terminator=$jobs_style_query_st
+                            fi
+                            ;;
+                    esac
+                    [ -n "$jobs_style_query_terminator" ] || break
+                    jobs_style_query_frame=$jobs_style_query_head$jobs_style_query_terminator
+                    jobs_style_query_buffer=${jobs_style_query_buffer#"$jobs_style_query_frame"}
+                    jobs_style_query_body=${jobs_style_query_head#"$jobs_style_esc]"}
+                    case $jobs_style_query_body in
+                        *';rgb:'*) ;;
+                        *) jobs_style_query_failure='配色答复格式或 RGB 数据无效'; return 1 ;;
+                    esac
+                    jobs_style_query_frame_key=${jobs_style_query_body%%';rgb:'*}
+                    case $jobs_style_query_frame_key in
+                        10|11|12|'4;'[0-9]|'4;1'[0-5]) ;;
+                        *) jobs_style_query_failure='收到不属于本次颜色协议的答复'; return 1 ;;
+                    esac
+                    jobs_style_query_frame_rgb=${jobs_style_query_body#"$jobs_style_query_frame_key;rgb:"}
+                    jobs_style_query_frame_normalized=$(printf '%s\n' "$jobs_style_query_frame_rgb" | LC_ALL=C awk -F/ '
+                        BEGIN { valid = 1 }
+                        NR != 1 || NF != 3 { valid = 0; exit }
+                        {
+                            for (i = 1; i <= 3; i++) {
+                                h = tolower($i)
+                                if (length(h) < 1 || length(h) > 4 || h ~ /[^0-9a-f]/) {
+                                    valid = 0
+                                    exit
+                                }
+                                n = 0
+                                for (j = 1; j <= length(h); j++) n = n * 16 + index("0123456789abcdef", substr(h, j, 1)) - 1
+                                value[i] = int(n * 65535 / (16 ^ length(h) - 1) + 0.5)
+                            }
+                        }
+                        END {
+                            if (!valid || NR != 1) exit 1
+                            printf "%d/%d/%d", value[1], value[2], value[3]
+                        }
+                    ')
+                    if [ -z "$jobs_style_query_frame_normalized" ]; then
+                        jobs_style_query_failure='配色答复格式或 RGB 数据无效'
+                        return 1
+                    fi
+                    if [ "$jobs_style_query_frame_key" = "$jobs_style_query_key" ]; then
+                        if [ -n "$jobs_style_query_target_reply" ] &&
+                           [ "$jobs_style_query_target_normalized" != "$jobs_style_query_frame_normalized" ]; then
+                            jobs_style_query_failure='同一颜色的重复答复不一致，已停止自动恢复'
+                            return 1
+                        fi
+                        jobs_style_query_target_reply=$jobs_style_query_frame
+                        jobs_style_query_target_normalized=$jobs_style_query_frame_normalized
+                        jobs_style_query_target_rgb=$jobs_style_query_frame_rgb
+                    else
+                        jobs_style_query_stale_count=$((jobs_style_query_stale_count + 1))
+                        if [ "$jobs_style_query_stale_count" -gt 128 ]; then
+                            jobs_style_query_failure='收到过多旧颜色答复，已停止读取'
+                            return 1
+                        fi
+                    fi
+                done
+                if [ -n "$jobs_style_query_target_reply" ] && [ -z "$jobs_style_query_buffer" ]; then
+                    jobs_style_reply=$jobs_style_query_target_reply
+                    jobs_style_normalized=$jobs_style_query_target_normalized
+                    jobs_style_rgb=$jobs_style_query_target_rgb
+                    return 0
+                fi
+            done
+            # 残缺帧不能通过重发拼成另一个答复，更不能被当成键盘空输入。
+            if [ -n "$jobs_style_query_buffer" ]; then
+                jobs_style_query_failure='配色答复帧不完整，已停止自动恢复'
+                return 1
+            fi
+        done
+        return 1
     }
     # 查询可用不代表终端允许改色，按目标值核对实际生效结果。
     jobs_terminal_style_accepts_target() {
@@ -138,6 +262,48 @@ jobs_terminal_style_run() {
             }
         '
     }
+    # 核验中断时重新读取当前值，只撤回仍等于本轮目标值的颜色。
+    jobs_terminal_style_rollback() {
+        jobs_style_rollback_issue='无法读取或设置原终端输入模式'
+        jobs_style_rollback_safe=''
+        jobs_style_rollback_conflicts=''
+        jobs_style_phase_control_keys=0
+        jobs_style_stty=$(stty -g 2>/dev/null < /dev/tty) || jobs_style_stty=''
+        if [ -n "$jobs_style_stty" ] && stty -echo -icanon min 0 time 1 2>/dev/null < /dev/tty; then
+            jobs_style_query_active=1
+            jobs_style_rollback_ok=1
+            while IFS='|' read -r jobs_style_key jobs_style_original_normalized jobs_style_original; do
+                [ -n "$jobs_style_key" ] || continue
+                if ! jobs_terminal_style_query "$jobs_style_key" cleanup; then
+                    jobs_style_rollback_ok=0
+                    jobs_style_rollback_issue="回退颜色项 $jobs_style_key：$jobs_style_query_failure"
+                    break
+                fi
+                if [ "$jobs_style_normalized" = "$jobs_style_original_normalized" ]; then
+                    continue
+                elif jobs_terminal_style_accepts_target "$jobs_style_key"; then
+                    jobs_style_rollback_safe=$jobs_style_rollback_safe$jobs_style_original
+                else
+                    jobs_style_rollback_conflicts="$jobs_style_rollback_conflicts $jobs_style_key"
+                fi
+            done <<JOBS_STYLE_ROLLBACK
+$jobs_style_original_rows
+JOBS_STYLE_ROLLBACK
+            stty "$jobs_style_stty" 2>/dev/null < /dev/tty || { jobs_style_rollback_ok=0; jobs_style_rollback_issue='无法恢复原终端输入模式'; }
+            jobs_style_query_active=0
+            if [ "$jobs_style_rollback_ok" = 1 ] && printf '%s\033[0m' "$jobs_style_rollback_safe" > /dev/tty; then
+                if [ -z "$jobs_style_rollback_conflicts" ]; then
+                    rm -f "$jobs_style_recovery"
+                    rmdir "${jobs_style_recovery%/*}" 2>/dev/null || :
+                    return 0
+                fi
+                printf '检测到运行期间的配色变更，已保留这些项：%s\n' "$jobs_style_rollback_conflicts" >&2
+                jobs_style_rollback_issue="核验中断后检测到其它配色变更：$jobs_style_rollback_conflicts"
+            fi
+        fi
+        printf '终端配色未能安全自动恢复（%s）；确认覆盖当前配色后可运行：sh "%s"\n' "$jobs_style_rollback_issue" "$jobs_style_recovery" >&2
+        return 1
+    }
     # 检测到后续改色时只恢复仍由本次保护持有的项，保留独立恢复入口。
     jobs_terminal_style_cleanup() {
         jobs_style_result=$1
@@ -146,10 +312,24 @@ jobs_terminal_style_run() {
             stty "$jobs_style_stty" 2>/dev/null < /dev/tty || :
             jobs_style_query_active=0
         fi
+        if [ "$jobs_style_changed" = 1 ] && [ "$jobs_style_applied_complete" != 1 ]; then
+            if jobs_terminal_style_rollback; then
+                jobs_style_changed=0
+            else
+                [ "$jobs_style_result" -ne 0 ] || jobs_style_result=1
+            fi
+            if [ "${2:-}" = continue ]; then
+                jobs_style_cleanup_status=$jobs_style_result
+                return 0
+            fi
+            exit "$jobs_style_result"
+        fi
         if [ "$jobs_style_changed" = 1 ]; then
             jobs_style_cleanup_ok=0
+            jobs_style_cleanup_issue='无法读取或设置原终端输入模式，或临时配色未完成核验'
             jobs_style_conflicts=''
             jobs_style_restore_safe=''
+            jobs_style_phase_control_keys=0
             if [ "$jobs_style_applied_complete" = 1 ]; then
                 jobs_style_stty=$(stty -g 2>/dev/null < /dev/tty) || jobs_style_stty=''
                 if [ -n "$jobs_style_stty" ] && stty -echo -icanon min 0 time 1 2>/dev/null < /dev/tty; then
@@ -157,8 +337,9 @@ jobs_terminal_style_run() {
                     jobs_style_cleanup_ok=1
                     while IFS='|' read -r jobs_style_key jobs_style_expected jobs_style_original; do
                         [ -n "$jobs_style_key" ] || continue
-                        if ! jobs_terminal_style_query "$jobs_style_key"; then
+                        if ! jobs_terminal_style_query "$jobs_style_key" cleanup; then
                             jobs_style_cleanup_ok=0
+                            jobs_style_cleanup_issue="颜色项 $jobs_style_key：$jobs_style_query_failure"
                             break
                         fi
                         if [ "$jobs_style_normalized" = "$jobs_style_expected" ]; then
@@ -169,7 +350,7 @@ jobs_terminal_style_run() {
                     done <<JOBS_STYLE_APPLIED
 $jobs_style_applied_rows
 JOBS_STYLE_APPLIED
-                    stty "$jobs_style_stty" 2>/dev/null < /dev/tty || jobs_style_cleanup_ok=0
+                    stty "$jobs_style_stty" 2>/dev/null < /dev/tty || { jobs_style_cleanup_ok=0; jobs_style_cleanup_issue='无法恢复原终端输入模式'; }
                     jobs_style_query_active=0
                 fi
             fi
@@ -183,7 +364,7 @@ JOBS_STYLE_APPLIED
                     [ "$jobs_style_result" -ne 0 ] || jobs_style_result=1
                 fi
             else
-                printf '终端配色未能安全自动恢复；确认覆盖当前配色后可运行：sh "%s"\n' "$jobs_style_recovery" >&2
+                printf '终端配色未能安全自动恢复（%s）；确认覆盖当前配色后可运行：sh "%s"\n' "$jobs_style_cleanup_issue" "$jobs_style_recovery" >&2
                 [ "$jobs_style_result" -ne 0 ] || jobs_style_result=1
             fi
         fi
@@ -194,9 +375,9 @@ JOBS_STYLE_APPLIED
         exit "$jobs_style_result"
     }
     trap 'jobs_terminal_style_cleanup "$jobs_style_exit_status"' 0
-    trap 'jobs_style_exit_status=129; exit 129' HUP
-    trap 'jobs_style_exit_status=130; exit 130' INT
-    trap 'jobs_style_exit_status=143; exit 143' TERM
+    trap 'jobs_style_exit_status=129; jobs_terminal_style_cleanup 129 continue; jobs_style_changed=0; exit 129' HUP
+    trap 'jobs_style_exit_status=130; jobs_terminal_style_cleanup 130 continue; jobs_style_changed=0; exit 130' INT
+    trap 'jobs_style_exit_status=143; jobs_terminal_style_cleanup 143 continue; jobs_style_changed=0; exit 143' TERM
     if ! stty -echo -icanon min 0 time 1 2>/dev/null < /dev/tty; then
         jobs_terminal_style_plain "$@"
     fi
@@ -208,6 +389,8 @@ JOBS_STYLE_APPLIED
             break
         fi
         jobs_style_saved=$jobs_style_saved$jobs_style_reply
+        jobs_style_original_rows="$jobs_style_original_rows$jobs_style_key|$jobs_style_normalized|$jobs_style_reply
+"
         jobs_style_saved_rows="$jobs_style_saved_rows$jobs_style_key|$jobs_style_reply
 "
     done
@@ -222,7 +405,7 @@ JOBS_STYLE_APPLIED
     if ! (umask 077; {
         printf '#!/bin/sh\n'
         printf '[ -t 0 ] && [ "$(tty)" = '\''%s'\'' ] || { printf '\''请在原终端运行恢复入口。\\n'\'' >&2; exit 1; }\n' "$jobs_style_tty"
-        printf 'printf '\''本操作会覆盖此终端当前配色。确认恢复脚本启动前的配色，请输入全大写 YES（区分大小写）：'\'' >&2\n'
+        printf 'printf '\''本操作会覆盖此终端当前配色。确认恢复脚本启动前的配色，请输入 YES：'\'' >&2\n'
         printf 'IFS= read -r jobs_restore_choice\n[ "$jobs_restore_choice" = YES ] || exit 1\n'
         printf 'printf '\''%%s\\033[0m'\'' '\''%s'\'' > /dev/tty\n' "$jobs_style_saved"
     } > "$jobs_style_recovery"); then
@@ -243,9 +426,10 @@ JOBS_STYLE_APPLIED
     jobs_style_query_active=1
     jobs_style_probe_ok=1
     jobs_style_targets_ok=1
+    jobs_style_phase_control_keys=0
     while IFS='|' read -r jobs_style_key jobs_style_original; do
         [ -n "$jobs_style_key" ] || continue
-        if ! jobs_terminal_style_query "$jobs_style_key"; then
+        if ! jobs_terminal_style_query "$jobs_style_key" applied; then
             jobs_style_probe_ok=0
             break
         fi
@@ -260,11 +444,19 @@ JOBS_STYLE_ORIGINAL
     stty "$jobs_style_stty" 2>/dev/null < /dev/tty || { jobs_style_exit_status=1; exit 1; }
     jobs_style_query_active=0
     if [ "$jobs_style_probe_ok" != 1 ]; then
-        printf '%s\n' '无法核实本次临时配色，已停止启动业务。' >&2
-        jobs_style_exit_status=1
-        exit 1
+        printf '临时配色核验失败（颜色项 %s：%s），正在核对原色恢复。\n' "$jobs_style_key" "$jobs_style_query_failure" >&2
+        jobs_terminal_style_cleanup 0 continue
+        jobs_style_changed=0
+        if [ "$jobs_style_cleanup_status" != 0 ]; then
+            jobs_style_exit_status=1
+            exit 1
+        fi
+        trap 'jobs_style_exit_status=129; jobs_terminal_style_cleanup 129 continue; jobs_style_changed=0; exit 129' HUP
+        trap 'jobs_style_exit_status=130; jobs_terminal_style_cleanup 130 continue; jobs_style_changed=0; exit 130' INT
+        trap 'jobs_style_exit_status=143; jobs_terminal_style_cleanup 143 continue; jobs_style_changed=0; exit 143' TERM
+        printf '%s\n' '已恢复原配色并使用纯文本。' >&2
+        jobs_terminal_style_plain "$@"
     fi
-    jobs_style_applied_complete=1
     if [ "$jobs_style_targets_ok" != 1 ]; then
         jobs_terminal_style_cleanup 0 continue
         jobs_style_changed=0
@@ -272,12 +464,13 @@ JOBS_STYLE_ORIGINAL
             jobs_style_exit_status=1
             exit 1
         fi
-        trap 'jobs_style_exit_status=129; exit 129' HUP
-        trap 'jobs_style_exit_status=130; exit 130' INT
-        trap 'jobs_style_exit_status=143; exit 143' TERM
+        trap 'jobs_style_exit_status=129; jobs_terminal_style_cleanup 129 continue; jobs_style_changed=0; exit 129' HUP
+        trap 'jobs_style_exit_status=130; jobs_terminal_style_cleanup 130 continue; jobs_style_changed=0; exit 130' INT
+        trap 'jobs_style_exit_status=143; jobs_terminal_style_cleanup 143 continue; jobs_style_changed=0; exit 143' TERM
         printf '%s\n' '终端未接受本次配色，已恢复原配色并使用纯文本。' >&2
         jobs_terminal_style_plain "$@"
     fi
+    jobs_style_applied_complete=1
     printf '%s\n' '本次终端已临时使用黑底白字。' >&2
     JOBS_TERMINAL_STYLE_TTY=$jobs_style_tty
     JOBS_TERMINAL_STYLE_OWNER=$$
@@ -430,10 +623,58 @@ PLATFORM_ID="MacOS"
 # BEGIN JOBS DEPLOYMENT LIFECYCLE
 # 输出当前结果；经确认后的反部署同时留下纯文本审计。
 lc_message() {
-  printf '%s\n' "$*" >&2
+  local lc_green=0
+  if [ "${1:-}" = --success ]; then
+    shift
+    if [ -t 2 ] && command -v jobs_prompt_color_ready >/dev/null && jobs_prompt_color_ready; then lc_green=1; fi
+  fi
+  if [ "$lc_green" = 1 ]; then
+    printf '\033[32m%s\033[0m\n' "$*" >&2
+  else
+    printf '%s\n' "$*" >&2
+  fi
   if [ "${LC_AUDIT_ACTIVE:-0}" = 1 ]; then
     printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LC_STATE/operations.log" || return 1
   fi
+}
+# 日志就绪后同步记录封存阶段，预检仍走原有终端通道。
+lc_stage_message() {
+  if [ "$lc_stage_group" != '部署预检' ] && [ -n "${LOG_FILE:-}" ] &&
+     [ -f "$LOG_FILE" ] && [ ! -L "$LOG_FILE" ] && command -v log_success >/dev/null; then
+    if [ "$1" = --success ]; then shift; log_success "$@"; else log "$@"; fi
+  else
+    lc_message "$@"
+  fi
+}
+# 按阶段报告耗时，保留原操作的退出状态。
+lc_run_stage() {
+  local lc_stage_group="$1" lc_preflight_stage="$2" lc_preflight_start lc_preflight_now lc_preflight_duration=''
+  local lc_preflight_count=0 lc_preflight_next=5 lc_preflight_code=0
+  shift 2
+  lc_preflight_start="$(date +%s)" || lc_preflight_start=''
+  lc_stage_message "${lc_stage_group}｜${lc_preflight_stage}｜开始" || :
+  "$@" || lc_preflight_code=$?
+  if [ -n "$lc_preflight_start" ] && lc_preflight_now="$(date +%s)"; then
+    lc_preflight_duration="，用时 $((lc_preflight_now - lc_preflight_start))s"
+  fi
+  if [ "$lc_preflight_code" -eq 0 ]; then
+    lc_stage_message --success "${lc_stage_group}｜${lc_preflight_stage}｜完成${lc_preflight_duration}" || :
+  else
+    lc_stage_message "${lc_stage_group}｜${lc_preflight_stage}｜失败（退出码 ${lc_preflight_code}）${lc_preflight_duration}" || :
+  fi
+  return "$lc_preflight_code"
+}
+# 批量读取时稀疏采样时钟，避免为每个文件多启动一个进程。
+lc_preflight_item_done() {
+  [ -n "${lc_preflight_start:-}" ] || return 0
+  lc_preflight_count=$((lc_preflight_count + 1))
+  [ "$((lc_preflight_count % 16))" -eq 0 ] || return 0
+  local lc_preflight_now lc_preflight_elapsed
+  lc_preflight_now="$(date +%s)" || return 0
+  lc_preflight_elapsed=$((lc_preflight_now - lc_preflight_start))
+  [ "$lc_preflight_elapsed" -ge "$lc_preflight_next" ] || return 0
+  lc_preflight_next=$((lc_preflight_elapsed + 5))
+  lc_stage_message "${lc_stage_group}｜${lc_preflight_stage}｜进行中，已用 ${lc_preflight_elapsed}s（已核对 $lc_preflight_count 项）" || :
 }
 # 明确返回未完成，不把保留项当作恢复成功。
 lc_error() { lc_message "反部署未完成：$*"; return 1; }
@@ -503,6 +744,71 @@ lc_safe_relative() {
   case "$1" in .runtime|.runtime/*|.tools|.tools/*|data|data/*) ;; *) return 1;; esac
   case "/$1/" in */../*|*/./*|*"$LC_TAB"*|*"$LC_NL"*) return 1;; esac
 }
+# 一批路径只启动一次权限读取与摘要工具，按工具输入顺序保留原清单格式。
+lc_manifest_batch() {
+  local lc_full lc_rel lc_kind lc_mode_value lc_digest lc_hash_row lc_hash_value
+  : > "$lc_batch_work/files" || return 1
+  for lc_full do
+    lc_rel="${lc_full#"$lc_base/"}"
+    lc_safe_relative "$lc_rel" || { lc_error '发现不可安全记录的路径。'; return 1; }
+    [ ! -L "$lc_full" ] || { lc_error "保留符号链接：$lc_rel"; return 1; }
+    if [ -d "$lc_full" ]; then lc_kind=D
+    elif [ -f "$lc_full" ]; then
+      lc_kind=F
+      printf '%s\0' "$lc_full" >> "$lc_batch_work/files" || return 1
+    else lc_error "保留特殊文件：$lc_rel"; return 1; fi
+    printf '%s\n' "$lc_kind" || return 1
+  done > "$lc_batch_work/kinds" || return 1
+  printf '%s\0' "$@" | xargs -0 stat "$lc_batch_stat_arg" "$lc_batch_stat_format" > "$lc_batch_work/modes" || return 1
+  : > "$lc_batch_work/hashes" || return 1
+  if [ -s "$lc_batch_work/files" ]; then
+    case "$lc_batch_hash" in
+      sha256sum) xargs -0 sha256sum < "$lc_batch_work/files" > "$lc_batch_work/hashes" || return 1;;
+      shasum) xargs -0 shasum -a 256 < "$lc_batch_work/files" > "$lc_batch_work/hashes" || return 1;;
+      sha256) xargs -0 sha256 -q < "$lc_batch_work/files" > "$lc_batch_work/hashes" || return 1;;
+    esac
+  fi
+  # 清单单独写入文件描述符，进度仍输出到终端和部署日志。
+  for lc_full do
+    lc_rel="${lc_full#"$lc_base/"}"
+    IFS= read -r lc_kind <&3 && IFS= read -r lc_mode_value <&4 || return 1
+    case "$lc_mode_value" in ''|*[!0-7]*) return 1;; esac
+    [ ! -L "$lc_full" ] || { lc_error "保留符号链接：$lc_rel"; return 1; }
+    if [ "$lc_kind" = D ]; then
+      [ -d "$lc_full" ] || { lc_error "扫描期间对象类型变化：$lc_rel"; return 1; }
+      lc_digest=-
+    else
+      [ -f "$lc_full" ] || { lc_error "扫描期间对象类型变化：$lc_rel"; return 1; }
+      IFS= read -r lc_hash_row <&5 || return 1
+      lc_digest="${lc_hash_row%% *}"
+      lc_hash_value="${lc_digest#\\}"
+      [ "${#lc_hash_value}" -eq 64 ] || return 1
+      case "$lc_hash_value" in *[!0-9a-f]*) return 1;; esac
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$lc_kind" "$lc_digest" "$lc_mode_value" "$lc_rel" >&6 || return 1
+    lc_preflight_item_done
+  done 3< "$lc_batch_work/kinds" 4< "$lc_batch_work/modes" 5< "$lc_batch_work/hashes" 6>> "$lc_output"
+}
+# 限制单批大小，让扫描过程继续回报已核对项数，并回收本轮临时文件。
+lc_manifest_bulk() (
+  local lc_batch_scan="$1" lc_batch_work lc_batch_stat_arg lc_batch_stat_format lc_batch_hash lc_full
+  lc_batch_work="$(mktemp -d "$lc_output.batch.XXXXXX")" || return 1
+  trap 'rm -f -- "$lc_batch_work/kinds" "$lc_batch_work/files" "$lc_batch_work/modes" "$lc_batch_work/hashes"; rmdir -- "$lc_batch_work"' EXIT
+  if stat -c '%a' "$lc_base" >/dev/null 2>&1; then lc_batch_stat_arg=-c; lc_batch_stat_format='%a'
+  else lc_batch_stat_arg=-f; lc_batch_stat_format='%Lp'; fi
+  if command -v sha256sum >/dev/null 2>&1; then lc_batch_hash=sha256sum
+  elif command -v shasum >/dev/null 2>&1; then lc_batch_hash=shasum
+  else lc_batch_hash=sha256; fi
+  set --
+  while IFS= read -r lc_full; do
+    set -- "$@" "$lc_full"
+    if [ "$#" -eq 64 ]; then
+      lc_manifest_batch "$@" || return 1
+      set --
+    fi
+  done < "$lc_batch_scan"
+  [ "$#" -eq 0 ] || lc_manifest_batch "$@"
+)
 # 清单按单个文件保存内容摘要与模式；目录仅记录模式，不追踪时间戳。
 lc_manifest() {
   local lc_base="$1" lc_output="$2" lc_scope="$3" lc_scan lc_full lc_rel lc_parent lc_kind lc_digest
@@ -534,15 +840,20 @@ lc_manifest() {
   if [ "$lc_scope" = runtime-selected ]; then
     LC_ALL=C sort -u "$lc_scan" -o "$lc_scan" || return 1
   fi
-  while IFS= read -r lc_full; do
-    lc_rel="${lc_full#"$lc_base/"}"
-    lc_safe_relative "$lc_rel" || { lc_error '发现不可安全记录的路径。'; return 1; }
-    [ ! -L "$lc_full" ] || { lc_error "保留符号链接：$lc_rel"; return 1; }
-    if [ -d "$lc_full" ]; then lc_kind=D; lc_digest=-
-    elif [ -f "$lc_full" ]; then lc_kind=F; lc_digest="$(lc_hash "$lc_full")" || return 1
-    else lc_error "保留特殊文件：$lc_rel"; return 1; fi
-    printf '%s\t%s\t%s\t%s\n' "$lc_kind" "$lc_digest" "$(lc_mode "$lc_full")" "$lc_rel" >> "$lc_output" || return 1
-  done < "$lc_scan"
+  if [ "$lc_scope" = '.runtime .tools' ]; then
+    lc_manifest_bulk "$lc_scan" || return 1
+  else
+    while IFS= read -r lc_full; do
+      lc_rel="${lc_full#"$lc_base/"}"
+      lc_safe_relative "$lc_rel" || { lc_error '发现不可安全记录的路径。'; return 1; }
+      [ ! -L "$lc_full" ] || { lc_error "保留符号链接：$lc_rel"; return 1; }
+      if [ -d "$lc_full" ]; then lc_kind=D; lc_digest=-
+      elif [ -f "$lc_full" ]; then lc_kind=F; lc_digest="$(lc_hash "$lc_full")" || return 1
+      else lc_error "保留特殊文件：$lc_rel"; return 1; fi
+      printf '%s\t%s\t%s\t%s\n' "$lc_kind" "$lc_digest" "$(lc_mode "$lc_full")" "$lc_rel" >> "$lc_output" || return 1
+      lc_preflight_item_done
+    done < "$lc_scan"
+  fi
   LC_ALL=C sort "$lc_output" -o "$lc_output" || return 1
   rm -f "$lc_scan"
 }
@@ -558,6 +869,7 @@ lc_copy_originals() {
       cp -p "$SERVER_ROOT/$lc_rel" "$LC_STATE/originals/$lc_rel" || return 1
       [ "$(lc_hash "$LC_STATE/originals/$lc_rel")" = "$lc_digest" ] || return 1
     fi
+    lc_preflight_item_done
   done < "$LC_STATE/before.tsv"
 }
 # 在启动后立即登记实际进程身份。
@@ -604,10 +916,12 @@ lc_redeploy_matches() {
     END { exit(different || current!=count) }
   ' "$1" "$2"
 }
-# 只接纳已登记程序和标准 Go 构建缓存的变化，未知对象继续阻断。
+# 只接纳可核验的部署产物、程序与 Go 缓存，未知对象继续阻断。
 lc_generated_manifest_changes() {
   : > "$3" && : > "$4" || return 1
-  LC_ALL=C awk -F '\t' -v changes="$3" -v missing="$4" -v check_only="${5:-0}" '
+  if [ -n "${8:-}" ]; then : > "$8" || return 1; fi
+  LC_ALL=C awk -F '\t' -v changes="$3" -v missing="$4" -v check_only="${5:-0}" \
+    -v moved_log="${6:-}" -v moved_qr="${7:-}" -v recovered="${8:-}" '
     function cache_row(row, fields, parts, count, name) {
       split(row,fields,"\t")
       count=split(fields[4],parts,"/")
@@ -620,6 +934,16 @@ lc_generated_manifest_changes() {
       return length(name)==66 && substr(name,1,64) ~ /^[0-9a-f]+$/ &&
         substr(name,65) ~ /^-[ad]$/ && substr(name,1,2)==parts[3]
     }
+    # 旧模块缓存只接受空版本锁，并用该快照的锁文件证明新增或缺失目录的归属。
+    function record_module_lock(side, path, digest) {
+      if (digest!="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") return
+      if (path !~ /^\.tools\/gomodcache\/cache\/download\/[a-z0-9][a-z0-9.-]*\.[a-z0-9][a-z0-9.-]*(\/([a-z0-9_.~-]|![a-z])+)*\/@v\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([a-z0-9-]|![a-z])+(\.([a-z0-9-]|![a-z])+)*)?(\+incompatible)?\.lock$/) return
+      module_locks[side,path]="F"
+      while (path!=".tools/gomodcache") {
+        sub("/[^/]+$", "", path)
+        module_locks[side,path]="D"
+      }
+    }
     function generated(path, row, fields) {
       if (row=="") return 1
       split(row,fields,"\t")
@@ -629,9 +953,24 @@ lc_generated_manifest_changes() {
         return cache_row(row)
       return 0
     }
-    function difference(path, fields) {
+    function migrated_runtime(path, old_row, new_row, member) {
+      if (moved_log=="" || moved_qr=="") return 0
+      if (!(moved_log in previous) || !(moved_qr in previous)) return 0
+      if (previous[moved_log] !~ /^F\t[0-9a-f]+\t600\t/) return 0
+      if (previous[moved_qr] != "D\t-\t700\t" moved_qr) return 0
+      if (new_row !~ /^F\t[0-9a-f]+\t600\t/ || (old_row!="" && old_row !~ /^F\t[0-9a-f]+\t600\t/)) return 0
+      if (path==moved_log || path==moved_log ".server.log" || path==moved_log ".tunnel.log") return 1
+      if (index(path,moved_qr "/")!=1) return 0
+      member=substr(path,length(moved_qr)+2)
+      return member ~ /^(0[12]\.(png|svg)|display\.log|index\.html)$/
+    }
+    function difference(path, module_lock_delta, migrated_delta) {
       if (previous[path]==current[path]) return
-      if (!generated(path,previous[path]) || !generated(path,current[path])) {
+      migrated_delta=migrated_runtime(path,previous[path],current[path])
+      module_lock_delta = (previous[path]=="" && ((2,path) in module_locks) && substr(current[path],1,1)==module_locks[2,path]) ||
+        (current[path]=="" && ((1,path) in module_locks) && substr(previous[path],1,1)==module_locks[1,path])
+      if (!module_lock_delta && !migrated_delta &&
+          (!generated(path,previous[path]) || !generated(path,current[path]))) {
         if (++invalid<=10) print "保留未授权变化：" path > "/dev/stderr"
         return
       }
@@ -640,6 +979,7 @@ lc_generated_manifest_changes() {
       }
       if (current[path]!="") print current[path] >> changes
       else print previous[path] >> missing
+      if (migrated_delta && recovered!="") print current[path] >> recovered
     }
     NF==4 && $1=="F" && $4 ~ /(^|\/)\.DS_Store$/ { next }
     {
@@ -647,7 +987,10 @@ lc_generated_manifest_changes() {
       if (($4==".tools/gobuildcache" || index($4,".tools/gobuildcache/")==1) && !cache_row($0)) {
         invalid++; print "保留非标准构建缓存对象：" $4 > "/dev/stderr"
       }
-      if (FILENAME==ARGV[1]) previous[$4]=$0
+      side=(FILENAME==ARGV[1] ? 1 : 2)
+      if (check_only!=1 && $1=="F" && index($4,".tools/gomodcache/cache/download/")==1)
+        record_module_lock(side,$4,$2)
+      if (side==1) previous[$4]=$0
       else current[$4]=$0
     }
     END {
@@ -658,11 +1001,64 @@ lc_generated_manifest_changes() {
     }
   ' "$1" "$2"
 }
+# 后端目录迁移后，凭最新已退出会话的回执定位未封存的运行产物。
+lc_migrated_session_paths() {
+  [ "${PLATFORM_ID:-}" = MacOS ] || return 0
+  case "$SERVER_ROOT" in */代码/项目代码/后端/后端代码) ;; *) return 0;; esac
+  local lc_old_root lc_sessions lc_session lc_record lc_role lc_pid lc_wrapper_pid='' lc_log lc_qr lc_candidate=''
+  lc_old_root="${SERVER_ROOT%/代码/项目代码/后端/后端代码}/代码/后端/后端代码"
+  [ ! -e "$lc_old_root" ] && [ ! -L "$lc_old_root" ] || return 0
+  [ -d "$LC_STATE/sessions" ] && [ ! -L "$LC_STATE/sessions" ] && [ ! -L "$LC_STATE/processes" ] || return 0
+  for lc_role in wrapper guard; do
+    for lc_record in "$LC_STATE/processes/$lc_role.pid" "$LC_STATE/processes/$lc_role.identity"; do
+      [ -f "$lc_record" ] && [ ! -L "$lc_record" ] && [ -s "$lc_record" ] || return 0
+    done
+    lc_pid="$(cat "$LC_STATE/processes/$lc_role.pid")" || return 0
+    case "$lc_pid" in ''|0*|1|*[!0-9]*) return 0;; esac
+    [ -z "$(lc_identity "$lc_pid" || true)" ] || return 0
+    if [ "$lc_role" = wrapper ]; then lc_wrapper_pid="$lc_pid"; fi
+  done
+  lc_sessions="$(find "$LC_STATE/sessions" -mindepth 1 -maxdepth 1 -type d -name 'session.??????' -print)" || return 0
+  [ -n "$lc_sessions" ] || return 0
+  while IFS= read -r lc_session; do
+    case "$lc_session" in "$LC_STATE"/sessions/session.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]) ;; *) continue;; esac
+    [ -d "$lc_session" ] && [ ! -L "$lc_session" ] || continue
+    [ ! -e "$lc_session/closed" ] && [ ! -L "$lc_session/closed" ] || continue
+    for lc_record in stopping wrapper.pid wrapper.identity guard.pid guard.identity log-path qr-path qr-bin; do
+      [ -f "$lc_session/$lc_record" ] && [ ! -L "$lc_session/$lc_record" ] || continue 2
+    done
+    for lc_record in wrapper.pid wrapper.identity guard.pid guard.identity; do
+      cmp -s "$lc_session/$lc_record" "$LC_STATE/processes/$lc_record" || continue 2
+    done
+    lc_log="$(cat "$lc_session/log-path")" && lc_qr="$(cat "$lc_session/qr-path")" || continue
+    [ "$(cat "$lc_session/qr-bin")" = "$lc_old_root/.runtime/bin/deployqr" ] || continue
+    case "$lc_log" in "$lc_old_root"/.runtime/logs/*) ;; *) continue;; esac
+    case "$lc_qr" in "$lc_old_root"/.runtime/access-qr.*) ;; *) continue;; esac
+    lc_log="${lc_log#"$lc_old_root/"}"
+    lc_qr="${lc_qr#"$lc_old_root/"}"
+    lc_safe_relative "$lc_log" && lc_safe_relative "$lc_qr" || continue
+    printf '%s\n' "$lc_log" | LC_ALL=C grep -Eq "^\.runtime/logs/deploy-[0-9]{8}-[0-9]{6}-$lc_wrapper_pid\.log$" || continue
+    printf '%s\n' "$lc_qr" | LC_ALL=C grep -Eq '^\.runtime/access-qr\.[A-Za-z0-9]{6}$' || continue
+    [ -z "$lc_candidate" ] || return 0
+    lc_candidate="$lc_log$LC_TAB$lc_qr"
+  done <<EOF
+$lc_sessions
+EOF
+  [ -z "$lc_candidate" ] || printf '%s\n' "$lc_candidate"
+}
 # 重建前校验并保留变化生成物，不覆盖最初原点或任何历史备份。
 lc_redeploy_generated_resources() {
   local lc_archive lc_kind lc_digest lc_perm lc_rel lc_parent
+  local lc_migrated_paths lc_migrated_log='' lc_migrated_qr='' lc_recovered=''
+  lc_migrated_paths="$(lc_migrated_session_paths)" || return 1
+  if [ -n "$lc_migrated_paths" ]; then
+    lc_migrated_log="${lc_migrated_paths%%"$LC_TAB"*}"
+    lc_migrated_qr="${lc_migrated_paths#*"$LC_TAB"}"
+    lc_recovered="$LC_STATE/redeploy-recovered.tsv"
+  fi
   lc_generated_manifest_changes "$LC_STATE/after.tsv" "$LC_STATE/redeploy-check.tsv" \
-    "$LC_STATE/redeploy-changes.tsv" "$LC_STATE/redeploy-missing.tsv" || return 1
+    "$LC_STATE/redeploy-changes.tsv" "$LC_STATE/redeploy-missing.tsv" 0 \
+    "$lc_migrated_log" "$lc_migrated_qr" "$lc_recovered" || return 1
   [ -s "$LC_STATE/redeploy-changes.tsv" ] || [ -s "$LC_STATE/redeploy-missing.tsv" ] || return 0
   [ ! -L "$LC_STATE/redeploy-backups" ] || { lc_message '生成物备份目录为链接，未继续部署。'; return 1; }
   mkdir -p "$LC_STATE/redeploy-backups" || return 1
@@ -691,14 +1087,35 @@ lc_redeploy_generated_resources() {
         [ "$(lc_hash "$SERVER_ROOT/$lc_rel")" = "$lc_digest" ] && \
         [ "$(lc_mode "$SERVER_ROOT/$lc_rel")" = "$lc_perm" ] || return 1
     fi
+    lc_preflight_item_done
   done < "$lc_archive/changes.tsv"
   while IFS="$LC_TAB" read -r lc_kind lc_digest lc_perm lc_rel; do
     [ ! -e "$SERVER_ROOT/$lc_rel" ] && [ ! -L "$SERVER_ROOT/$lc_rel" ] || return 1
+    lc_preflight_item_done
   done < "$lc_archive/missing.tsv"
   cmp -s "$LC_STATE/after.tsv" "$lc_archive/previous-after.tsv" && \
     cmp -s "$LC_STATE/redeploy-check.tsv" "$lc_archive/current.tsv" || return 1
   printf 'verified\n' > "$lc_archive/verified" || return 1
-  lc_message "已校验并保留变化的程序与构建缓存：$lc_archive；原始配置与恢复原点不变。"
+  if [ -n "$lc_recovered" ] && [ -s "$lc_recovered" ]; then
+    # 只补记已备份的旧会话文件，避免本轮在新封存前取消时丢失旧回执资格。
+    cp -p "$lc_recovered" "$lc_archive/recovered.tsv" || return 1
+    LC_ALL=C awk -F '\t' '
+      FILENAME==ARGV[1] { recovered[$4]=$0; next }
+      !($4 in recovered) { print }
+      END { for (path in recovered) print recovered[path] }
+    ' "$lc_archive/recovered.tsv" "$lc_archive/previous-after.tsv" > "$lc_archive/recovered-after.tsv.next" || return 1
+    LC_ALL=C sort -o "$lc_archive/recovered-after.tsv.next" "$lc_archive/recovered-after.tsv.next" && \
+      mv -f "$lc_archive/recovered-after.tsv.next" "$LC_STATE/after.tsv" || return 1
+  fi
+  lc_message --success "已校验生成物变更；备份及缺失清单：$lc_archive。"
+}
+# 重新核对旧清单，避免把两轮部署之间的外部变更认作本轮新建。
+lc_check_redeploy_resources() {
+  lc_manifest "$SERVER_ROOT" "$LC_STATE/redeploy-check.tsv" '.runtime .tools' || return 1
+  if lc_redeploy_matches "$LC_STATE/after.tsv" "$LC_STATE/redeploy-check.tsv"; then return 0; fi
+  if lc_run_stage '部署预检' '校验并备份生成物变化' lc_redeploy_generated_resources; then return 0; fi
+  lc_message "部署前检查未通过：受管资源与上次部署清单不一致；请核对 $LC_STATE/after.tsv 与 $LC_STATE/redeploy-check.tsv。"
+  return 1
 }
 # 在首次资源写入前保存原点并拒绝覆盖不可信旧现场。
 lc_begin() {
@@ -711,34 +1128,33 @@ lc_begin() {
   fi
   if [ ! -f "$LC_STATE/before.tsv" ]; then
     [ ! -e "$LC_ROOT/owner" ] || { lc_error '归属已登记但原始清单缺失。'; return 1; }
-    lc_manifest "$SERVER_ROOT" "$LC_STATE/before.tsv.next" '.runtime .tools' || return 1
+    lc_run_stage '部署预检' '扫描部署原点' lc_manifest "$SERVER_ROOT" "$LC_STATE/before.tsv.next" '.runtime .tools' || return 1
     lc_generated_manifest_changes "$LC_STATE/before.tsv.next" /dev/null /dev/null /dev/null 1 || return 1
     LC_BEGIN_REJECTED=0
     mv "$LC_STATE/before.tsv.next" "$LC_STATE/before.tsv" || return 1
-    lc_copy_originals || return 1
+    lc_run_stage '部署预检' '保存并核对部署原件' lc_copy_originals || return 1
     [ ! -d "$SERVER_ROOT/data" ] || printf 'data\n' > "$LC_STATE/preexisting-data"
     printf 'posix\n' > "$LC_ROOT/owner" || return 1
     printf '%s\n' "${PLATFORM_ID:-Unix}" > "$LC_STATE/platform"
   elif [ -f "$LC_STATE/after.tsv" ]; then
-    # 旧清单不得把两次部署之间的外部变化认作本次新建。
-    lc_manifest "$SERVER_ROOT" "$LC_STATE/redeploy-check.tsv" '.runtime .tools' || return 1
-    if ! lc_redeploy_matches "$LC_STATE/after.tsv" "$LC_STATE/redeploy-check.tsv" && ! lc_redeploy_generated_resources; then
-      lc_message "部署前检查未通过：受管资源与上次部署清单不一致；请核对 $LC_STATE/after.tsv 与 $LC_STATE/redeploy-check.tsv。"
-      return 1
-    fi
+    lc_run_stage '部署预检' '核对上次部署资源' lc_check_redeploy_resources || return 1
   else
     lc_error '上一轮部署未封口，保留资源并请使用反部署检查。'; return 1
   fi
   lc_record_process wrapper "$$" || return 1
   LC_BEGIN_REJECTED=0
 }
-# 在运行服务前封口配置、程序与工具的实际后态。
-lc_checkpoint() {
-  [ "${LC_LOCK_HELD:-0}" = 1 ] || return 1
+# 写入已核对的工程内清单及就绪状态。
+lc_checkpoint_resources() {
   lc_manifest "$SERVER_ROOT" "$LC_STATE/after.tsv.next" '.runtime .tools' || return 1
   lc_generated_manifest_changes "$LC_STATE/after.tsv.next" /dev/null /dev/null /dev/null 1 || return 1
   mv "$LC_STATE/after.tsv.next" "$LC_STATE/after.tsv" || return 1
   printf 'ready\n' > "$LC_STATE/status"
+}
+# 在运行服务前封口配置、程序与工具的实际后态。
+lc_checkpoint() {
+  [ "${LC_LOCK_HELD:-0}" = 1 ] || return 1
+  lc_run_stage '资源封存' '封存工程内资源' lc_checkpoint_resources
 }
 # 封存失败现场和本轮日志后释放锁。
 lc_finalize() {
@@ -912,7 +1328,7 @@ lc_backup_and_clear_data() {
   fi
   printf '%s\n' "$lc_stage" > "$LC_STATE/data-destination"
   printf 'cleared\n' > "$LC_STATE/data-completed"
-  lc_message "数据处理完成；恢复包/审计：$lc_stage"
+  lc_message --success "数据处理完成；恢复包/审计：$lc_stage"
 }
 # 按前后摘要逐项恢复，保留共享或后续变更。
 lc_restore_resources() {
@@ -993,7 +1409,7 @@ lc_show_intro() {
   [ "$lc_color" = 0 ] || printf '\033[1;31m'
   printf '知序服务｜%s 反部署\n' "${PLATFORM_ID:-Unix}"
   [ "$lc_color" = 0 ] || printf '\033[0;34m'
-  printf '%s\n' '1、按部署前后清单恢复程序、配置及本项目专属缓存；外部数据库和系统共享依赖不自动删除。' '2、数据默认备份到后端目录外，校验后清源；清零不可恢复。Esc / Ctrl+C取消。' '3、危险确认前不写业务；确认后审计见后端 .deployment-state/posix/operations.log。' '4、恢复记录与状态见 .deployment-state/posix/，完整备份或隔离源位置见 data-pending。' '当前仅有语法与隔离验证，目标系统原生验收分别记录。'
+  printf '%s\n' '1、按部署前后清单恢复程序、配置及本项目专属缓存；外部数据库和系统共享依赖不自动删除。' '2、反部署可先使用独立归零入口处理数据库；跳过时保留业务数据。Esc / Ctrl+C取消。' '3、危险确认前不写业务；确认后审计见后端 .deployment-state/posix/operations.log。' '4、恢复记录与数据库处理结果见 .deployment-state/posix/。' '当前仅有语法与隔离验证，目标系统原生验收分别记录。'
   [ "$lc_color" = 0 ] || printf '\033[0m'
 }
 # 编排只读检查、双重确认、数据处理和资源恢复。
@@ -1012,12 +1428,20 @@ lc_undeploy_main() {
   lc_validate_owner || return 1
   if [ -f "$LC_STATE/completed" ]; then lc_message '反部署已完成；审计与恢复副本仍保留，无重复删除。'; return 0; fi
   lc_find_fzf || return 1
-  lc_choice="$(printf 'backup\t数据库数据备份（默认，校验后清源）\nclear\t数据库数据清零（不可恢复）\ncancel\t取消，不修改\n' | lc_pick '数据处理 > ')" || return 130
-  case "$lc_choice" in backup|clear) ;; *) return 130;; esac
+  local reset_requested=0 choice_status reset_entry="$DEPLOY_ROOT/公共组件/数据库数据归零/启动.sh"
+  if [ ! -f "$LC_STATE/data-completed" ]; then
+    [ ! -e "$LC_STATE/data-pending" ] || { lc_error '上一轮的数据事务未完成；请按旧收据恢复或核对，当前入口保留现场。'; return 1; }
+    if /bin/sh "$reset_entry" --ask-undeploy; then
+      reset_requested=1
+    else
+      choice_status=$?
+      [ "$choice_status" = 3 ] || return "$choice_status"
+    fi
+  fi
   lc_message "准确数据范围：$SERVER_ROOT/data；配置：$SERVER_ROOT/.runtime/config.env"
   if [ -f "$LC_STATE/cache-origin/root" ]; then lc_message "外置专属依赖范围：$(cat "$LC_STATE/cache-origin/root")/.tools 与 .runtime；仅按子收据精确恢复。"; fi
   lc_message '仅回收清单归属资源，原有与共享环境保留。'
-  lc_confirm="$(printf 'cancel\t取消（默认）\napply\t确认反部署并%s本项目源数据\n' "$(if [ "$lc_choice" = backup ]; then printf '备份后清理'; else printf '永久清零'; fi)" | lc_pick '危险操作确认 > ')" || return 130
+  lc_confirm="$(printf 'cancel\t取消（默认）\napply\t确认反部署\n' | lc_pick '危险操作确认 > ')" || return 130
   [ "$lc_confirm" = apply ] || return 130
   jobs_prompt_output printf '直接回车复核授权并执行；其它输入取消：' >&2
   IFS= read -r lc_authorization || return 130
@@ -1026,20 +1450,42 @@ lc_undeploy_main() {
   lc_acquire_lock || return 1
   LC_AUDIT_ACTIVE=1
   umask 077
-  lc_message "确认反部署；数据模式=$lc_choice；资源原点=$LC_STATE；PID按已登记身份核验。"
+  lc_message "确认反部署；请求归零=$reset_requested；资源原点=$LC_STATE；PID按已登记身份核验。"
   trap 'lc_release_lock' EXIT
   trap 'lc_release_lock; exit 130' INT TERM HUP
-  if [ ! -f "$LC_STATE/data-completed" ]; then lc_backup_and_clear_data "$lc_choice" || return 1; fi
+  if [ -f "$LC_STATE/completed" ]; then return 0; fi
+  if [ ! -f "$LC_STATE/data-completed" ]; then
+    if [ "$reset_requested" = 1 ]; then
+      local reset_config="$SERVER_ROOT/.runtime/config.env" reset_config_hash
+      reset_config_hash="$(awk -F '\t' '$1=="F" && $4==".runtime/config.env" {print $2}' "$LC_STATE/after.tsv")" || return 1
+      if [ -n "$reset_config_hash" ]; then
+        [ -f "$reset_config" ] && [ ! -L "$reset_config" ] && [ "$(lc_hash "$reset_config")" = "$reset_config_hash" ] || {
+          lc_error '部署配置偏离已确认原点，未执行归零。'; return 1;
+        }
+      elif [ -e "$reset_config" ] || [ -L "$reset_config" ]; then
+        lc_error '部署配置未登记在当前原点，未执行归零。'; return 1
+      fi
+      FZF_BIN="$LC_FZF" /bin/sh "$reset_entry" --embedded "$SERVER_ROOT" || return $?
+      printf 'reset\n' > "$LC_STATE/data-completed" || return 1
+    else
+      lc_message '已跳过数据库归零，保留业务数据。'
+      printf 'retained\n' > "$LC_STATE/data-completed" || return 1
+    fi
+  fi
   lc_restore_resources || return 1
   lc_restore_cache || return 1
   printf 'completed\n' > "$LC_STATE/completed" || return 1
   lc_release_lock || return 1
-  lc_message '反部署已完成；已恢复清单内变更，原有资源与恢复审计保留。'
+  lc_message --success '反部署已完成；已恢复清单内变更，原有资源与恢复审计保留。'
 }
 # 外置缓存仍按本项目原点管理，原有/共享及后改对象不整片清除。
 lc_cache_root() {
-  local lc_cache_id lc_cache_base lc_cache_cursor
-  lc_cache_id="$(printf '%s' "$SERVER_ROOT" | lc_hash /dev/stdin)" || return 1
+  local lc_cache_id lc_cache_base lc_cache_cursor lc_cache_key="$SERVER_ROOT"
+  # 保留迁移前项目外专属依赖缓存的归属。
+  case "$lc_cache_key" in
+    */代码/项目代码/后端/后端代码) lc_cache_key="${lc_cache_key%/项目代码/后端/后端代码}/后端/后端代码" ;;
+  esac
+  lc_cache_id="$(printf '%s' "$lc_cache_key" | lc_hash /dev/stdin)" || return 1
   if [ "${PLATFORM_ID:-}" = MacOS ]; then lc_cache_base="$HOME/Library/Caches"; else lc_cache_base="${XDG_CACHE_HOME:-$HOME/.cache}"; fi
   LC_CACHE_ROOT="$lc_cache_base/AcademicServices/deployment/project-$lc_cache_id"
   case "$LC_CACHE_ROOT" in /*) ;; *) lc_error '外置缓存必须使用绝对路径。'; return 1;; esac
@@ -1064,27 +1510,34 @@ lc_cache_begin() {
   lc_cache_root || return 1
   local lc_cache_state="$LC_STATE/cache-origin"
   if [ -f "$lc_cache_state/root" ]; then
-    [ "$(cat "$lc_cache_state/root")" = "$LC_CACHE_ROOT" ] || { lc_error '缓存归属路径已改变，保留原件。'; return 1; }
+    [ "$(cat "$lc_cache_state/root")" = "$LC_CACHE_ROOT" ] || { lc_message '部署预检未通过：缓存归属路径已改变，保留原件。'; return 1; }
     if [ -f "$lc_cache_state/after.tsv" ]; then
-      lc_manifest "$LC_CACHE_ROOT" "$lc_cache_state/current.tsv" '.runtime .tools' || return 1
-      lc_redeploy_matches "$lc_cache_state/after.tsv" "$lc_cache_state/current.tsv" || { lc_error '项目外缓存出现后续变化，保留现场。'; return 1; }
-    else lc_error '上一轮外置缓存未封口，先检查恢复清单。'; return 1; fi
+      lc_run_stage '依赖缓存' '扫描上次项目外依赖缓存' lc_manifest "$LC_CACHE_ROOT" "$lc_cache_state/current.tsv" '.runtime .tools' || return 1
+      if ! lc_run_stage '依赖缓存' '核对项目外缓存清单' lc_redeploy_matches "$lc_cache_state/after.tsv" "$lc_cache_state/current.tsv"; then
+        lc_message "部署预检未通过：项目外缓存与上次封存不一致。请核对 $lc_cache_state/after.tsv 与 $lc_cache_state/current.tsv。"
+        return 1
+      fi
+    else lc_message '部署预检未通过：上一轮外置缓存未封存，请检查恢复清单。'; return 1; fi
   else
     [ ! -L "$lc_cache_state" ] || return 1
     mkdir -p "$lc_cache_state" || return 1
     printf '%s\n' "$LC_CACHE_ROOT" > "$lc_cache_state/root" || return 1
-    lc_manifest "$LC_CACHE_ROOT" "$lc_cache_state/before.tsv" '.runtime .tools' || return 1
-    (SERVER_ROOT="$LC_CACHE_ROOT"; LC_STATE="$lc_cache_state"; lc_copy_originals) || return 1
+    lc_run_stage '依赖缓存' '扫描项目外缓存原点' lc_manifest "$LC_CACHE_ROOT" "$lc_cache_state/before.tsv" '.runtime .tools' || return 1
+    (SERVER_ROOT="$LC_CACHE_ROOT"; LC_STATE="$lc_cache_state"; lc_run_stage '依赖缓存' '保存项目外缓存原件' lc_copy_originals) || return 1
   fi
   LC_CACHE_ACTIVE=1
   lc_cache_register_session
+}
+# 扫描并发布项目外依赖缓存清单。
+lc_cache_write_checkpoint() {
+  lc_manifest "$LC_CACHE_ROOT" "$LC_STATE/cache-origin/after.tsv.next" '.runtime .tools' || return 1
+  mv "$LC_STATE/cache-origin/after.tsv.next" "$LC_STATE/cache-origin/after.tsv" || return 1
 }
 # 仅当前已核验会话封存外置缓存；失败路径亦保留本轮部分获取的恢复依据。
 lc_cache_seal() {
   [ "${LC_CACHE_ACTIVE:-0}" = 1 ] || return 0
   lc_cache_root || return 1
-  lc_manifest "$LC_CACHE_ROOT" "$LC_STATE/cache-origin/after.tsv.next" '.runtime .tools' || return 1
-  mv "$LC_STATE/cache-origin/after.tsv.next" "$LC_STATE/cache-origin/after.tsv" || return 1
+  lc_run_stage '资源封存' '封存项目外依赖缓存' lc_cache_write_checkpoint
 }
 # 停止本轮服务后再复核占用和摘要；未知使用者/后改缓存只能保留并报告。
 lc_restore_cache() {
@@ -1105,7 +1558,7 @@ prepare_context() {
   local entry_dir
   entry_dir="$(CDPATH= cd -- "$(dirname -- "$SCRIPT_ENTRY")" && pwd -P)" || return 1
   DEPLOY_ROOT="$(CDPATH= cd -- "$entry_dir/../.." && pwd -P)" || return 1
-  SERVER_ROOT="$(CDPATH= cd -- "$DEPLOY_ROOT/../代码/后端/后端代码" && pwd -P)" || return 1
+  SERVER_ROOT="$(CDPATH= cd -- "$DEPLOY_ROOT/../代码/项目代码/后端/后端代码" && pwd -P)" || return 1
   [ "$(uname -s)" = Darwin ] || { printf '%s\n' '请使用本机系统对应的反部署入口。' >&2; return 1; }
 }
 # 执行本脚本内嵌的生命周期实现，展示固定自述并控制全部确认。

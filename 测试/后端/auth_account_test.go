@@ -136,6 +136,102 @@ func TestDemoAdminUses1234AndPublicConfigMatches(t *testing.T) {
 		t.Fatal(status, out)
 	}
 }
+
+func TestRegistrationEmailPolicyPersistsAndProtectsRecovery(t *testing.T) {
+	const (
+		email       = "contact-only@example.test"
+		field       = "registration_email_verification_required"
+		adminRoute  = "/api/v1/admin/auth-settings"
+		publicRoute = "/api/v1/auth/config"
+	)
+	dir := t.TempDir()
+	config := Config{Environment: "test", DemoMode: true, CustomerPassword: "customer-secret"}
+	store, err := OpenFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewAPI(NewEngine(store), config))
+	defer func() {
+		server.Close()
+		if store != nil {
+			store.Close()
+		}
+	}()
+	status, out := request(t, server, "GET", publicRoute, "", "", nil)
+	if status != 200 || out[field] != true {
+		t.Fatal(status, out)
+	}
+	signup := map[string]string{"email": email, "username": "contact-user", "password": "password-original", "confirm_password": "password-original"}
+	status, _ = request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
+	if status != 422 {
+		t.Fatal("default signup accepted no code", status)
+	}
+	status, _ = request(t, server, "GET", adminRoute, "", "", nil)
+	if status != 401 {
+		t.Fatal("settings visible without authentication", status)
+	}
+	customer, _ := accountToken(t, server, "customer", "customer-secret")
+	status, _ = request(t, server, "PUT", adminRoute, customer, "", map[string]bool{field: false})
+	if status != 403 {
+		t.Fatal("customer could change settings", status)
+	}
+	admin, _ := accountToken(t, server, "admin", "1234")
+	status, _ = request(t, server, "PUT", adminRoute, admin, "", map[string]bool{})
+	if status != 422 {
+		t.Fatal("missing boolean changed settings", status)
+	}
+	status, out = request(t, server, "PUT", adminRoute, admin, "", map[string]bool{field: false})
+	if status != 200 || out[field] != false || out["smtp_configured"] != false || out["email_delivery"] != "demo" {
+		t.Fatal(status, out)
+	}
+	status, out = request(t, server, "GET", "/api/v1/shop-config", "", "", nil)
+	if status != 200 || out[field] != false {
+		t.Fatal(status, out)
+	}
+	status, out = request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
+	if status != 200 || out["user"].(map[string]any)["email"] != email {
+		t.Fatal(status, out)
+	}
+	server.Close()
+	store.Close()
+	store, err = OpenFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server = httptest.NewServer(NewAPI(NewEngine(store), config))
+	status, out = request(t, server, "GET", publicRoute, "", "", nil)
+	if status != 200 || out[field] != false {
+		t.Fatal("settings did not survive restart", status, out)
+	}
+	admin, _ = accountToken(t, server, "admin", "1234")
+	status, out = request(t, server, "GET", adminRoute, admin, "", nil)
+	if status != 200 || out[field] != false || out["email_delivery"] != "demo" {
+		t.Fatal(status, out)
+	}
+	status, _ = request(t, server, "POST", "/api/v1/auth/login", "", "", map[string]string{"account": email, "password": "password-original"})
+	if status != 401 {
+		t.Fatal("unverified email was accepted as identity", status)
+	}
+	accountToken(t, server, "contact-user", "password-original")
+	code := authCode(t, server, email, "reset_password")
+	status, _ = request(t, server, "POST", "/api/v1/auth/reset-password", "", "", map[string]string{"email": email, "code": code, "password": "password-replaced", "confirm_password": "password-replaced"})
+	if status != 422 {
+		t.Fatal("unverified email was accepted for recovery", status)
+	}
+	// A contact-only entry cannot reserve another user's verified mailbox.
+	createEmailAccount(t, server, email, "verified-user")
+	accountToken(t, server, email, "password-original")
+	status, out = request(t, server, "PUT", adminRoute, admin, "", map[string]bool{field: true})
+	if status != 200 || out[field] != true {
+		t.Fatal(status, out)
+	}
+	signup["email"], signup["username"] = "new@example.test", "new-user"
+	status, _ = request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
+	if status != 422 {
+		t.Fatal("re-enabled signup accepted no code", status)
+	}
+}
+
 func TestFormalEmailDeliveryUsesSenderWithoutDisclosure(t *testing.T) {
 	api, server := authTestSetup(t, false)
 	var received string
