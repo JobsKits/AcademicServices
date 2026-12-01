@@ -338,14 +338,100 @@ jobs_prompt_color_ready() {
 }
 # 仅显式等待输入的提示加粗；普通终端消息保留原有颜色。
 jobs_prompt_format() {
-  /usr/bin/awk -v mode="${1:-plain}" -v frame="${2:-0}" '
+  LC_ALL=en_US.UTF-8 /usr/bin/awk -v mode="${1:-plain}" -v frame="${2:-0}" '
+    # URL 范围只在展示文本上识别；不会改写真实请求或输出数据。
+    function urlInit() {
+      urlPattern = "[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]<>\"" sprintf("%c", 39) esc "]+"
+      urlPunctuationCount = split("，|。|；|：|！|？|、|（|）|【|】|《|》|「|」|『|』|“|”|‘|’", urlPunctuation, "\\|")
+    }
+    function urlCount(value, token, total, idx) {
+      total = 0
+      for (idx = 1; idx <= length(value); idx++) if (substr(value, idx, 1) == token) total++
+      return total
+    }
+    function urlTrim(value, idx, at, last) {
+      for (idx = 1; idx <= urlPunctuationCount; idx++) {
+        at = index(value, urlPunctuation[idx])
+        if (at) value = substr(value, 1, at - 1)
+      }
+      while (length(value)) {
+        last = substr(value, length(value), 1)
+        if (index(".,;:!?", last) > 0 || (last == ")" && urlCount(value, ")") > urlCount(value, "(")) ||
+            (last == "]" && urlCount(value, "]") > urlCount(value, "[")) || (last == "}" && urlCount(value, "}") > urlCount(value, "{"))) {
+          value = substr(value, 1, length(value) - 1)
+        } else break
+      }
+      return value
+    }
+    function urlClean(value, preserve, output, token, start, size) {
+      gsub(esc "\\][^" esc sprintf("%c", 7) "]*(" sprintf("%c", 7) "|" esc "\\\\)", "", value)
+      output = ""
+      while (match(value, esc "\\[[0-?]*[ -/]*[@-~]")) {
+        start = RSTART; size = RLENGTH; token = substr(value, start, size)
+        output = output substr(value, 1, start - 1)
+        if (preserve && token ~ /m$/) output = output token
+        value = substr(value, start + size)
+      }
+      return output value
+    }
+    # 保存原 SGR 的有效序列；RGB 中的零值不能误认为整体复位。
+    function urlTrack(tokens, token, code, idx, total, reset, fields) {
+      while (match(tokens, esc "\\[[0-9;:]*m")) {
+        token = substr(tokens, RSTART, RLENGTH)
+        tokens = substr(tokens, RSTART + RLENGTH)
+        code = substr(token, 3, length(token) - 3); reset = (code == "")
+        total = split(code, fields, ";")
+        for (idx = 1; idx <= total; idx++) {
+          if (fields[idx] == "0") reset = 1
+          if ((fields[idx] == "38" || fields[idx] == "48" || fields[idx] == "58") && idx < total) {
+            if (fields[idx + 1] == "2") idx += 4
+            else if (fields[idx + 1] == "5") idx += 2
+          }
+        }
+        if (reset) urlActive = ""
+        urlActive = urlActive token
+      }
+    }
+    # 用可见字符位置映射原 SGR，URL 内已有样式也会重新覆为绿下划线。
+    function urlRender(value, output, visible, rest, key, at, size, token, idx, offset, url, inURL) {
+      value = urlClean(value, color)
+      if (!color) return value
+      for (key in urlStyles) delete urlStyles[key]
+      for (key in urlStarts) delete urlStarts[key]
+      for (key in urlEnds) delete urlEnds[key]
+      visible = ""; rest = value
+      while (match(rest, esc "\\[[0-9;:]*m")) {
+        at = RSTART; size = RLENGTH; token = substr(rest, at, size)
+        visible = visible substr(rest, 1, at - 1)
+        urlStyles[length(visible) + 1] = urlStyles[length(visible) + 1] token
+        rest = substr(rest, at + size)
+      }
+      visible = visible rest; rest = visible; offset = 0
+      while (match(rest, urlPattern)) {
+        at = RSTART; size = RLENGTH; url = urlTrim(substr(rest, at, size))
+        urlStarts[offset + at] = 1; urlEnds[offset + at + length(url) - 1] = 1
+        offset += at + length(url) - 1; rest = substr(visible, offset + 1)
+      }
+      output = ""; inURL = 0
+      for (idx = 1; idx <= length(visible) + 1; idx++) {
+        if (idx in urlStyles) {
+          token = urlStyles[idx]; output = output token; urlTrack(token)
+          if (inURL) output = output esc "[32;4m"
+        }
+        if (idx > length(visible)) break
+        if (idx in urlStarts) { output = output esc "[32;4m"; inURL = 1 }
+        output = output substr(visible, idx, 1)
+        if (idx in urlEnds) { output = output esc "[0m" urlActive; inURL = 0 }
+      }
+      return output
+    }
     function render(text) {
-      if (mode == "original") return text
-      gsub(esc "\\[[0-9;:]*m", "", text)
+      if (mode == "original") return urlRender(text)
+      text = urlClean(text, 0)
       if (mode == "prompt" && length(text)) return esc "[1;31m" text esc "[0m"
       return text
     }
-    BEGIN { esc = sprintf("%c", 27); first = 1 }
+    BEGIN { esc = sprintf("%c", 27); first = 1; color = (mode == "original"); urlInit() }
     {
       if (frame == 1) {
         if (!first) printf "%s\n", render(pending)
@@ -1387,13 +1473,13 @@ prepare_display_context() {
 # 输出自述；确认前不写入磁盘。
 show_script_intro_and_wait() {
   prepare_display_context
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[1;31m'; fi
+  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[1;31m'; fi
   printf '\n知序服务｜Ubuntu 部署\n'
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[0;34m'; fi
+  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0;34m'; fi
   printf '%s\n' '1、配置本工程账户和监听地址，必要时下载官方Go SDK并校验SHA256。' '2、回车后用fzf选择本地部署或服务器部署；本地默认仅本机／模拟器，可另选局域网或临时公网穿透。' '默认回环和局域网不启动隧道。临时公网穿透为Demo，服务器部署只运行后端。' '静态锁仅Bootstrap；选模式后查询官方最新Go/fzf，临时公网穿透另查cloudflared，验证后采用项目外版本缓存；不改全局PATH、系统服务或防火墙。' '3、后端 .deployment-state 保存原点清单与恢复副本；.tools、.runtime、data 保存本工程资源。' '4、Go模块默认使用goproxy.cn镜像，失败回退官方源；可用GOPROXY覆盖，仅当前进程生效。'
   printf '%s\n' '页面就绪后可用 fzf 打开前端用户页或后端管理页；默认不打开。'
   printf '源码：%s\n日志：%s\n' "$SERVER_ROOT" "$LOG_FILE"
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[0m'; fi
+  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0m'; fi
   if [ "${1:-}" = --check ] && [ $# -eq 1 ]; then
     check_source
     check_platform
@@ -1425,21 +1511,11 @@ log_admin_url() {
   fi
 }
 log_access_url() {
-  printf '\n%s\n%s\n' "$1" "$2" >> "$LOG_FILE" || return 1
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
-    printf '\n\033[1;33m%s\033[0m\n\033[1;32;4m%s\033[0m\n' "$1" "$2"
-  else
-    printf '\n%s\n%s\n' "$1" "$2"
-  fi
+  printf '\n\033[1;33m%s\033[0m\n%s\n' "$1" "$2" | jobs_prompt_tee "$LOG_FILE"
 }
 # 提醒临时服务依赖当前终端；样式仅写终端，日志保持纯文本。
 log_terminal_lifetime_notice() {
-  printf '%s\n' '关闭此运行终端，服务将结束' >> "$LOG_FILE" || return 1
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
-    printf '\033[1;31m%s\033[0m\n' '关闭此运行终端，服务将结束'
-  else
-    printf '%s\n' '关闭此运行终端，服务将结束'
-  fi
+  printf '\033[1;31m%s\033[0m\n' '关闭此运行终端，服务将结束' | jobs_prompt_tee "$LOG_FILE"
 }
 # 失败立即停止，保留日志和原数据。
 fail() {
@@ -1649,9 +1725,9 @@ run_server() {
   log "启动｜监听 ${LISTEN_ADDR}｜管理端 /admin/｜Ctrl+C停止；运行日志 $LOG_FILE"
   if [ ! -f "$ADMIN_STATIC_DIR/index.html" ]; then log '管理端静态文件缺失；API仍可运行，请按说明先构建Flutter管理端。'; fi
   local_server_log="$LOG_FILE.server.log"
-  "$SERVER_ROOT/.runtime/bin/server" > "$local_server_log" 2>&1 &
+  /bin/bash "$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")" --session-child "$SESSION_DIR" server > "$local_server_log" 2>&1 &
   OWN_SERVER_PID=$!
-  lc_record_process server "$OWN_SERVER_PID" || fail '无法登记后端进程身份。'
+  wait_session_child server "$OWN_SERVER_PID" || fail '无法登记后端进程身份。'
   log "运行日志｜$local_server_log"
   if command -v qr_server_access >/dev/null 2>&1; then qr_server_access; fi
   offer_deployment_browser "${PUBLIC_BASE_URL:-http://127.0.0.1:${LISTEN_ADDR##*:}}"
@@ -1762,6 +1838,24 @@ select_deployment_mode() {
   choose_deployment_mode || exit $?
   log "部署模式｜$DEPLOY_MODE"
 }
+# 已有部署在接管前只读选择；取消不会停止旧服务或改写资源。
+preselect_existing_mode() {
+  [ -d "$SERVER_ROOT/.deployment-state" ] || return 0
+  lc_context || return 1
+  select_tool_platform
+  local candidate resolved
+  for candidate in "${FZF_BIN:-}" "$(command -v fzf 2>/dev/null || true)" "$SERVER_ROOT/.tools/deploy-fzf-$TOOL_OS-$TOOL_ARCH/fzf"; do
+    [ -n "$candidate" ] || continue
+    resolved="$candidate"
+    if [ -L "$resolved" ]; then
+      resolved="$(readlink "$candidate")"
+      case "$resolved" in /*) ;; *) resolved="$(dirname -- "$candidate")/$resolved";; esac
+    fi
+    if accept_local_tool fzf "$resolved"; then choose_deployment_mode; return $?; fi
+  done
+  printf '%s\n' '启动未完成：已有部署但未找到可用fzf；请恢复原工具或通过FZF_BIN指定，旧实例保留。' >&2
+  return 1
+}
 # 共用 fzf 选择协议，由调用者处理各阶段的取消。
 select_deployment_item() {
   local prompt="$1" header="$2"
@@ -1841,7 +1935,7 @@ confirm_lan_access() {
     LAN_ADDRESS="$addresses"
   fi
   printf '\n本轮仅在私网地址 %s:%s 提供 HTTPS 调试入口；请使用可信网络和合成资料。\n' "$LAN_ADDRESS" "$LAN_PORT"
-  log_terminal_lifetime_notice
+  printf '\033[1;31m%s\033[0m\n' '关闭此运行终端，服务将结束' | jobs_prompt_filter original
   jobs_prompt_output printf '%s' '确认本次仅局域网访问，直接回车继续；其它输入取消：'
   IFS= read -r answer || return 130
   [ -z "$answer" ] || return 130
@@ -1904,7 +1998,8 @@ prepare_selected_mode() {
 prepare_debug_tls() {
   case "$DEPLOY_MODE" in private|lan|local) ;; *) return 0;; esac
   DEBUG_CA_DIR="$SERVER_ROOT/.runtime/local-https-ca"
-  DEBUG_TLS_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/academic-debug-tls.XXXXXXXX")" || fail '无法创建调试证书临时目录。'
+  DEBUG_TLS_TEMP="$SESSION_DIR/tls"
+  mkdir -m 700 "$DEBUG_TLS_TEMP" || fail '无法创建调试证书临时目录。'
   DEBUG_TLS_DIRECTORY="$DEBUG_TLS_TEMP/session"
   set -- -prepare-debug-tls "$DEBUG_TLS_DIRECTORY" -local-ca-dir "$DEBUG_CA_DIR"
   if [ "$DEPLOY_MODE" = lan ]; then set -- "$@" -lan-ip "$LAN_ADDRESS"; fi
@@ -1915,7 +2010,8 @@ prepare_debug_tls() {
 cleanup_owned_processes() {
   cleanup_deployment_browser
   stop_dependency_children
-  trap - INT TERM HUP
+  trap '' INT TERM HUP
+  if [ -n "${SESSION_DIR:-}" ]; then : > "$SESSION_DIR/stopping"; fi
   for owned_pid in "${OWN_TUNNEL_PID:-}" "${OWN_SERVER_PID:-}"; do
     [ -n "$owned_pid" ] || continue
     if kill -0 "$owned_pid" 2>/dev/null; then
@@ -1973,10 +2069,9 @@ start_local_backend() {
   fi
   local_server_log="$LOG_FILE.server.log"
   trap handle_local_interrupt INT TERM HUP
-  trap 'cleanup_owned_processes; lc_finalize' EXIT
-  "$SERVER_ROOT/.runtime/bin/server" > "$local_server_log" 2>&1 &
+  /bin/bash "$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")" --session-child "$SESSION_DIR" server > "$local_server_log" 2>&1 &
   OWN_SERVER_PID=$!
-  lc_record_process server "$OWN_SERVER_PID" || fail '无法登记后端进程身份。'
+  wait_session_child server "$OWN_SERVER_PID" || fail '无法登记后端进程身份。'
   health_attempt=0
   while [ "$health_attempt" -lt 30 ]; do
     kill -0 "$OWN_SERVER_PID" 2>/dev/null || fail "本次后端已退出；见 $local_server_log"
@@ -2171,9 +2266,10 @@ run_local_with_tunnel() {
   local_tunnel_log="$LOG_FILE.tunnel.log"
   quick_config="$(mktemp "$SERVER_ROOT/.runtime/logs/quick-config.XXXXXX")" || fail '无法建立本次空隧道配置。'
   printf '{}\n' > "$quick_config"
-  start_isolated_quick_child > "$local_tunnel_log" 2>&1 &
+  record_session_runtime || fail '无法登记隧道运行配置。'
+  /bin/bash "$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")" --session-child "$SESSION_DIR" tunnel > "$local_tunnel_log" 2>&1 &
   OWN_TUNNEL_PID=$!
-  lc_record_process tunnel "$OWN_TUNNEL_PID" || fail '无法登记隧道进程身份。'
+  wait_session_child tunnel "$OWN_TUNNEL_PID" || fail '无法登记隧道进程身份。'
   local browser_offered=0
   public_url=''
   tunnel_wait=0
@@ -2205,6 +2301,267 @@ run_local_with_tunnel() {
   done
   fail "本次后端或隧道已退出，将回收另一子进程；后端日志 ${local_server_log}；隧道日志 $local_tunnel_log"
 }
+# 接管窗口单独互斥，两个新入口不能同时停止或接管同一旧实例。
+acquire_restart_lock() {
+  local claimant stale_pid stale_identity
+  lc_context || return 1
+  mkdir -p "$LC_ROOT" || return 1
+  RESTART_LOCK="$LC_ROOT/restart.guard.d"
+  [ ! -L "$LC_STATE/processes" ] && [ ! -L "$LC_STATE/sessions" ] && [ ! -L "$RESTART_LOCK" ] || return 1
+  if ! mkdir "$RESTART_LOCK" 2>/dev/null; then
+    [ -d "$RESTART_LOCK" ] || return 1
+    set -- "$RESTART_LOCK"/owner.*
+    claimant="$1"
+    [ "$#" -eq 1 ] && [ -f "$claimant" ] && [ ! -L "$claimant" ] || {
+      lc_message '启动未完成：接管锁尚未登记或含未知对象，保留。'
+      return 1
+    }
+    stale_pid="${claimant##*.}"
+    case "$stale_pid" in ''|*[!0-9]*|0|1) return 1;; esac
+    stale_identity="$(cat "$claimant")" || return 1
+    [ -n "$stale_identity" ] || return 1
+    if [ -n "$(lc_identity "$stale_pid" || true)" ] || kill -0 "$stale_pid" 2>/dev/null; then
+      lc_message '启动未完成：另一入口正在交接，或接管锁 PID 归属不明。'
+      return 1
+    fi
+    # 只有成功删除指定旧登记的竞争者才可回收空锁目录。
+    rm -- "$claimant" && rmdir "$RESTART_LOCK" && mkdir "$RESTART_LOCK" || return 1
+  fi
+  RESTART_LOCK_FILE="$RESTART_LOCK/owner.$$"
+  (umask 077; lc_identity "$$" > "$RESTART_LOCK_FILE") || return 1
+  [ -s "$RESTART_LOCK_FILE" ] || return 1
+  RESTART_LOCK_HELD=1
+}
+release_restart_lock() {
+  [ "${RESTART_LOCK_HELD:-0}" = 1 ] || return 0
+  [ ! -L "$RESTART_LOCK" ] && [ ! -L "$RESTART_LOCK_FILE" ] || return 1
+  [ "$(cat "$RESTART_LOCK_FILE")" = "$(lc_identity "$$")" ] || return 1
+  rm -- "$RESTART_LOCK_FILE" && rmdir "$RESTART_LOCK" || return 1
+  RESTART_LOCK_HELD=0
+}
+# 只使用登记的启动时间和命令行；PID复用时不向新进程发送信号。
+stop_session_process() {
+  local records="$1" role="$2" registered_pid registered_identity current_identity attempt stop_limit=5
+  [ -f "$records/$role.pid" ] || return 0
+  [ ! -L "$records/$role.pid" ] && [ -f "$records/$role.identity" ] && [ ! -L "$records/$role.identity" ] || return 1
+  registered_pid="$(cat "$records/$role.pid")"
+  case "$registered_pid" in ''|*[!0-9]*|0|1) return 1;; esac
+  [ "$registered_pid" != "$$" ] || return 1
+  registered_identity="$(cat "$records/$role.identity")"
+  [ -n "$registered_identity" ] || return 1
+  current_identity="$(lc_identity "$registered_pid" || true)"
+  [ -n "$current_identity" ] || return 0
+  [ "$current_identity" = "$registered_identity" ] || { lc_message "进程身份已变化，保留并停止交接：$role"; return 1; }
+  kill -TERM "$registered_pid" 2>/dev/null || return 1
+  attempt=0
+  while [ "$attempt" -lt "$stop_limit" ]; do
+    current_identity="$(lc_identity "$registered_pid" || true)"
+    [ "$current_identity" = "$registered_identity" ] || return 0
+    sleep 1
+    attempt=$((attempt + 1))
+  done
+  # 仅独占的子进程可在宽限期后强制回收；部署Shell须先完成资源封存。
+  [ "$role" != wrapper ] || return 1
+  [ "$(lc_identity "$registered_pid" || true)" != "$registered_identity" ] || kill -KILL "$registered_pid" 2>/dev/null || return 1
+  attempt=0
+  while [ "$(lc_identity "$registered_pid" || true)" = "$registered_identity" ]; do
+    [ "$attempt" -lt 5 ] || return 1
+    sleep 0.2
+    attempt=$((attempt + 1))
+  done
+}
+# 旧锁必须对应本目录登记的部署Shell，反部署和未知操作均保留。
+stop_previous_deployment() {
+  local old_pid old_identity old_now attempt
+  if [ -d "$LC_LOCK" ]; then
+    [ -f "$LC_LOCK/pid" ] && [ ! -L "$LC_LOCK/pid" ] && [ -f "$LC_LOCK/identity" ] && [ ! -L "$LC_LOCK/identity" ] || { lc_message '启动未完成：旧锁缺少身份记录，保留现场。'; return 1; }
+    old_pid="$(cat "$LC_LOCK/pid")"
+    old_identity="$(cat "$LC_LOCK/identity")"
+    case "$old_pid" in ''|*[!0-9]*|0|1) return 1;; esac
+    [ -n "$old_identity" ] || return 1
+    old_now="$(lc_identity "$old_pid" || true)"
+    if [ -n "$old_now" ]; then
+      [ "$old_now" = "$old_identity" ] || { lc_message '启动未完成：旧锁PID身份已变化，未停止该进程。'; return 1; }
+      [ "$(cat "$LC_STATE/processes/wrapper.pid" 2>/dev/null)" = "$old_pid" ] && [ "$(cat "$LC_STATE/processes/wrapper.identity" 2>/dev/null)" = "$old_identity" ] || { lc_message '启动未完成：持锁者不是登记的部署实例，可能正在反部署，保留现场。'; return 1; }
+      case "$old_identity" in *"$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")"*|*"$SCRIPT_ENTRY"*) ;; *) lc_message '启动未完成：旧进程不属于当前部署入口。'; return 1;; esac
+      lc_message "正在停止上轮部署（PID ${old_pid}），等待服务退出和资源封存。"
+      kill -TERM "$old_pid" 2>/dev/null || return 1
+      attempt=0
+      while [ "$(lc_identity "$old_pid" || true)" = "$old_identity" ]; do
+        [ "$attempt" -lt 180 ] || { lc_message '启动未完成：上轮部署尚未退出；未启动第二个实例。'; return 1; }
+        if [ "$attempt" -gt 0 ] && [ $((attempt % 10)) -eq 0 ]; then lc_message '仍在等待上轮安全退出与解锁。'; fi
+        sleep 1
+        attempt=$((attempt + 1))
+      done
+    fi
+  fi
+  # SIGKILL后的独立守护先回收旧子进程并封存，接管者不能抢先改写记录。
+  if [ -f "$LC_STATE/processes/guard.pid" ]; then
+    local guard_pid guard_identity
+    guard_pid="$(cat "$LC_STATE/processes/guard.pid")"
+    guard_identity="$(cat "$LC_STATE/processes/guard.identity" 2>/dev/null)"
+    case "$guard_pid" in ''|*[!0-9]*|0|1) return 1;; esac
+    attempt=0
+    while [ -n "$guard_identity" ] && [ "$(lc_identity "$guard_pid" || true)" = "$guard_identity" ]; do
+      [ "$attempt" -lt 40 ] || { lc_message '启动未完成：旧会话守护尚未完成回收。'; return 1; }
+      sleep 1
+      attempt=$((attempt + 1))
+    done
+  fi
+  stop_session_process "$LC_STATE/processes" tunnel && stop_session_process "$LC_STATE/processes" server
+}
+# 每个会话保存独立身份副本，旧守护不会读到下一轮新PID。
+record_session_process() {
+  lc_record_process "$1" "$2" || return 1
+  if [ -n "${SESSION_DIR:-}" ]; then
+    cp "$LC_STATE/processes/$1.identity" "$SESSION_DIR/$1.identity" || return 1
+    cp "$LC_STATE/processes/$1.pid" "$SESSION_DIR/$1.pid" || return 1
+  fi
+}
+record_session_runtime() {
+  [ -n "${SESSION_DIR:-}" ] || return 0
+  printf '%s\n' "$LOG_FILE" > "$SESSION_DIR/log-path"
+  printf '%s\n' "${quick_config:-}" > "$SESSION_DIR/quick-path"
+  printf '%s\n' "${QR_OUTPUT:-}" > "$SESSION_DIR/qr-path"
+  printf '%s\n' "${QR_BIN:-}" > "$SESSION_DIR/qr-bin"
+  printf '%s\n' "${CLOUDFLARED_EXE:-}" > "$SESSION_DIR/tunnel-bin"
+  printf '%s\n' "${LOCAL_URL:-}" > "$SESSION_DIR/local-url"
+}
+# 业务启动前由独立Shell先登记自身，消除主Shell在fork与登记之间消失的窗口。
+run_session_child() {
+  lc_context || return 1
+  SESSION_DIR="$1"
+  local child_role="$2" wrapper_pid wrapper_identity
+  case "$SESSION_DIR" in "$LC_STATE"/sessions/session.*) ;; *) return 1;; esac
+  case "$child_role" in server|tunnel) ;; *) return 1;; esac
+  [ -d "$SESSION_DIR" ] && [ ! -L "$SESSION_DIR" ] && [ ! -L "$LC_STATE/sessions" ] || return 1
+  SESSION_WORKER_PID=''
+  trap 'stop_service_worker; exit 130' INT TERM HUP
+  wrapper_pid="$(cat "$SESSION_DIR/wrapper.pid")"
+  wrapper_identity="$(cat "$SESSION_DIR/wrapper.identity")"
+  [ -n "$wrapper_identity" ] && [ "$(lc_identity "$wrapper_pid" || true)" = "$wrapper_identity" ] || return 1
+  [ ! -f "$SESSION_DIR/stopping" ] && [ ! -f "$SESSION_DIR/closed" ] || return 1
+  record_session_process "$child_role" "$$" || return 1
+  [ "$(lc_identity "$wrapper_pid" || true)" = "$wrapper_identity" ] && [ ! -f "$SESSION_DIR/stopping" ] && [ ! -f "$SESSION_DIR/closed" ] || return 1
+  case "$child_role" in
+    server) "$SERVER_ROOT/.runtime/bin/server" & ;;
+    tunnel)
+      CLOUDFLARED_EXE="$(cat "$SESSION_DIR/tunnel-bin")"
+      quick_config="$(cat "$SESSION_DIR/quick-path")"
+      LOCAL_URL="$(cat "$SESSION_DIR/local-url")"
+      DEBUG_CA_DIR="$SERVER_ROOT/.runtime/local-https-ca"
+      start_isolated_quick_child &
+      ;;
+  esac
+  SESSION_WORKER_PID=$!
+  local worker_result=0
+  wait "$SESSION_WORKER_PID" || worker_result=$?
+  SESSION_WORKER_PID=''
+  return "$worker_result"
+}
+stop_service_worker() {
+  trap '' INT TERM HUP
+  local worker_pid="${SESSION_WORKER_PID:-}" attempt=0 worker_state max_attempt=15
+  [ -n "$worker_pid" ] || return 0
+  kill -TERM "$worker_pid" 2>/dev/null || true
+  while kill -0 "$worker_pid" 2>/dev/null && [ "$attempt" -lt "$max_attempt" ]; do
+    worker_state="$(ps -p "$worker_pid" -o stat= 2>/dev/null || true)"
+    case "$worker_state" in *Z*) break;; esac
+    sleep 0.2
+    attempt=$((attempt + 1))
+  done
+  if kill -0 "$worker_pid" 2>/dev/null; then kill -KILL "$worker_pid" 2>/dev/null || true; fi
+  wait "$worker_pid" 2>/dev/null || true
+  SESSION_WORKER_PID=''
+}
+wait_session_child() {
+  local child_role="$1" child_pid="$2" attempt=0
+  while [ "$(cat "$SESSION_DIR/$child_role.pid" 2>/dev/null)" != "$child_pid" ] && [ "$attempt" -lt 30 ]; do
+    kill -0 "$child_pid" 2>/dev/null || return 1
+    sleep 0.1
+    attempt=$((attempt + 1))
+  done
+  [ "$(cat "$SESSION_DIR/$child_role.pid" 2>/dev/null)" = "$child_pid" ] || return 1
+}
+finish_session_guard() {
+  [ -n "${SESSION_DIR:-}" ] || return 0
+  : > "$SESSION_DIR/closed"
+  if [ -n "${OWN_GUARD_PID:-}" ]; then
+    stop_session_process "$LC_STATE/processes" guard || true
+    wait "$OWN_GUARD_PID" 2>/dev/null || true
+    OWN_GUARD_PID=''
+  fi
+}
+start_session_guard() {
+  mkdir -p "$LC_STATE/sessions" || return 1
+  SESSION_DIR="$(mktemp -d "$LC_STATE/sessions/session.XXXXXX")" || return 1
+  record_session_process wrapper "$$" || return 1
+  local terminal_parent
+  terminal_parent="$(ps -p "$$" -o ppid= | tr -d ' ')"
+  printf '%s\n' "$terminal_parent" > "$SESSION_DIR/parent.pid"
+  lc_identity "$terminal_parent" > "$SESSION_DIR/parent.identity" || return 1
+  record_session_runtime
+  if [ "${LC_CACHE_ACTIVE:-0}" = 1 ]; then lc_cache_register_session || return 1; fi
+  trap '' HUP
+  "/bin/bash" "$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")" --session-guard "$SESSION_DIR" </dev/null >/dev/null 2>&1 &
+  OWN_GUARD_PID=$!
+  trap handle_local_interrupt HUP
+  local attempt=0
+  while [ ! -s "$SESSION_DIR/guard.identity" ] && [ "$attempt" -lt 30 ]; do sleep 0.1; attempt=$((attempt + 1)); done
+  [ -s "$SESSION_DIR/guard.identity" ] || { printf '%s\n' '会话守护未就绪，未启动业务。' >&2; return 1; }
+  cp "$SESSION_DIR/guard.pid" "$LC_STATE/processes/guard.pid"
+  cp "$SESSION_DIR/guard.identity" "$LC_STATE/processes/guard.identity"
+}
+# 仅内部子进程入口；脱离终端后仍可回收被SIGKILL的部署Shell所留子进程。
+run_session_guard() {
+  lc_context || return 1
+  SESSION_DIR="$1"
+  case "$SESSION_DIR" in "$LC_STATE"/sessions/session.*) ;; *) return 1;; esac
+  [ -d "$SESSION_DIR" ] && [ ! -L "$SESSION_DIR" ] && [ ! -L "$LC_STATE/sessions" ] || return 1
+  trap '' HUP INT
+  trap 'exit 0' TERM
+  local wrapper_pid wrapper_identity parent_pid parent_identity now
+  wrapper_pid="$(cat "$SESSION_DIR/wrapper.pid")"
+  wrapper_identity="$(cat "$SESSION_DIR/wrapper.identity")"
+  parent_pid="$(cat "$SESSION_DIR/parent.pid")"
+  parent_identity="$(cat "$SESSION_DIR/parent.identity")"
+  case "$wrapper_pid:$parent_pid" in *[!0-9:]*|:*|*:) return 1;; esac
+  [ "$wrapper_pid" -gt 1 ] && [ -n "$wrapper_identity" ] || return 1
+  printf '%s\n' "$$" > "$SESSION_DIR/guard.pid"
+  lc_identity "$$" > "$SESSION_DIR/guard.identity"
+  while [ ! -f "$SESSION_DIR/closed" ]; do
+    now="$(lc_identity "$wrapper_pid" || true)"
+    if [ "$now" = "$wrapper_identity" ] && [ "$(lc_identity "$parent_pid" || true)" = "$parent_identity" ]; then sleep 1; continue; fi
+    if [ "$now" = "$wrapper_identity" ] && [ ! -f "$SESSION_DIR/stopping" ]; then kill -TERM "$wrapper_pid" 2>/dev/null || true; fi
+    stop_session_process "$SESSION_DIR" tunnel || return 1
+    stop_session_process "$SESSION_DIR" server || return 1
+    if [ "$(lc_identity "$wrapper_pid" || true)" = "$wrapper_identity" ]; then sleep 1; continue; fi
+    # 旧主进程确已结束，且仍持有原锁时，才封存它自己的运行资料。
+    [ "$(cat "$LC_LOCK/pid" 2>/dev/null)" = "$wrapper_pid" ] && [ "$(cat "$LC_LOCK/identity" 2>/dev/null)" = "$wrapper_identity" ] || return 0
+    if [ -d "$SESSION_DIR/tls/session" ] && [ ! -L "$SESSION_DIR/tls" ] && [ ! -L "$SESSION_DIR/tls/session" ]; then
+      rm -f -- "$SESSION_DIR/tls/session/server.key" || return 1
+    fi
+    LOG_FILE="$(cat "$SESSION_DIR/log-path")"
+    quick_config="$(cat "$SESSION_DIR/quick-path")"
+    QR_OUTPUT="$(cat "$SESSION_DIR/qr-path")"
+    local qr_binary
+    qr_binary="$(cat "$SESSION_DIR/qr-bin")"
+    case "$QR_OUTPUT:$qr_binary" in "$SERVER_ROOT"/.runtime/access-qr.*:"$SERVER_ROOT"/.runtime/bin/deployqr)
+      if [ -d "$QR_OUTPUT" ] && [ ! -L "$QR_OUTPUT" ] && [ -x "$qr_binary" ] && [ ! -L "$qr_binary" ]; then "$qr_binary" --expire --output-dir "$QR_OUTPUT" >> "$LOG_FILE" 2>&1 || return 1; fi;;
+    esac
+    # 主Shell已消失且原锁身份复核通过，仅恢复本会话已核验的缓存封口资格。
+    if [ -f "$SESSION_DIR/cache-root" ]; then
+      lc_cache_root || return 1
+      [ "$(cat "$SESSION_DIR/cache-root")" = "$LC_CACHE_ROOT" ] && [ "$(cat "$LC_STATE/cache-origin/root" 2>/dev/null)" = "$LC_CACHE_ROOT" ] && [ -f "$LC_STATE/cache-origin/before.tsv" ] || return 1
+      LC_CACHE_ACTIVE=1
+      lc_cache_seal || return 1
+    fi
+    LC_LOCK_HELD=1 lc_finalize_resources || return 1
+    [ "$(cat "$LC_LOCK/pid" 2>/dev/null)" = "$wrapper_pid" ] && [ "$(cat "$LC_LOCK/identity" 2>/dev/null)" = "$wrapper_identity" ] || return 1
+    rm -f "$LC_LOCK/pid" "$LC_LOCK/identity" && rmdir "$LC_LOCK" || return 1
+    return 0
+  done
+}
 # 根据已确认模式运行，服务器路线不建立公网入口。
 run_selected_mode() {
   case "$DEPLOY_MODE" in
@@ -2222,17 +2579,33 @@ initialize_deployment_lifecycle() {
   else
     lc_message '已跳过数据库归零，正在进行部署预检。'
   fi
-  trap 'cleanup_owned_processes; lc_finalize' EXIT
+  trap handle_local_interrupt INT TERM HUP
+  trap finalize_deployment_before_exit EXIT
+  acquire_restart_lock || exit 1
+  stop_previous_deployment || exit 1
   lc_begin || exit 1
+  start_session_guard || exit 1
+  release_restart_lock || exit 1
   if [ "$reset_requested" = 1 ]; then
     lc_message --success '部署预检完成，正在准备打开数据库归零菜单。'
     FZF_BIN="${FZF_EXE:-${FZF_BIN:-}}" /bin/sh "$reset_entry" --embedded "$SERVER_ROOT" || exit $?
   fi
 }
+# 封存、回收守护并释放接管锁；已失败的命令保持原退出码。
+finalize_deployment_before_exit() {
+  local result=$?
+  trap - EXIT
+  cleanup_owned_processes || { [ "$result" -ne 0 ] || result=1; }
+  lc_finalize || { [ "$result" -ne 0 ] || result=1; }
+  finish_session_guard || { [ "$result" -ne 0 ] || result=1; }
+  release_restart_lock || { [ "$result" -ne 0 ] || result=1; }
+  exit "$result"
+}
 # 运行目录准备完成后启用完整信号清理。
 initialize_deployment_runtime() {
   initialize_runtime
   trap handle_local_interrupt INT TERM HUP
+  record_session_runtime || exit 1
 }
 # 封口失败即停止，未记录的资源不能进入运行态。
 seal_deployment_lifecycle() {
@@ -2266,11 +2639,30 @@ bootstrap_go_healthy() {
 }
 # 在父Shell登记实际子进程，取消时只回收本轮子树，避免命令替换隐藏PID。
 run_dependency_child() {
-  local dependency_output="$1" dependency_code
+  local dependency_output="$1" dependency_code download_wait=0 started now elapsed next_notice=5
   shift
+  if [ "${1:-}" = --download ]; then
+    download_wait=1
+    shift
+    started="$(date +%s)"
+    log '依赖下载｜正在传输，按 Ctrl+C 可取消。' || return 1
+  fi
   "$@" > "$dependency_output" 2>> "$LOG_FILE" &
   DEPENDENCY_CHILD_PID=$!
+  while [ "$download_wait" -eq 1 ] && kill -0 "$DEPENDENCY_CHILD_PID" 2>/dev/null; do
+    sleep 0.2
+    now="$(date +%s)"
+    elapsed=$((now - started))
+    if [ "$elapsed" -ge "$next_notice" ]; then
+      log "依赖下载｜命令仍在运行，已用 ${elapsed}s" || return 1
+      next_notice=$((elapsed + 5))
+    fi
+  done
   if wait "$DEPENDENCY_CHILD_PID"; then dependency_code=0; else dependency_code=$?; fi
+  if [ "$download_wait" -eq 1 ] && [ "$dependency_code" -eq 0 ]; then
+    now="$(date +%s)"
+    log "依赖下载｜传输结束，用时 $((now - started))s，正在核对完整性。" || return 1
+  fi
   DEPENDENCY_CHILD_PID=''
   return "$dependency_code"
 }
@@ -2329,7 +2721,7 @@ stop_dependency_children() {
 download_dependency() {
   local dependency_url="$1" dependency_archive="$2" dependency_http dependency_code dependency_delay=1
   while :; do
-    if run_dependency_child "$dependency_archive.http" curl --fail --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 1200 --continue-at - --write-out '%{http_code}' "$dependency_url" -o "$dependency_archive"; then return 0; else dependency_code=$?; fi
+    if run_dependency_child "$dependency_archive.http" --download curl --fail --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 1200 --continue-at - --write-out '%{http_code}' "$dependency_url" -o "$dependency_archive"; then return 0; else dependency_code=$?; fi
     dependency_http="$(cat "$dependency_archive.http")"
     case "$dependency_code:$dependency_http" in
       6:*|7:*|18:*|28:*|35:*|52:*|56:*|22:429|22:5??) log "依赖传输暂未完成（$dependency_code / ${dependency_http}），${dependency_delay}秒后重试；Ctrl+C取消。";;
@@ -2478,9 +2870,14 @@ build_locked_module() {
   return "$dependency_code"
 }
 main() {
+  case "${1:-}" in
+    --session-child) [ "$#" -eq 3 ] || return 2; prepare_display_context; run_session_child "$2" "$3"; return $? ;;
+    --session-guard) [ "$#" -eq 2 ] || return 2; prepare_display_context; run_session_guard "$2"; return $? ;;
+  esac
   show_script_intro_and_wait "$@" # 先说明影响范围并等待确认。
   check_platform # 确认前不写本系统外资源。
   check_source # 检查移植目录完整性。
+  preselect_existing_mode || exit $?
   reset_entry="$DEPLOY_ROOT/公共组件/数据库数据归零/启动.sh"
   reset_requested=0
   if /bin/sh "$reset_entry" --ask-deploy; then
@@ -2491,7 +2888,7 @@ main() {
   fi
   initialize_deployment_lifecycle # 先登记原点并注册退出恢复。
   initialize_deployment_runtime # 确认后创建运行目录并接入中断清理。
-  select_deployment_mode # fzf明确选择，取消不准备Go或业务配置。
+  if [ -z "$DEPLOY_MODE" ]; then select_deployment_mode; else log "部署模式｜$DEPLOY_MODE"; fi
   initialize_business_runtime # 模式选定后建立业务目录。
   ensure_go # 仅Bootstrap：准备可运行官方元数据查询器的Go。
   prepare_latest_dependencies # 查询官方最新稳定版，验证后采纳外置版本缓存。
@@ -2501,6 +2898,7 @@ main() {
   build_server # 使用临时modfile与readonly构建，源锁保持原样。
   prepare_debug_tls # 先签发本轮证书，再封存项目运行目录的后态。
   seal_deployment_lifecycle # 在启动服务前封存资源后态。
+  record_session_runtime || exit 1
   run_selected_mode # 只启动选定的后端或后端加临时隧道。
 }
 main "$@"

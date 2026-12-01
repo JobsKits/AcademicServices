@@ -330,8 +330,7 @@ function Test-JobsDisplayColor {
 
 # 只为当前控制台的成功提示着色，记录仍使用原始文字。
 function Write-DeploymentSuccess([string]$Text) {
-    if (Test-JobsDisplayColor) { Write-Host $Text -ForegroundColor Green }
-    else { Write-Host $Text }
+    Write-DeploymentUrls $Text -Style 32
 }
 
 # 原点与恢复函数由本脚本内嵌；严格模式仅限定在生命周期函数内。
@@ -934,7 +933,7 @@ function Ensure-Go {
     $localGo = Join-Path $DependencyCacheRoot ".tools/go/windows-$arch/$version/bin/go.exe"
     if (Test-Go $localGo) { return }
     $destination = Join-Path $DependencyCacheRoot ".tools/$archive"
-    Write-Host "来源 | Go SDK | $uri -> $destination" -ForegroundColor Cyan
+    Write-DeploymentUrls "来源 | Go SDK | $uri -> $destination" -Style 36
     Write-Host '按已确认模式准备本地Go，不更改系统安装。'
     $previousTls = [Net.ServicePointManager]::SecurityProtocol
     try {
@@ -1017,7 +1016,7 @@ function Initialize-ServerBuildEnvironment {
 # 编译到临时程序，成功后替换；业务数据不动。
 function Build-Server {
     $source = $env:GOPROXY -replace '(https?://)[^/@]*@','$1***@' -replace '\?[^|, ]*','?...'
-    Write-Host "来源 | Go依赖 | $source | go.mod/go.sum固定版本 | 缓存 $env:GOMODCACHE"
+    Write-DeploymentUrls "来源 | Go依赖 | $source | go.mod/go.sum固定版本 | 缓存 $env:GOMODCACHE"
     Push-Location $ServerRoot
     try {
         Build-LockedModule $ServerRoot (Join-Path $ServerRoot '.runtime/bin/server.next.exe') './cmd/server' '后端'
@@ -1071,12 +1070,72 @@ function Write-AdminAccessUrl([string]$Label,[string]$Url) {
     Write-Host '管理端页面尚未构建，请按部署说明提供 Flutter Web 成品。'
     return $false
 }
+# 只为交互终端着色，PowerShell Transcript 保留纯文本。
+function Write-DeploymentUrls([string]$Text,[string]$Style = '') {
+    if (-not (Test-JobsDisplayColor)) {
+        Write-Host $Text
+        return
+    }
+    $hostStyle = @{}
+    switch ($Style) {
+        '32' { $hostStyle.ForegroundColor = 'DarkGreen' }
+        '36' { $hostStyle.ForegroundColor = 'DarkCyan' }
+        '1;31' { $hostStyle.ForegroundColor = 'Red' }
+    }
+    $capability = $Host.UI.PSObject.Properties['SupportsVirtualTerminal']
+    if ($null -eq $capability -or -not [bool]$capability.Value) {
+        Write-Host $Text @hostStyle
+        return
+    }
+    $escape = [string][char]27
+    $reset = $escape + '[0m'
+    $baseStyle = if ($Style) { $escape + '[' + $Style + 'm' } else { '' }
+    $offset = 0
+    $hasUrls = $false
+    $styled = [Text.StringBuilder]::new($baseStyle)
+    foreach ($match in [regex]::Matches($Text, '[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"''，。；：！？、（）【】《》「」『』“”‘’]+')) {
+        $url = $match.Value
+        while ($url.Length) {
+            $last = $url[$url.Length-1]
+            $open = switch ($last) { ')' { '(' } ']' { '[' } '}' { '{' } default { $null } }
+            if ('.,;:!?'.Contains([string]$last) -or
+                ($open -and [regex]::Matches($url,[regex]::Escape([string]$last)).Count -gt [regex]::Matches($url,[regex]::Escape($open)).Count)) {
+                $url = $url.Substring(0,$url.Length-1)
+            } else { break }
+        }
+        $hasUrls = $true
+        $prefix = $Text.Substring($offset,$match.Index-$offset)
+        if ($PSVersionTable.PSVersion.Major -ge 7) {
+            $null = $styled.Append($prefix).Append($escape + '[32;4m').Append($url).Append($reset).Append($baseStyle)
+        } elseif ($match.Index -eq 0 -and $url.Length -eq $Text.Length) {
+            # 5.1 的 Host 会重设颜色，用原生命令写纯文本并保留地址下划线。
+            [Console]::Write($escape + '[32;4m')
+            try { Write-Host $url -ForegroundColor DarkGreen }
+            finally { [Console]::Write($reset) }
+            return
+        } else {
+            # 混合行按原文一次写入，便于逐行核对 Transcript。
+            Write-Host $Text
+            return
+        }
+        $offset = $match.Index + $url.Length
+    }
+    if ((-not $hasUrls -and -not $Style) -or $PSVersionTable.PSVersion.Major -lt 7) {
+        Write-Host $Text.Substring($offset) @hostStyle
+        return
+    }
+    $null = $styled.Append($Text.Substring($offset)).Append($reset)
+    $rendering = $PSStyle.OutputRendering
+    try {
+        $PSStyle.OutputRendering = 'Ansi'
+        Write-Host $styled.ToString()
+    } finally {
+        $PSStyle.OutputRendering = $rendering
+    }
+}
 function Write-AccessUrl([string]$Label,[string]$Url) {
     Write-Host $Label
-    if (-not [Console]::IsOutputRedirected -and $Host.UI.SupportsVirtualTerminal -and -not (Test-Path Env:NO_COLOR) -and $env:TERM -ne 'dumb') {
-        [Console]::Write(([char]27).ToString() + '[1;32;4m')
-        try { Write-Host $Url } finally { [Console]::Write(([char]27).ToString() + '[0m') }
-    } else { Write-Host $Url }
+    Write-DeploymentUrls $Url
 }
 
 # 只等待本轮 fzf，并保持已有服务退出和会话交接的监测。
@@ -1300,7 +1359,7 @@ function Ensure-LocalTool([string]$Name) {
     if (Test-LocalTool $Name $local) { return $local }
     New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($target)) | Out-Null
     if ($record.url -notmatch '^https://github\.com/(junegunn/fzf|cloudflare/cloudflared)/releases/download/') { throw '工具来源不在官方锁定发布域。' }
-    Write-Host "来源 | $Name $($record.version) | $($record.url) -> $target" -ForegroundColor Cyan
+    Write-DeploymentUrls "来源 | $Name $($record.version) | $($record.url) -> $target" -Style 36
     Write-Host '按已确认自述准备项目外缓存中的Bootstrap工具；不修改全局PATH或注册服务。'
     $stage = Join-Path $DependencyCacheRoot ('.tools/tool-stage-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stage | Out-Null
@@ -1409,15 +1468,23 @@ function Resolve-JointJobsIMProject([string]$InputPath) {
         throw '请选与学术服务分离的 JobsIM 项目根目录。'
     }
     $entry = Join-Path $root '部署/Windows/Deployment/【Windows】部署.ps1/【Windows】部署.ps1'
+    Assert-PlainPath $entry
+    if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { throw "缺少 JobsIM Windows 部署入口：$entry" }
+
     $sourceRoot = Join-Path $root '代码/项目代码'
+    Assert-PlainPath $sourceRoot
     if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) { $sourceRoot = Join-Path $root '代码' }
     $module = Join-Path $sourceRoot '后端/Go/go.mod'
-    $widget = Join-Path $sourceRoot '前端/Web/Public/JobsIMHostChat.js'
-    foreach ($file in @($entry,$module,$widget)) {
-        Assert-PlainPath $file
-        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw '缺少 JobsIM 部署入口、后端模块或 Web 聊天组件。' }
-    }
+    Assert-PlainPath $module
+    if (-not (Test-Path -LiteralPath $module -PathType Leaf)) { throw "缺少 JobsIM 后端模块：$module" }
     if ([IO.File]::ReadAllText($module) -cnotmatch '(?m)^module[ \t]+jobsim/backend[ \t]*\r?$') { throw 'JobsIM 后端模块标识不匹配。' }
+
+    $webRoot = Join-Path $sourceRoot '项目代码/Web'
+    Assert-PlainPath $webRoot
+    if (-not (Test-Path -LiteralPath $webRoot)) { $webRoot = Join-Path $sourceRoot '前端/Web' }
+    $widget = Join-Path $webRoot 'Public/JobsIMHostChat.js'
+    Assert-PlainPath $widget
+    if (-not (Test-Path -LiteralPath $widget -PathType Leaf)) { throw "缺少 JobsIM Web 聊天组件：$widget" }
     return [pscustomobject]@{ path=$root; entry=$entry }
 }
 
@@ -1761,8 +1828,8 @@ function Start-JointJobsIM {
 function Show-JointFlutterTargets {
     $flutter = Join-Path $CodeRoot '前端/移动端/Flutter'
     Write-Host "Flutter 工程｜$flutter"
-    if (Test-Path -LiteralPath (Join-Path $flutter 'lib/main.dart') -PathType Leaf) { Write-Host "付款人｜flutter run -d DEVICE_ID -t lib/main.dart --dart-define=API_BASE_URL=$LocalUrl/api/v1" }
-    if (Test-Path -LiteralPath (Join-Path $flutter 'lib/main_coordinator.dart') -PathType Leaf) { Write-Host "协调人员｜flutter run -d DEVICE_ID -t lib/main_coordinator.dart --dart-define=API_BASE_URL=$LocalUrl/api/v1" }
+    if (Test-Path -LiteralPath (Join-Path $flutter 'lib/main.dart') -PathType Leaf) { Write-DeploymentUrls "付款人｜flutter run -d DEVICE_ID -t lib/main.dart --dart-define=API_BASE_URL=$LocalUrl/api/v1" }
+    if (Test-Path -LiteralPath (Join-Path $flutter 'lib/main_coordinator.dart') -PathType Leaf) { Write-DeploymentUrls "协调人员｜flutter run -d DEVICE_ID -t lib/main_coordinator.dart --dart-define=API_BASE_URL=$LocalUrl/api/v1" }
 }
 
 # 正常收尾先经 JobsIM 自己的状态合同停止同一轮；Job 关闭兜底回收子树。
@@ -1894,11 +1961,7 @@ function Show-Plan {
 }
 # 控制台只写样式，Host输出正文，让Transcript仅记录纯文本。
 function Write-TerminalLifetimeNotice {
-    $message = '关闭此运行终端，服务将结束'
-    $color = -not [Console]::IsOutputRedirected -and $Host.UI.SupportsVirtualTerminal -and -not $env:NO_COLOR -and $env:TERM -ne 'dumb'
-    if ($color) { [Console]::Write(([char]27).ToString() + '[1;31m') }
-    try { Write-Host $message }
-    finally { if ($color) { [Console]::Write(([char]27).ToString() + '[0m') } }
+    Write-DeploymentUrls '关闭此运行终端，服务将结束' -Style '1;31'
 }
 # 两模式显式设置Demo开关；本地模拟支付，只覆盖本次进程环境，不覆盖已有文件。
 function Prepare-SelectedMode {
@@ -1992,7 +2055,7 @@ function Start-OwnedProcess([string]$File,[string[]]$Arguments,[string]$Prefix) 
     $quoted = @($Arguments | ForEach-Object { ConvertTo-NativeArgument $_ })
     $parameters = @{ FilePath=$File; WorkingDirectory=$ServerRoot; NoNewWindow=$true; PassThru=$true; RedirectStandardOutput="$Prefix.stdout.log"; RedirectStandardError="$Prefix.stderr.log" }
     if ($quoted.Count) { $parameters.ArgumentList = $quoted -join ' ' }
-    if (Test-JointDebugMode) {
+    if ($DeployMode -in @('private','local','lan','integration-private','integration-lan')) {
         Initialize-JointProcessJob
         $command = (ConvertTo-NativeArgument $File)
         if ($quoted.Count) { $command += ' ' + ($quoted -join ' ') }
@@ -2176,16 +2239,49 @@ function Test-BootstrapGo([string]$Candidate) {
 function Receive-Dependency([string]$Uri,[string]$Destination) {
     $delay = 1
     while ($true) {
-        try { Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing -TimeoutSec 1200; return }
-        catch {
-            if ($_.Exception -is [System.Management.Automation.PipelineStoppedException]) { throw }
-            $status = 0
-            if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
-            if ($status -ne 0 -and $status -ne 429 -and $status -lt 500) { throw }
-            Write-Host "依赖下载暂未完成（HTTP $status），$delay 秒后重试；Ctrl+C取消。"
-            Start-Sleep -Seconds $delay
-            $delay = [Math]::Min(20,$delay+1)
+        $pending = $null
+        $download = [PowerShell]::Create()
+        try {
+            Write-Host '依赖下载｜正在传输，按 Ctrl+C 可取消。'
+            $null = $download.AddScript({
+                param($DownloadUri,$DownloadDestination)
+                try {
+                    Invoke-WebRequest -Uri $DownloadUri -OutFile $DownloadDestination -UseBasicParsing -TimeoutSec 1200 -ErrorAction Stop
+                    [pscustomobject]@{ success=$true; status=0; failure='' }
+                } catch {
+                    if ($_.Exception -is [System.Management.Automation.PipelineStoppedException]) { throw }
+                    $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+                    [pscustomobject]@{ success=$false; status=$code; failure=$_.Exception.GetType().Name }
+                }
+            }).AddArgument($Uri).AddArgument($Destination)
+            $started = [Diagnostics.Stopwatch]::StartNew()
+            $pending = $download.BeginInvoke()
+            $nextNotice = 5
+            while (-not $pending.IsCompleted) {
+                Start-Sleep -Milliseconds 200
+                $elapsed = [int][Math]::Floor($started.Elapsed.TotalSeconds)
+                if ($elapsed -ge $nextNotice -and -not $pending.IsCompleted) {
+                    Write-Host "依赖下载｜命令仍在运行，已用 ${elapsed}s"
+                    $nextNotice = $elapsed + 5
+                }
+            }
+            $result = $download.EndInvoke($pending)
+            if ($result.Count -ne 1 -or $download.HadErrors) { throw '依赖下载执行状态不可核验。' }
+            if ($result[0].success) {
+                Write-Host ('依赖下载｜传输结束，用时 {0}s，正在核对完整性。' -f [int][Math]::Floor($started.Elapsed.TotalSeconds))
+                return
+            }
+            $status = [int]$result[0].status
+            if ($status -ne 0 -and $status -ne 429 -and $status -lt 500) {
+                throw "依赖下载失败（HTTP $status）。"
+            }
+        } finally {
+            try { if ($pending -and -not $pending.IsCompleted) { $download.Stop() } }
+            finally { $download.Dispose() }
         }
+        Write-Host "依赖下载暂未完成（HTTP $status），$delay 秒后重试；Ctrl+C取消。"
+        Start-Sleep -Seconds $delay
+        $delay = [Math]::Min(20,$delay+1)
     }
 }
 # 只构建标准库查询器，模块锁复制到本轮目录，check/plan不调用。
@@ -2257,7 +2353,7 @@ function Ensure-LatestDependency([string]$Name) {
     $stage = Join-Path $DependencyCacheRoot ('.tools/stage-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stage | Out-Null
     $archive = Join-Path $stage $record.filename
-    Write-Host "来源 | $Name $($record.version) | $($record.url) -> $target | 校验后切换"
+    Write-DeploymentUrls "来源 | $Name $($record.version) | $($record.url) -> $target | 校验后切换"
     Receive-Dependency $record.url $archive
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.sha256) { throw '依赖摘要不匹配，原件保留且不执行。' }
     if ($record.kind -eq 'zip') { Expand-Archive -LiteralPath $archive -DestinationPath $stage }

@@ -18,6 +18,8 @@
 
 正常入口先展示自述并等待确认，再手输或拖入独立 JobsIM 项目根目录。空回车、仅输入空白或目录校验失败时会重新提示。通过 Windows 部署入口、后端模块和聊天组件校验后，选择调试模式或线上模式。输入结束或 Ctrl+C 可退出目录选择，既有运行会话和部署原点保留。前台运行期间按 Ctrl+C 可停止本轮服务。
 
+聊天组件支持 JobsIM 当前的 `代码/项目代码/项目代码/Web` 和原 `代码/项目代码/前端/Web` 布局。目录校验失败会显示具体缺项或原因。
+
 ### 1.1、<span id="jobsim-deployment-modes">联合调试与线上接入</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
 | 模式 | 操作与范围 |

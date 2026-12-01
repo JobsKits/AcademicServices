@@ -532,14 +532,100 @@ jobs_prompt_color_ready() {
 }
 # 仅显式等待输入的提示加粗；普通终端消息保留原有颜色。
 jobs_prompt_format() {
-  /usr/bin/awk -v mode="${1:-plain}" -v frame="${2:-0}" '
+  LC_ALL=en_US.UTF-8 /usr/bin/awk -v mode="${1:-plain}" -v frame="${2:-0}" '
+    # URL 范围只在展示文本上识别；不会改写真实请求或输出数据。
+    function urlInit() {
+      urlPattern = "[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]<>\"" sprintf("%c", 39) esc "]+"
+      urlPunctuationCount = split("，|。|；|：|！|？|、|（|）|【|】|《|》|「|」|『|』|“|”|‘|’", urlPunctuation, "\\|")
+    }
+    function urlCount(value, token, total, idx) {
+      total = 0
+      for (idx = 1; idx <= length(value); idx++) if (substr(value, idx, 1) == token) total++
+      return total
+    }
+    function urlTrim(value, idx, at, last) {
+      for (idx = 1; idx <= urlPunctuationCount; idx++) {
+        at = index(value, urlPunctuation[idx])
+        if (at) value = substr(value, 1, at - 1)
+      }
+      while (length(value)) {
+        last = substr(value, length(value), 1)
+        if (index(".,;:!?", last) > 0 || (last == ")" && urlCount(value, ")") > urlCount(value, "(")) ||
+            (last == "]" && urlCount(value, "]") > urlCount(value, "[")) || (last == "}" && urlCount(value, "}") > urlCount(value, "{"))) {
+          value = substr(value, 1, length(value) - 1)
+        } else break
+      }
+      return value
+    }
+    function urlClean(value, preserve, output, token, start, size) {
+      gsub(esc "\\][^" esc sprintf("%c", 7) "]*(" sprintf("%c", 7) "|" esc "\\\\)", "", value)
+      output = ""
+      while (match(value, esc "\\[[0-?]*[ -/]*[@-~]")) {
+        start = RSTART; size = RLENGTH; token = substr(value, start, size)
+        output = output substr(value, 1, start - 1)
+        if (preserve && token ~ /m$/) output = output token
+        value = substr(value, start + size)
+      }
+      return output value
+    }
+    # 保存原 SGR 的有效序列；RGB 中的零值不能误认为整体复位。
+    function urlTrack(tokens, token, code, idx, total, reset, fields) {
+      while (match(tokens, esc "\\[[0-9;:]*m")) {
+        token = substr(tokens, RSTART, RLENGTH)
+        tokens = substr(tokens, RSTART + RLENGTH)
+        code = substr(token, 3, length(token) - 3); reset = (code == "")
+        total = split(code, fields, ";")
+        for (idx = 1; idx <= total; idx++) {
+          if (fields[idx] == "0") reset = 1
+          if ((fields[idx] == "38" || fields[idx] == "48" || fields[idx] == "58") && idx < total) {
+            if (fields[idx + 1] == "2") idx += 4
+            else if (fields[idx + 1] == "5") idx += 2
+          }
+        }
+        if (reset) urlActive = ""
+        urlActive = urlActive token
+      }
+    }
+    # 用可见字符位置映射原 SGR，URL 内已有样式也会重新覆为绿下划线。
+    function urlRender(value, output, visible, rest, key, at, size, token, idx, offset, url, inURL) {
+      value = urlClean(value, color)
+      if (!color) return value
+      for (key in urlStyles) delete urlStyles[key]
+      for (key in urlStarts) delete urlStarts[key]
+      for (key in urlEnds) delete urlEnds[key]
+      visible = ""; rest = value
+      while (match(rest, esc "\\[[0-9;:]*m")) {
+        at = RSTART; size = RLENGTH; token = substr(rest, at, size)
+        visible = visible substr(rest, 1, at - 1)
+        urlStyles[length(visible) + 1] = urlStyles[length(visible) + 1] token
+        rest = substr(rest, at + size)
+      }
+      visible = visible rest; rest = visible; offset = 0
+      while (match(rest, urlPattern)) {
+        at = RSTART; size = RLENGTH; url = urlTrim(substr(rest, at, size))
+        urlStarts[offset + at] = 1; urlEnds[offset + at + length(url) - 1] = 1
+        offset += at + length(url) - 1; rest = substr(visible, offset + 1)
+      }
+      output = ""; inURL = 0
+      for (idx = 1; idx <= length(visible) + 1; idx++) {
+        if (idx in urlStyles) {
+          token = urlStyles[idx]; output = output token; urlTrack(token)
+          if (inURL) output = output esc "[32;4m"
+        }
+        if (idx > length(visible)) break
+        if (idx in urlStarts) { output = output esc "[32;4m"; inURL = 1 }
+        output = output substr(visible, idx, 1)
+        if (idx in urlEnds) { output = output esc "[0m" urlActive; inURL = 0 }
+      }
+      return output
+    }
     function render(text) {
-      if (mode == "original") return text
-      gsub(esc "\\[[0-9;:]*m", "", text)
+      if (mode == "original") return urlRender(text)
+      text = urlClean(text, 0)
       if (mode == "prompt" && length(text)) return esc "[1;31m" text esc "[0m"
       return text
     }
-    BEGIN { esc = sprintf("%c", 27); first = 1 }
+    BEGIN { esc = sprintf("%c", 27); first = 1; color = (mode == "original"); urlInit() }
     {
       if (frame == 1) {
         if (!first) printf "%s\n", render(pending)
@@ -1587,14 +1673,14 @@ prepare_display_context() {
 # 输出自述；确认前不写入磁盘。
 show_script_intro_and_wait() {
   prepare_display_context
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[1;31m'; fi
+  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[1;31m'; fi
   printf '\n知序服务｜MacOS 部署\n'
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[0;34m'; fi
+  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0;34m'; fi
   printf '%s\n' '1、确认后手输或拖入独立 JobsIM 项目根目录，再选择调试模式或线上模式。' '2、调试默认供本机浏览器／iOS 模拟器使用，可选同一 Wi-Fi 真机。两个服务使用本轮独立测试数据，显示测试付款页，关窗结束。' '3、线上使用独立运行的 JobsIM HTTPS 服务，验证服务与接入令牌后启动学术服务平台。' '4、已有单项目本地／公网演示和服务器菜单通过 --standalone 保留。' '5、必要时准备并验证官方 Go／fzf，使用项目外缓存；不修改全局 PATH、系统服务或防火墙。' '6、后端 .runtime、.deployment-state 及项目外专属缓存会产生文件。部署和反部署可调用共用数据库归零入口；跳过时保留数据。'
   printf '%s\n' '页面就绪后可用 fzf 打开前端用户页或后端管理页；默认不打开。'
   printf '源码：%s\n日志：%s\n' "$SERVER_ROOT" "$LOG_FILE"
   printf '%s\n' '选择部署方式后先停止本项目旧部署，等退出、解锁后再启动；关窗回收本轮服务与隧道，数据和配置保留。'
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[0m'; fi
+  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0m'; fi
   if [ "${1:-}" = --check ] && [ $# -eq 1 ]; then
     check_source
     check_platform
@@ -1627,21 +1713,11 @@ log_admin_url() {
   fi
 }
 log_access_url() {
-  printf '\n%s\n%s\n' "$1" "$2" >> "$LOG_FILE" || return 1
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
-    printf '\n\033[1;33m%s\033[0m\n\033[1;32;4m%s\033[0m\n' "$1" "$2"
-  else
-    printf '\n%s\n%s\n' "$1" "$2"
-  fi
+  printf '\n\033[1;33m%s\033[0m\n%s\n' "$1" "$2" | jobs_prompt_tee "$LOG_FILE"
 }
 # 提醒临时服务依赖当前终端；样式仅写终端，日志保持纯文本。
 log_terminal_lifetime_notice() {
-  printf '%s\n' '关闭此运行终端，服务将结束' >> "$LOG_FILE" || return 1
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
-    printf '\033[1;31m%s\033[0m\n' '关闭此运行终端，服务将结束'
-  else
-    printf '%s\n' '关闭此运行终端，服务将结束'
-  fi
+  printf '\033[1;31m%s\033[0m\n' '关闭此运行终端，服务将结束' | jobs_prompt_tee "$LOG_FILE"
 }
 # 失败立即停止，保留日志和原数据。
 fail() {
@@ -2107,20 +2183,36 @@ normalize_jobsim_directory() {
   printf '%s\n' "${value:A}"
 }
 verify_jobsim_project() {
-  local selected_root="$1" launcher source_root module widget resource
+  local selected_root="$1" academic_root="${CODE_ROOT:h:h}" launcher source_root web_root module widget resource
   launcher="$selected_root/部署/MacOS/Deployment/【MacOS】部署JobsIM.command/【MacOS】部署JobsIM.command"
   source_root="$selected_root/代码/项目代码"
   [ -d "$source_root" ] || source_root="$selected_root/代码"
+  web_root="$source_root/项目代码/Web"
+  if [ ! -e "$web_root" ] && [ ! -L "$web_root" ]; then web_root="$source_root/前端/Web"; fi
   module="$source_root/后端/Go/go.mod"
-  widget="$source_root/前端/Web/Public/JobsIMHostChat.js"
-  case "$selected_root/" in "${CODE_ROOT:h:h}/"*) return 1;; esac
-  case "${CODE_ROOT:h:h}/" in "$selected_root/"*) return 1;; esac
+  widget="$web_root/Public/JobsIMHostChat.js"
+  if [[ "$selected_root/" == "$academic_root/"* || "$academic_root/" == "$selected_root/"* ]]; then
+    printf '%s\n' '目录未通过 JobsIM 项目检查。请选择与学术服务分离的 JobsIM 项目根目录。' >&2
+    return 1
+  fi
   for resource in "$launcher" "$module" "$widget"; do
-    [ -f "$resource" ] && [ ! -L "$resource" ] || return 1
-    [ "${resource:A}" = "$resource" ] || return 1
+    if [ -L "$resource" ] || [ "${resource:A}" != "$resource" ]; then
+      printf '目录未通过 JobsIM 项目检查。路径包含符号链接：%s\n' "$resource" >&2
+      return 1
+    fi
+    if [ ! -f "$resource" ]; then
+      printf '目录未通过 JobsIM 项目检查。缺少文件：%s\n' "$resource" >&2
+      return 1
+    fi
   done
-  [ -x "$launcher" ] || return 1
-  [ "$(/usr/bin/awk '$1 == "module" {print $2; exit}' "$module")" = jobsim/backend ] || return 1
+  if [ ! -x "$launcher" ]; then
+    printf '目录未通过 JobsIM 项目检查。部署入口不可执行：%s\n' "$launcher" >&2
+    return 1
+  fi
+  if [ "$(/usr/bin/awk '$1 == "module" {print $2; exit}' "$module")" != jobsim/backend ]; then
+    printf '目录未通过 JobsIM 项目检查。后端模块标识不匹配：%s\n' "$module" >&2
+    return 1
+  fi
   JOBSIM_ENTRY="$launcher"
 }
 # 持续读取并校验独立工程根目录，输入流结束时取消。
@@ -2133,12 +2225,14 @@ select_independent_jobsim_project() {
       printf '%s\n' '请输入或拖入 JobsIM 项目根目录后再按回车。' >&2
       continue
     fi
-    if candidate="$(normalize_jobsim_directory "$entered")" && verify_jobsim_project "$candidate"; then
-      JOBSIM_PROJECT="$candidate"
-      printf '已识别 JobsIM 工程：%s\n' "$JOBSIM_PROJECT"
-      return 0
+    if ! candidate="$(normalize_jobsim_directory "$entered")"; then
+      printf '%s\n' '目录未通过 JobsIM 项目检查。请输入或拖入一个存在的文件夹。' >&2
+      continue
     fi
-    printf '%s\n' '目录未通过 JobsIM 项目检查。请选含部署入口、后端模块和 Web 聊天组件的独立项目根目录。' >&2
+    verify_jobsim_project "$candidate" || continue
+    JOBSIM_PROJECT="$candidate"
+    printf '已识别 JobsIM 工程：%s\n' "$JOBSIM_PROJECT"
+    return 0
   done
 }
 valid_jobsim_origin() {
@@ -2317,8 +2411,8 @@ confirm_lan_access() {
   fi
   LAN_PORT=$((10#$LAN_PORT))
   LAN_ADDRESS="$(read_wifi_address)" || { printf '%s\n' '局域网调试未启动：Mac 的 Wi-Fi 没有可用的私网 IPv4。' >&2; return 1; }
-  printf '\n仅在当前 Wi-Fi 提供 HTTPS 调试入口 https://%s:%s；请使用可信网络和合成资料。\n' "$LAN_ADDRESS" "$LAN_PORT"
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
+  printf '\n仅在当前 Wi-Fi 提供 HTTPS 调试入口 https://%s:%s；请使用可信网络和合成资料。\n' "$LAN_ADDRESS" "$LAN_PORT" | jobs_prompt_filter original
+  if [ -t 1 ] && jobs_prompt_color_ready; then
     printf '\033[1;31m%s\033[0m\n' '关闭此运行终端，服务将结束'
   else
     printf '%s\n' '关闭此运行终端，服务将结束'
@@ -3121,11 +3215,30 @@ bootstrap_go_healthy() {
 }
 # 在父Shell登记实际子进程，取消时只回收本轮子树，避免命令替换隐藏PID。
 run_dependency_child() {
-  local dependency_output="$1" dependency_code
+  local dependency_output="$1" dependency_code download_wait=0 started now elapsed next_notice=5
   shift
+  if [ "${1:-}" = --download ]; then
+    download_wait=1
+    shift
+    started="$(date +%s)"
+    log '依赖下载｜正在传输，按 Ctrl+C 可取消。' || return 1
+  fi
   "$@" > "$dependency_output" 2>> "$LOG_FILE" &
   DEPENDENCY_CHILD_PID=$!
+  while [ "$download_wait" -eq 1 ] && kill -0 "$DEPENDENCY_CHILD_PID" 2>/dev/null; do
+    sleep 0.2
+    now="$(date +%s)"
+    elapsed=$((now - started))
+    if [ "$elapsed" -ge "$next_notice" ]; then
+      log "依赖下载｜命令仍在运行，已用 ${elapsed}s" || return 1
+      next_notice=$((elapsed + 5))
+    fi
+  done
   if wait "$DEPENDENCY_CHILD_PID"; then dependency_code=0; else dependency_code=$?; fi
+  if [ "$download_wait" -eq 1 ] && [ "$dependency_code" -eq 0 ]; then
+    now="$(date +%s)"
+    log "依赖下载｜传输结束，用时 $((now - started))s，正在核对完整性。" || return 1
+  fi
   DEPENDENCY_CHILD_PID=''
   return "$dependency_code"
 }
@@ -3184,7 +3297,7 @@ stop_dependency_children() {
 download_dependency() {
   local dependency_url="$1" dependency_archive="$2" dependency_http dependency_code dependency_delay=1
   while :; do
-    if run_dependency_child "$dependency_archive.http" curl --fail --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 1200 --continue-at - --write-out '%{http_code}' "$dependency_url" -o "$dependency_archive"; then return 0; else dependency_code=$?; fi
+    if run_dependency_child "$dependency_archive.http" --download curl --fail --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 1200 --continue-at - --write-out '%{http_code}' "$dependency_url" -o "$dependency_archive"; then return 0; else dependency_code=$?; fi
     dependency_http="$(cat "$dependency_archive.http")"
     case "$dependency_code:$dependency_http" in
       6:*|7:*|18:*|28:*|35:*|52:*|56:*|22:429|22:5??) log "依赖传输暂未完成（$dependency_code / ${dependency_http}），${dependency_delay}秒后重试；Ctrl+C取消。";;

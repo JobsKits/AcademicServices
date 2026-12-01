@@ -21,7 +21,7 @@
 <td>MacOS 唯一部署实现，供快捷入口及命令行调用。</td>
 </tr>
 </tbody></table>
-<p><code>select_independent_jobsim_project</code> 持续读取并校验必填的 JobsIM 根目录。<code>lc_migrated_session_paths</code> 通过已退出会话回执定位目录迁移前的日志和二维码。<code>lc_redeploy_generated_resources</code> 校验备份后才补记这些文件的后态。</p>
+<p><code>select_independent_jobsim_project</code> 持续读取必填的 JobsIM 根目录，<code>verify_jobsim_project</code> 按当前和原 Web 布局校验聊天组件并报告具体缺项。<code>lc_migrated_session_paths</code> 通过已退出会话回执定位目录迁移前的日志和二维码。<code>lc_redeploy_generated_resources</code> 校验备份后才补记这些文件的后态。</p>
 <p><code>lc_manifest_batch</code> 通过独立文件描述符写入清单，终端与部署日志继续接收进度。<code>lc_cache_begin</code> 分别报告外置缓存扫描及比对结果。</p>
 <p>当前依赖链：prepare_latest_dependencies、prepare_dependency_resolver、resolve_latest_dependency、ensure_latest_dependency、accept_latest_dependency；check_business_dependency_updates；build_locked_module；外置缓存子收据由 lc_cache_begin／lc_cache_seal／lc_cache_restore 管理。静态锁仅Bootstrap，模式确认后每次核查官方最新稳定Go／fzf，本地模式另查cloudflared；模块只读报告、独立回归后更新。<a href="../../公共组件/依赖版本/README.md">依赖解析与限时报告合同</a>、<a href="../README.md#latest-dependencies">平台缓存与失败边界</a>。</p>
 <h2>二、<span id="local-flow">本单元关系</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>

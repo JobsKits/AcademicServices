@@ -366,11 +366,11 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
         self.assertEqual(before, sorted(str(p.relative_to(self.code_root)) for p in self.code_root.rglob('*')))
         self.assertEqual(self.calls.read_text(), '')
 
-    def install_jobsim_fixture(self):
+    def install_jobsim_fixture(self, web_parent='项目代码'):
         repo = Path(self.temp.name) / 'JobsIM 独立中文 (副本)'
         launcher = repo / '部署/MacOS/Deployment/【MacOS】部署JobsIM.command/【MacOS】部署JobsIM.command'
         module = repo / '代码/项目代码/后端/Go/go.mod'
-        widget = repo / '代码/项目代码/前端/Web/Public/JobsIMHostChat.js'
+        widget = repo / '代码/项目代码' / web_parent / 'Web/Public/JobsIMHostChat.js'
         for resource in (launcher, module, widget):
             resource.parent.mkdir(parents=True)
         module.write_text('module jobsim/backend\n')
@@ -428,6 +428,12 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
 
     def test_jobsim_empty_and_invalid_paths_retry_before_accepting_valid_project(self):
         jobsim = self.install_jobsim_fixture().resolve()
+        widget = jobsim / '代码/项目代码/项目代码/Web/Public/JobsIMHostChat.js'
+        widget_source = widget.read_bytes()
+        widget.unlink()
+        legacy_widget = jobsim / '代码/项目代码/前端/Web/Public/JobsIMHostChat.js'
+        legacy_widget.parent.mkdir(parents=True)
+        legacy_widget.write_text('// stale legacy copy\n')
         before = (self.root / '.runtime/config.env').read_bytes()
         prompt = '从 Finder 拖入独立 JobsIM 项目根目录'
         self.start(standalone=False, initial_input=b'\n', NO_COLOR='1')
@@ -443,6 +449,10 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         self.assertEqual((self.root / '.runtime/config.env').read_bytes(), before)
         self.assertFalse((self.root / '.deployment-state').exists())
 
+        os.write(self.master, (shlex.quote(str(jobsim)) + '\n').encode())
+        self.read_until(prompt, timeout=10, occurrences=4)
+        self.assertIn('缺少文件：' + str(widget), self.output)
+        widget.write_bytes(widget_source)
         os.write(self.master, (shlex.quote(str(jobsim)) + '\n').encode())
         self.read_until('部署前数据库归零', timeout=10)
         self.assertIn('已识别 JobsIM 工程：' + str(jobsim), self.output)
@@ -471,7 +481,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
                 self.close_master()
 
     def test_jobsim_online_rejects_non_https_before_build(self):
-        jobsim = self.install_jobsim_fixture()
+        jobsim = self.install_jobsim_fixture(web_parent='前端')
         initial_input = ('\n' + str(jobsim) + '\n\n').encode()
         self.start('online', standalone=False, initial_input=initial_input, JOBS_IM_BASE_URL='http://127.0.0.1:8443')
         self.read_until(timeout=10)

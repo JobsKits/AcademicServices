@@ -236,11 +236,26 @@ try {
     Initialize-JointProcessJob
     Assert-True ($null -ne ('AcademicDeploymentJob' -as [type])) 'Windows Job 控制桥编译失败'
     $CodeRoot = Join-Path $Fixture 'Academic/代码/项目代码'
-    $jobsim = Join-Path $Fixture "别的 独立 JobsIM ! [%] 具'名"
-    Write-Fixture (Join-Path $jobsim '部署/Windows/Deployment/【Windows】部署.ps1/【Windows】部署.ps1') '# fixture'
-    Write-Fixture (Join-Path $jobsim '代码/项目代码/后端/Go/go.mod') 'module jobsim/backend'
-    Write-Fixture (Join-Path $jobsim '代码/项目代码/前端/Web/Public/JobsIMHostChat.js') '// fixture'
-    Assert-True ((Resolve-JointJobsIMProject ('"' + $jobsim + '"')).path -ceq $jobsim) '带中文和特殊字符的独立目录不能解析'
+    foreach ($layout in @(
+        @{ name='现行'; source='代码/项目代码'; web='项目代码/Web' },
+        @{ name='迁移前'; source='代码/项目代码'; web='前端/Web' },
+        @{ name='旧源码根'; source='代码'; web='前端/Web' }
+    )) {
+        $jobsim = Join-Path $Fixture ("别的 独立 JobsIM ! [%] 具'名 " + $layout.name)
+        $entry = Join-Path $jobsim '部署/Windows/Deployment/【Windows】部署.ps1/【Windows】部署.ps1'
+        $module = Join-Path $jobsim ($layout.source + '/后端/Go/go.mod')
+        $widget = Join-Path $jobsim ($layout.source + '/' + $layout.web + '/Public/JobsIMHostChat.js')
+        Write-Fixture $entry '# fixture'
+        Write-Fixture $module 'module jobsim/backend'
+        Write-Fixture $widget '// fixture'
+        $resolved = Resolve-JointJobsIMProject ('"' + $jobsim + '"')
+        Assert-True ($resolved.path -ceq $jobsim -and $resolved.entry -ceq $entry) ("无法解析 JobsIM 布局：" + $layout.name)
+        if ($layout.name -ceq '现行') {
+            Remove-Item -LiteralPath $widget
+            Write-Fixture (Join-Path $jobsim '代码/项目代码/前端/Web/Public/JobsIMHostChat.js') '// stale fixture'
+            Expect-Failure { Resolve-JointJobsIMProject $jobsim } '现行 Web 目录不完整时错误采用了旧组件'
+        }
+    }
     Expect-Failure { Resolve-JointJobsIMProject (Split-Path -Parent (Split-Path -Parent $CodeRoot)) } '学术目录被错误识别为独立 JobsIM'
     foreach ($invalid in @('http://example.test','https://example.test/path','https://a@b.test','https://example.test:0','https://example.test:65536')) {
         Expect-Failure { Resolve-JointJobsIMOrigin $invalid } '危险或无效 HTTPS 源站未拒绝'
