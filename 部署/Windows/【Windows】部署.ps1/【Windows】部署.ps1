@@ -1,5 +1,6 @@
 ﻿# 脚本自述：在当前后端配置、准备本地Go、编译并启动，不修改全局PATH或防火墙。
 # 双击同级【Windows】部署.cmd包内的同名启动器进入；首次设置两组不同密码。-Check仅读取，不下载或写入。
+# 可选 SMTP 从私有 .runtime/config.env 或启动环境读取。
 param([switch]$Check,[switch]$Plan,[switch]$Standalone)
 # Jobs enter-choice emphasis is display-only; input and business decisions stay with callers.
 # BEGIN JOBS_TERMINAL_STYLE_V1 - session-only colors; no profile or registry changes.
@@ -880,6 +881,7 @@ function Show-Intro {
     }
     Write-Host '记录部署原点和专属缓存归属后编译，在当前窗口运行。Ctrl+C 停止，业务数据保留。'
     Write-Host '模式确认后核验官方稳定 Go／fzf；Go 模块可由 GOPROXY 覆盖，仅作用于本次进程。'
+    Write-Host '邮箱可选。可在后端 .runtime/config.env 或启动环境配置 SMTP 发验证码。联合调试发信需另行启用独立 SMTP。'
     Write-Host '页面就绪后可用 fzf 打开前端用户页或后端管理页；默认不打开。'
     Write-Host "源码：$ServerRoot"
     Write-Host "日志：$LogFile"
@@ -985,6 +987,7 @@ function Configure-Server {
         try { $database = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
         finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
         $lines = @('APP_ENV=production',"LISTEN_ADDR=$listen","ADMIN_PASSWORD=$admin","DEMO_CUSTOMER_PASSWORD=$customer","DATABASE_URL=$database",'CORS_ORIGINS=')
+        $lines += @('# Optional email verification','#SMTP_HOST=','#SMTP_PORT=','#SMTP_USERNAME=','#SMTP_PASSWORD=','#SMTP_FROM=','#SMTP_TLS_MODE=starttls')
         [IO.File]::WriteAllLines($config,$lines,(New-Object Text.UTF8Encoding($false)))
         $acl = New-Object Security.AccessControl.FileSecurity
         $acl.SetAccessRuleProtection($true,$false)
@@ -995,7 +998,8 @@ function Configure-Server {
         $admin = $null; $customer = $null; $database = $null; $lines = $null
     }
     if ((Get-Item -LiteralPath $config).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '拒绝符号链接配置。' }
-    $allowed = @('APP_ENV','LISTEN_ADDR','ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','DATABASE_URL','CORS_ORIGINS','GOPROXY','PUBLIC_BASE_URL','JOBS_IM_BASE_URL','JOBS_IM_HOST_CHAT_TOKEN','SHOP_PAYMENT_QR')
+    $allowed = @('APP_ENV','LISTEN_ADDR','ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','DATABASE_URL','CORS_ORIGINS','GOPROXY','PUBLIC_BASE_URL','JOBS_IM_BASE_URL','JOBS_IM_HOST_CHAT_TOKEN','SHOP_PAYMENT_QR',
+      'SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','SMTP_FROM','SMTP_TLS_MODE')
     foreach ($line in [IO.File]::ReadAllLines($config)) {
         if (-not $line -or $line.StartsWith('#')) { continue }
         $pair = $line.Split(@('='),2)
@@ -1050,6 +1054,8 @@ function Expire-AccessQr {
 }
 # 仅编码访问URL；纯文本终端使用离线HTML/SVG/PNG兜底。
 function Show-AccessQr([string]$BaseUrl,[string]$Title,[string]$UserLabel = '用户端（复制下方整行）') {
+    $origin = $null
+    if (-not [uri]::TryCreate($BaseUrl,[UriKind]::Absolute,[ref]$origin) -or $origin.Scheme -cne 'https' -or -not $origin.Host) { return }
     $base = $BaseUrl.TrimEnd('/')
     Write-AccessUrl $UserLabel "$base/client/"
     $adminReady = Write-AdminAccessUrl '管理端（复制下方整行）' "$base/admin/"
@@ -1206,7 +1212,7 @@ function Show-DeploymentBrowserChoice([string]$BaseUrl,[string]$PublicCertificat
         $env:IS_SOURCETREE_RUNTIME -eq '1' -or -not $FzfExe -or -not $OwnServer) { return }
     $origin = $null
     if ($BaseUrl -match '[\s\p{Cc}?#@\\]' -or -not [uri]::TryCreate($BaseUrl,[UriKind]::Absolute,[ref]$origin) -or
-        $origin.Scheme -notin @('http','https') -or -not $origin.Host) { return }
+        $origin.Scheme -cne 'https' -or -not $origin.Host) { return }
     $base = $origin.AbsoluteUri.TrimEnd('/')
     if (-not $PublicCertificate) {
         # 服务器和公网隧道地址必须使用系统信任并通过健康检查。
@@ -1220,6 +1226,16 @@ function Show-DeploymentBrowserChoice([string]$BaseUrl,[string]$PublicCertificat
             if ($attempt -lt 2) { Start-Sleep -Seconds 1 }
         }
         if (-not $healthy) { Write-Host '浏览器菜单已跳过：本轮访问地址尚未通过健康检查。'; return }
+    } else {
+        # 部署专用 CA 的校验成功不能代替系统或独立浏览器的证书信任。
+        $healthy = $false
+        try {
+            $response = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 2 -Uri "$base/healthz"
+            $healthy = ($response.StatusCode -eq 200)
+        } catch {}
+        if (-not $healthy) {
+            Write-Host '系统尚未验证本地 HTTPS 证书。首次访问可先打开公开 CA 并核对指纹；已在浏览器单独设置信任时，可直接选择页面。'
+        }
     }
     $choices = @("skip`t不打开浏览器（默认）")
     if ($env:CLIENT_STATIC_DIR -and (Test-Path -LiteralPath (Join-Path $env:CLIENT_STATIC_DIR 'index.html') -PathType Leaf)) {
@@ -1268,34 +1284,33 @@ function Show-DeploymentBrowserChoice([string]$BaseUrl,[string]$PublicCertificat
     }
 }
 
-# 外部入口需显式配置；回环地址明确标注不能用手机访问。
-function Show-ServerAccess {
-    if ($env:PUBLIC_BASE_URL -and ($env:PUBLIC_BASE_URL -notmatch '^https?://[^/?#@]+(?:/[^?#@]*)?$')) { Write-Host 'PUBLIC_BASE_URL必须为不含账户、查询参数或片段的HTTP/HTTPS入口；未显示该配置值。'; return }
-    if ($env:PUBLIC_BASE_URL) { Show-AccessQr $env:PUBLIC_BASE_URL '知序｜服务器访问（按配置，尚未公网验收）' }
-    else {
-        $port = ($env:LISTEN_ADDR -split ':')[-1]
-        if ($port -match '^\d+$') {
-            Write-Host '仅本机：回环地址不能供手机扫码访问；请配置PUBLIC_BASE_URL为实际HTTPS域名后重新部署。'
-            Write-AccessUrl '仅本机｜用户端' "http://127.0.0.1:$port/client/"
-            [void](Write-AdminAccessUrl '仅本机｜管理端' "http://127.0.0.1:$port/admin/")
-        }
+# 公网健康先按系统信任验证 HTTPS 和实际 HTTP 状态。
+function Test-PublicServerHttps {
+    $base = $env:PUBLIC_BASE_URL.TrimEnd('/')
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        try {
+            $response = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 2 -Uri "$base/healthz"
+            if ($response.StatusCode -eq 200) { return $true }
+        } catch {}
+        if ($OwnServer.HasExited -or (Test-AcademicSessionStop)) { break }
+        if ($attempt -lt 2) { Start-Sleep -Seconds 1 }
     }
+    return $false
 }
 # 前台启动，错误可见，Ctrl+C停止。
 function Start-Server {
     Write-Host "启动 | $env:LISTEN_ADDR | 管理端 /admin/ | Ctrl+C停止"
-    $binary = Join-Path $ServerRoot '.runtime/bin/server.exe'
-    if ($DeployMode -ceq 'online') {
-        Initialize-JointProcessJob
-        $script:OwnServer = [AcademicDeploymentJob]::Start($binary,(ConvertTo-NativeArgument $binary),$ServerRoot,$null)
-    } else {
-        $script:OwnServer = Start-Process -FilePath $binary -WorkingDirectory $ServerRoot -NoNewWindow -PassThru
+    if (-not $env:PUBLIC_BASE_URL) {
+        Start-LocalDebug
+        return
     }
-    Add-OriginProcess $ServerRoot $script:OwnServer
-    Show-ServerAccess
-    $base = $env:PUBLIC_BASE_URL
-    if (-not $base) { $base = 'http://127.0.0.1:' + ($env:LISTEN_ADDR -split ':')[-1] }
-    Show-DeploymentBrowserChoice $base
+    Start-HealthyLocalServer
+    Write-Host "反向代理 HTTPS 回源｜$LocalUrl"
+    Write-Host ('反向代理信任的公开 CA｜' + (Join-Path $DebugCaDirectory 'root-ca.pem'))
+    if (Test-PublicServerHttps) {
+        Show-AccessQr $env:PUBLIC_BASE_URL '知序｜服务器 HTTPS 访问'
+        Show-DeploymentBrowserChoice $env:PUBLIC_BASE_URL
+    } else { Write-Host '公网 HTTPS 尚未通过证书与健康检查；本机 HTTPS 源站已就绪，请核对反向代理的地址与 CA。' }
     while (-not $OwnServer.WaitForExit(1000)) { if (Test-AcademicSessionStop) { return } }
     if ($OwnServer.ExitCode -ne 0) { throw "服务退出码 $($OwnServer.ExitCode)" }
 }
@@ -1951,7 +1966,7 @@ function Select-DeploymentMode {
 function Show-Plan {
     if ($Standalone) {
         Write-Host '单项目：选择本地或服务器部署，再确认本机、局域网或临时公网穿透；本机默认回环 HTTPS。'
-        Write-Host '服务器复用原配置。临时公网穿透须另行确认，并验证本轮 HTTPS 源站后发布。'
+        Write-Host '服务器默认回环 HTTPS，正式公网使用 HTTPS 反向代理。临时公网穿透须另行确认并验证源站。'
     } else {
         Write-Host '联合部署：选择独立 JobsIM 工程与访问模式；调试使用两套隔离数据和 HTTPS，线上先检查既有 JobsIM 服务。'
         Write-Host '选择完成前不接管旧会话、不取得原点，也不执行数据库归零。原单项目模式通过 -Standalone 进入。'
@@ -1962,6 +1977,21 @@ function Show-Plan {
 # 控制台只写样式，Host输出正文，让Transcript仅记录纯文本。
 function Write-TerminalLifetimeNotice {
     Write-DeploymentUrls '关闭此运行终端，服务将结束' -Style '1;31'
+}
+# 服务器公开入口使用 HTTPS，源站限定为同机回环。
+function Prepare-ServerAccess {
+    $port = 0
+    if ($env:LISTEN_ADDR -cnotmatch '^(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})$' -or
+        -not [int]::TryParse($Matches[2],[ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+        throw '服务器监听须为有效的回环地址（127.0.0.1、localhost 或 [::1]）；公网访问请配置 HTTPS 反向代理。'
+    }
+    $script:LocalUrl = "https://$env:LISTEN_ADDR"
+    if (-not $env:PUBLIC_BASE_URL) { return }
+    $origin = $null
+    if ($env:PUBLIC_BASE_URL -cnotmatch '^https://' -or $env:PUBLIC_BASE_URL -match '[\s\p{Cc}?#@\\]' -or
+        -not [uri]::TryCreate($env:PUBLIC_BASE_URL,[UriKind]::Absolute,[ref]$origin) -or -not $origin.Host -or $origin.Port -lt 1) {
+        throw 'PUBLIC_BASE_URL 须为无账户、查询参数或片段的 HTTPS 地址。'
+    }
 }
 # 两模式显式设置Demo开关；本地模拟支付，只覆盖本次进程环境，不覆盖已有文件。
 function Prepare-SelectedMode {
@@ -1991,6 +2021,11 @@ function Prepare-SelectedMode {
         $env:JOBS_IM_BASE_URL = $JointOnlineConnection.origin
         $env:JOBS_IM_HOST_CHAT_TOKEN = $JointOnlineConnection.token
         $script:JointOnlineConnection = $null
+        Prepare-ServerAccess
+        return
+    }
+    if ($DeployMode -ceq 'server') {
+        Prepare-ServerAccess
         return
     }
     if ($DeployMode -eq 'lan') {
@@ -2020,9 +2055,9 @@ function Prepare-SelectedMode {
 function ConvertTo-NativeArgument([string]$Value) {
     return '"' + [regex]::Replace([regex]::Replace($Value,'(\\*)"','$1$1\"'),'(\\+)$','$1$1') + '"'
 }
-# 仅给确认后的本地模式签发会话证书，根目录沿用运行资料的原点清单。
+# 为各模式签发 HTTPS 源站证书，公开根证书保留在原点清单管理的运行目录。
 function Initialize-DebugTls {
-    if ($DeployMode -notin @('private','lan','local','integration-private','integration-lan')) { return }
+    if ($DeployMode -notin @('private','lan','local','integration-private','integration-lan','server','online')) { return }
     if (-not (Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue)) { throw '严格核验本地 HTTPS 需要 curl.exe。' }
     $script:DebugCaDirectory = Join-Path $ServerRoot '.runtime/local-https-ca'
     $script:DebugTlsStage = Join-Path $ServerRoot ('.runtime/tls-session-' + [guid]::NewGuid().ToString('N'))
@@ -2035,6 +2070,7 @@ function Initialize-DebugTls {
     if (-not (Test-Path -LiteralPath $caSource)) { $caSource = Join-Path $DebugTlsStage 'root.pending' }
     $arguments = @('-prepare-debug-tls',$DebugTlsDirectory,'-local-ca-dir',$caSource)
     if ($DeployMode -in @('lan','integration-lan')) { $arguments += @('-lan-ip',$LanAddress) }
+    if ($DeployMode -in @('server','online')) { $arguments += '-deployment-origin-tls' }
     & (Join-Path $ServerRoot '.runtime/bin/server.exe') @arguments
     if ($LASTEXITCODE -ne 0) { throw '本地 HTTPS 证书准备失败。' }
     if ($caSource -cne $DebugCaDirectory) {
@@ -2055,7 +2091,7 @@ function Start-OwnedProcess([string]$File,[string[]]$Arguments,[string]$Prefix) 
     $quoted = @($Arguments | ForEach-Object { ConvertTo-NativeArgument $_ })
     $parameters = @{ FilePath=$File; WorkingDirectory=$ServerRoot; NoNewWindow=$true; PassThru=$true; RedirectStandardOutput="$Prefix.stdout.log"; RedirectStandardError="$Prefix.stderr.log" }
     if ($quoted.Count) { $parameters.ArgumentList = $quoted -join ' ' }
-    if ($DeployMode -in @('private','local','lan','integration-private','integration-lan')) {
+    if ($DeployMode -in @('private','local','lan','integration-private','integration-lan','online')) {
         Initialize-JointProcessJob
         $command = (ConvertTo-NativeArgument $File)
         if ($quoted.Count) { $command += ' ' + ($quoted -join ' ') }
@@ -2097,7 +2133,7 @@ function Test-LocalPort {
     $client = New-Object Net.Sockets.TcpClient
     try {
         $address = [uri]$LocalUrl
-        $pending = $client.BeginConnect($address.Host,$address.Port,$null,$null)
+        $pending = $client.BeginConnect($address.DnsSafeHost,$address.Port,$null,$null)
         if (-not $pending.AsyncWaitHandle.WaitOne(1000)) { return $false }
         $client.EndConnect($pending)
         return $true

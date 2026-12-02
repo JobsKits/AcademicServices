@@ -17,6 +17,7 @@ qr_prepare() {
 qr_display() {
   [ "${QR_READY:-0}" = 1 ] || return 0
   qr_base="${1%/}"
+  case "$qr_base" in https://?*) ;; *) return 0 ;; esac
   qr_host="${qr_base#*://}"
   qr_host="${qr_host%%/*}"
   case "$qr_host" in 127.*|localhost|localhost:*|\[::1\]|\[::1\]:*|0.0.0.0|0.0.0.0:*) return 0 ;; esac
@@ -37,7 +38,7 @@ qr_display() {
     sed "$(printf 's/\033\\[[0-9;]*m//g')" "$QR_OUTPUT/display.log" >> "$LOG_FILE"
   else
     qr_expire
-    log '警告：二维码未生成（请核对无凭据的完整HTTP地址）；原URL仍可复制，服务继续运行。'
+    log '警告：二维码未生成（请核对无凭据的完整 HTTPS 地址）；原 URL 仍可复制，服务继续运行。'
   fi
 }
 # 仅失效本次创建的页面；已另存的图片无法撤销。
@@ -47,21 +48,12 @@ qr_expire() {
   fi
   return 0
 }
-# 服务器没有明确外部地址时，仅提供标明仅本机的回环入口。
+# 仅在调用方验证公开 HTTPS 成功后，显示服务器访问地址。
 qr_server_access() {
-  if [ -n "${PUBLIC_BASE_URL:-}" ]; then
-    case "$PUBLIC_BASE_URL" in http://*|https://*) ;; *) log 'PUBLIC_BASE_URL不是完整HTTP/HTTPS入口；未显示配置值。'; return 0 ;; esac
-    case "$PUBLIC_BASE_URL" in *'@'*|*'?'*|*'#'*) log 'PUBLIC_BASE_URL必须不含账户、查询参数或片段；未显示配置值。'; return 0 ;; esac
-    qr_server_base="${PUBLIC_BASE_URL%/}"
-    log_access_url '服务器访问地址｜用户端（按PUBLIC_BASE_URL配置，尚未公网验收）' "$qr_server_base/client/"
-    log_admin_url '服务器访问地址｜管理端（按PUBLIC_BASE_URL配置，尚未公网验收）' "$qr_server_base/admin/"
-    qr_display "$qr_server_base" '知序｜服务器访问入口'
-  else
-    qr_server_port="${LISTEN_ADDR##*:}"
-    case "$qr_server_port" in ''|*[!0-9]*) log '未识别访问端口；请配置PUBLIC_BASE_URL后重新部署以生成二维码。'; return 0 ;; esac
-    qr_server_base="http://127.0.0.1:$qr_server_port"
-    log '仅本机入口｜回环地址不能供手机扫码访问；请配置PUBLIC_BASE_URL为实际HTTPS域名后重新部署。'
-    log_access_url '仅本机｜用户端' "$qr_server_base/client/"
-    log_admin_url '仅本机｜管理端' "$qr_server_base/admin/"
-  fi
+  case "${PUBLIC_BASE_URL:-}" in https://?*) ;; *) return 0 ;; esac
+  case "$PUBLIC_BASE_URL" in *[[:space:][:cntrl:]]*|*'@'*|*'?'*|*'#'*|*'\'*) return 0 ;; esac
+  local qr_server_base="${PUBLIC_BASE_URL%/}"
+  log_access_url '服务器 HTTPS｜用户端' "$qr_server_base/client/"
+  log_admin_url '服务器 HTTPS｜管理端' "$qr_server_base/admin/"
+  qr_display "$qr_server_base" '知序｜服务器 HTTPS 访问'
 }

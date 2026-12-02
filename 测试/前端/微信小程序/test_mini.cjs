@@ -31,6 +31,18 @@ test('连接设置保留短超时，重启后的真实读写均使用同一超�
   const restored=new Client(wx);assert.equal(restored.timeoutMs,900);await restored.listServices();restored.user=customer;await restored.write('/cases',{title:'A'});
   assert.deepEqual(calls.map(call=>call.timeout),[900,900]);assert.equal(restored.mode,'live');assert.equal(restored.cases[0].id,'saved');
 });
+test('旧回环地址升级为 HTTPS，拒绝新 HTTP 设置并保留会话',async()=>{
+  const storage=new Map([['apiBase','http://127.0.0.1:8180/api/v1']]);
+  const calls=[];
+  const a=new Client({getStorageSync:key=>storage.get(key)||'',setStorageSync:(key,value)=>storage.set(key,value),request(o){calls.push(o);o.success({statusCode:200,data:{services:[]}})}});
+  a.user=customer;a.token='current';
+  assert.throws(()=>a.configure('http://example.org/api/v1'),/HTTPS/);
+  assert.equal(a.token,'current');
+  assert.equal(calls.length,0);
+  await a.listServices();
+  assert.equal(calls[0].url,'https://127.0.0.1:8180/api/v1/services');
+  assert.equal(storage.get('apiBase'),a.base);
+});
 test('非法超时不能注销现有会话或覆盖有效连接配置',()=>{
   const a=harness(()=>{});a.user=customer;a.token='current';const original=a.base;
   for(const value of [0,499,10001,'bad',1.5])assert.throws(()=>a.configure('https://example.org/api/v1',value),/请求超时/);

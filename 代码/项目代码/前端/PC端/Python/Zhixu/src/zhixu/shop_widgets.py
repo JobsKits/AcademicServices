@@ -52,7 +52,7 @@ class SubmitDialog(QDialog):
 def valid_web_link(value):
     try:
         parsed = urlsplit(value)
-        return parsed.scheme in ("https", "http") and bool(parsed.hostname) and not parsed.username and not parsed.password
+        return parsed.scheme == "https" and bool(parsed.hostname) and not parsed.username and not parsed.password
     except (TypeError, ValueError):
         return False
 

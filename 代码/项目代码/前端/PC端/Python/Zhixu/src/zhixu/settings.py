@@ -5,6 +5,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .repository import ApiError, DEFAULT_API_URL, api_url
+
 
 def data_root():
     if os.getenv("ZHIXU_DATA_DIR"):
@@ -20,12 +22,18 @@ class Settings:
     def __init__(self, root=None):
         self.root = Path(root) if root else data_root()
         self.path = self.root / "settings.json"
-        self.values = {"theme": "system", "language": "zh", "api": "http://127.0.0.1:8080/api/v1", "timeout": 2.5}
+        self.values = {"theme": "system", "language": "zh", "api": DEFAULT_API_URL, "timeout": 2.5}
         if self.path.exists():
             try:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
                     self.values.update({k: v for k, v in loaded.items() if k in self.values})
+                    try:
+                        migrated = api_url(self.values["api"], migrate_loopback=True)
+                    except (ApiError, AttributeError, ValueError):
+                        migrated = DEFAULT_API_URL
+                    if self.values["api"] != migrated:
+                        self.save(api=migrated)
             except (ValueError, OSError):
                 pass
 

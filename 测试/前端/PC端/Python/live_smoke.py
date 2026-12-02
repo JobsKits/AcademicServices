@@ -100,7 +100,7 @@ def run(base):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--api", default="http://127.0.0.1:18082/api/v1")
+    parser.add_argument("--api", default="https://127.0.0.1:18082/api/v1")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     result = run(args.api)

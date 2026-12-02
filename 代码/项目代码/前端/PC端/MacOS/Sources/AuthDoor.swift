@@ -39,12 +39,16 @@ enum AuthDoorMode: String, CaseIterable, Identifiable {
         }
     }
 
-    var fields: [String] {
+    func showsEmailCode(email: String, verificationRequired: Bool) -> Bool {
+        return self == .forgotPassword || (self == .register && verificationRequired && !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    func fields(showEmailCode: Bool) -> [String] {
         switch self {
         case .login:
             return ["account", "password"]
         case .register:
-            return ["email", "code", "username", "password", "confirmPassword"]
+            return ["username", "email"] + (showEmailCode ? ["code"] : []) + ["password", "confirmPassword"]
         case .forgotPassword:
             return ["email", "code", "password", "confirmPassword"]
         }
@@ -73,6 +77,7 @@ struct AuthDoor: View {
     @State private var completedAuthentication = false
     @State private var loginEdited = false
     @State private var demoIdentity = "customer"
+    @State private var policy = ShopStore.AuthenticationPolicy(emailVerificationRequired: true, debugMode: false)
     @FocusState private var focusedField: String?
 
     var body: some View {
@@ -121,6 +126,7 @@ struct AuthDoor: View {
                     AuthDoorCard(mode: item,
                                  values: draftBinding(item),
                                  store: store,
+                                 policy: policy,
                                  busy: busy,
                                  error: item == mode ? error : "",
                                  notice: item == mode ? notice : "",
@@ -159,6 +165,9 @@ struct AuthDoor: View {
             await store.refreshDemoMode()
             configureDemoCredentials()
         }
+        .task {
+            policy = await store.authenticationPolicy()
+        }
         .onChange(of: store.demoAvailable) { _ in
             configureDemoCredentials()
         }
@@ -192,7 +201,13 @@ struct AuthDoor: View {
         return Binding(get: {
             drafts[item] ?? [:]
         }, set: { values in
-            drafts[item] = values
+            var draft = values
+            if item != .login && (drafts[item]?["email"] ?? "") != (values["email"] ?? "") {
+                draft.removeValue(forKey: "code")
+                error = ""
+                notice = ""
+            }
+            drafts[item] = draft
             if item == .login {
                 loginEdited = true
             }
@@ -219,11 +234,12 @@ struct AuthDoor: View {
         focusedField = nil
         error = ""
         let previous = mode
+        let initialFocus = target.fields(showEmailCode: false).first.map { target.rawValue + ":" + $0 }
         if reduceMotion {
             offsets[previous] = -490
             offsets[target] = 0
             mode = target
-            focusedField = target.rawValue + ":" + (target == .login ? "account" : "email")
+            focusedField = initialFocus
             return
         }
         switching = true
@@ -240,7 +256,7 @@ struct AuthDoor: View {
         Task {
             try? await Task.sleep(nanoseconds: 850_000_000)
             switching = false
-            focusedField = target.rawValue + ":" + (target == .login ? "account" : "email")
+            focusedField = initialFocus
         }
     }
 
@@ -250,7 +266,10 @@ struct AuthDoor: View {
         }
         let current = mode
         let values = drafts[current] ?? [:]
-        guard current.fields.allSatisfy({ !(values[$0] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+        let email = (values["email"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let showEmailCode = current.showsEmailCode(email: email, verificationRequired: policy.emailVerificationRequired)
+        let requiredFields = current.fields(showEmailCode: showEmailCode).filter { current != .register || $0 != "email" }
+        guard requiredFields.allSatisfy({ !(values[$0] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             error = store.t("required")
             return
         }
@@ -269,15 +288,22 @@ struct AuthDoor: View {
                     onAuthenticated()
                     dismiss()
                 } else {
+                    guard let password = values["password"], policy.acceptsPassword(password) else {
+                        throw APIError(status: 422, message: store.t("passwordRequirements").replacingOccurrences(of: "{min}", with: String(policy.passwordMinimum)))
+                    }
                     guard values["password"] == values["confirmPassword"] else {
                         throw APIError(status: 422, message: store.t("required"))
                     }
                     var body = values
+                    body["email"] = email.isEmpty ? nil : email
+                    if !showEmailCode {
+                        body.removeValue(forKey: "code")
+                    }
                     body["confirm_password"] = body.removeValue(forKey: "confirmPassword")
                     try await store.completeAccount(body, reset: current == .forgotPassword)
-                    drafts[current]?["password"] = ""
-                    drafts[current]?["confirmPassword"] = ""
-                    drafts[.login] = ["account": values["email"] ?? "", "password": ""]
+                    drafts[current] = [:]
+                    let account = current == .register ? values["username"] ?? "" : email
+                    drafts[.login] = ["account": account.trimmingCharacters(in: .whitespacesAndNewlines), "password": ""]
                     loginEdited = true
                     busy = false
                     changeDoor(.login)
@@ -294,8 +320,8 @@ struct AuthDoor: View {
             return
         }
         let current = mode
-        let email = drafts[current]?["email"] ?? ""
-        guard !email.trimmingCharacters(in: .whitespaces).isEmpty else {
+        let email = (drafts[current]?["email"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty, current.showsEmailCode(email: email, verificationRequired: policy.emailVerificationRequired) else {
             error = store.t("required")
             return
         }
@@ -321,6 +347,7 @@ struct AuthDoorCard: View {
     let mode: AuthDoorMode
     @Binding var values: [String: String]
     @ObservedObject var store: ShopStore
+    let policy: ShopStore.AuthenticationPolicy
     let busy: Bool
     let error: String
     let notice: String
@@ -332,6 +359,10 @@ struct AuthDoorCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var visiblePasswords: Set<String> = []
     @State private var visibilityInitialized = false
+
+    private var showsEmailCode: Bool {
+        return mode.showsEmailCode(email: values["email"] ?? "", verificationRequired: policy.emailVerificationRequired)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -353,8 +384,14 @@ struct AuthDoorCard: View {
                         }
                         .padding(.bottom, 4)
                     }
-                    ForEach(mode.fields, id: \.self) { key in
+                    ForEach(mode.fields(showEmailCode: showsEmailCode), id: \.self) { key in
                         field(key)
+                    }
+                    if mode != .login {
+                        Text(store.t("passwordRequirements").replacingOccurrences(of: "{min}", with: String(policy.passwordMinimum)))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if mode == .login && store.demoAvailable {
                         Text(store.t("demoPrefilled")).font(.caption).foregroundStyle(.secondary)
@@ -417,13 +454,14 @@ struct AuthDoorCard: View {
     }
 
     @ViewBuilder func field(_ key: String) -> some View {
+        let label = store.t(mode == .register && key == "email" ? "optionalEmail" : key)
         let binding = Binding(get: {
             values[key] ?? ""
         }, set: { value in
             values[key] = value
         })
         VStack(alignment: .leading, spacing: 5) {
-            Text(store.t(key)).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 if key == "password" || key == "confirmPassword" {
                     Group {
@@ -450,10 +488,10 @@ struct AuthDoorCard: View {
                     .accessibilityLabel(store.t(visiblePasswords.contains(key) ? "hidePassword" : "showPassword"))
                     .help(store.t(visiblePasswords.contains(key) ? "hidePassword" : "showPassword"))
                 } else {
-                    TextField(store.t(key), text: binding)
+                    TextField(label, text: binding)
                         .focused(focusedField, equals: mode.rawValue + ":" + key)
                         .onSubmit(submit)
-                    if key == "email" {
+                    if key == "email" && showsEmailCode {
                         Button(store.t("sendCode"), action: sendCode)
                             .buttonStyle(.borderless)
                             .font(.caption)

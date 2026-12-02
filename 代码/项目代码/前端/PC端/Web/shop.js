@@ -4,7 +4,21 @@ const $ = s => document.querySelector(s);
 const escape = v => String(v ?? '').replace(/[&<>"']/g, x => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const languages = {'zh':'简体中文','zh-Hant':'繁體中文','bo':'བོད་ཡིག','en':'English','ja':'日本語','fr':'Français','es':'Español','de':'Deutsch','ru':'Русский','ko':'한국어'};
 const storage = {get(k,d){try{return localStorage.getItem('zhixu-native-'+k)??d;}catch{return d;}},set(k,v){try{localStorage.setItem('zhixu-native-'+k,v);}catch{}}};
-const state = {epoch:0,lang:storage.get('language','zh'),theme:storage.get('theme','system'),api:storage.get('api',location.protocol==='file:'?'http://127.0.0.1:8080/api/v1':location.origin+'/api/v1'),timeout:Number(storage.get('timeout','2500')),products:[],orders:[],demoOrders:[],user:null,token:'',live:false,source:'demo',category:'all',filter:'all',pending:null,banners:null};
+function apiAddress(value,migrateLoopback=false){
+  try{
+    if(typeof value!=='string'||/[?#]/.test(value))return '';
+    const url=new URL(value);
+    if(!url.hostname||url.username||url.password||url.search||url.hash)return '';
+    if(migrateLoopback&&url.protocol==='http:'&&
+      (['localhost','[::1]'].includes(url.hostname)||/^127(?:\.\d{1,3}){3}$/.test(url.hostname)))url.protocol='https:';
+    return url.protocol==='https:'?url.href.replace(/\/+$/,''):'';
+  }catch{return '';}
+}
+const defaultApi=location.protocol==='https:'?location.origin+'/api/v1':'https://127.0.0.1:8080/api/v1';
+const savedApi=storage.get('api',defaultApi);
+const api=apiAddress(savedApi,true)||defaultApi;
+if(api!==savedApi)storage.set('api',api);
+const state = {epoch:0,lang:storage.get('language','zh'),theme:storage.get('theme','system'),api,timeout:Number(storage.get('timeout','2500')),products:[],orders:[],demoOrders:[],user:null,token:'',live:false,source:'demo',category:'all',filter:'all',pending:null,banners:null};
 const [strings, seed] = await Promise.all(['shop_strings.json','products.json'].map(x=>fetch('Assets/'+x).then(r=>r.json())));
 state.products=structuredClone(seed);
 const t = key => strings[state.lang]?.[key]??strings.zh[key]??key;
@@ -20,7 +34,8 @@ function randomId(){
 class ApiError extends Error {constructor(message,status=0){super(message);this.status=status;}}
 async function request(path,{method='GET',body,key,signal,blob=false,timeoutMs=state.timeout}={}){
   const epoch=state.epoch;
-  const api=state.api;
+  const api=apiAddress(state.api);
+  if(!api)throw new ApiError(t('invalidLink'),422);
   const token=state.token;
   const controller=new AbortController();
   const cancel=()=>controller.abort();
@@ -71,11 +86,23 @@ function notify(message){$('#notice').textContent=message;$('#notice').hidden=fa
 function applyPreferences(){document.documentElement.lang=state.lang;document.documentElement.dataset.theme=state.theme;document.querySelectorAll('[data-i]').forEach(e=>e.textContent=t(e.dataset.i));}
 function image(product){return product.image||'Assets/'+(product.category_id??'graduation')+'.png';}
 function picture(src,cls=''){return `<img class="${cls}" src="${escape(src.startsWith('Assets/')?src:'Assets/brand.svg')}" ${src.startsWith('Assets/')?'':`data-remote="${escape(src)}"`} alt="" loading="lazy" onerror="this.onerror=null;this.src='Assets/brand.svg'">`;}
-function hydratePictures(){for(const image of document.querySelectorAll('img[data-remote]')){const source=image.dataset.remote;delete image.dataset.remote;const loader=new Image();loader.onload=()=>{if(image.isConnected)image.src=source;};loader.src=source;}}
+function hydratePictures(){
+  for(const image of document.querySelectorAll('img[data-remote]')){
+    const source=image.dataset.remote;
+    delete image.dataset.remote;
+    let url;
+    try{url=new URL(source,state.api);}catch{continue;}
+    if(url.protocol!=='https:'&&!/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(source))continue;
+    if(url.username||url.password)continue;
+    const loader=new Image();
+    loader.onload=()=>{if(image.isConnected)image.src=url.href;};
+    loader.src=url.href;
+  }
+}
 function bannerItems(){return state.banners??['graduation','journal','editing'].map(category=>({id:category,image:'Assets/'+category+'.png',title:t(category)}));}
 function bannerVisual(banner){
   let target;
-  try{const u=new URL(banner.target_url);if(['https:','http:'].includes(u.protocol)&&!u.username&&!u.password)target=u.href;}catch{}
+  try{const u=new URL(banner.target_url);if(u.protocol==='https:'&&!u.username&&!u.password)target=u.href;}catch{}
   const visual=picture(banner.image||'Assets/brand.svg');
   return target?`<a href="${escape(target)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(banner.title||t('details'))}">${visual}</a>`:visual;
 }
@@ -210,7 +237,9 @@ async function refresh(){
   try{config=await request('/shop-config');}catch{}
   if(!current())return;
   state.registrationEmailVerificationRequired=config?.registration_email_verification_required!==false;
+  state.debugMode=config?.debug_mode===true;
   updateRegistrationCodeFields();
+  updatePasswordRequirements();
   try{
     const r=await request('/banners');
     if(Array.isArray(r.banners)){
@@ -232,7 +261,6 @@ async function refresh(){
   if(!current())return;
   if(config){
     state.demoMode=config.demo_mode===true;
-    state.debugMode=config.debug_mode===true;
     state.paymentMode=config.payment_mode;
     state.jobsimEnabled=config.jobsim_enabled===true;
   }
@@ -242,7 +270,7 @@ async function refresh(){
   if(!state.live)state.orders=state.demoOrders;
   render();
 }
-function field(key,value='',type='text'){return `<label>${t(key)}<input name="${key}" type="${type}" value="${escape(value)}" ${['api','timeout'].includes(key)?'':'required'}></label>`;}
+function field(key,value='',type='text',optionalLabel=''){return `<label>${t(optionalLabel||key)}<input name="${key}" type="${type}" value="${escape(value)}" ${optionalLabel||['api','timeout'].includes(key)?'':'required'}></label>`;}
 function area(key,value=''){return `<label>${t(key)}<textarea name="${key}">${escape(value)}</textarea></label>`;}
 let submit;
 function releaseQR(){if(activeQR){URL.revokeObjectURL(activeQR);activeQR='';}}
@@ -255,7 +283,13 @@ function codeFields(purpose){
 function updateRegistrationCodeFields(){
   const fields=$('#registration-code');
   if(!fields)return;
-  fields.hidden=fields.disabled=!state.registrationEmailVerificationRequired;
+  fields.hidden=fields.disabled=!(state.registrationEmailVerificationRequired&&$('#form [name=email]').value.trim());
+}
+const passwordMinimum=()=>state.debugMode===true?4:8;
+const passwordRequirements=()=>t('passwordRequirements').replace('{min}',passwordMinimum());
+function updatePasswordRequirements(){
+  const hint=$('#password-requirements');
+  if(hint)hint.textContent=passwordRequirements();
 }
 function auth(mode='login',resumeChat=chatAfterLogin,resumePage=pageAfterLogin){
   if(state.user)logout(false);
@@ -263,13 +297,13 @@ function auth(mode='login',resumeChat=chatAfterLogin,resumePage=pageAfterLogin){
   pageAfterLogin=resumePage;
   const tabs=`<div class="auth-tabs">${['login','register','forgotPassword'].map(x=>`<button type="button" data-auth="${x}">${t(x)}</button>`).join('')}</div>`;
   const password=field('password','','password');
-  const requiresCode=state.registrationEmailVerificationRequired;
   const inputs=mode==='login'
     ? field('account')+password
-    : field('email','','email')+(mode==='register'
-      ? `<fieldset id="registration-code"${requiresCode?'':' hidden disabled'}>${codeFields('register')}</fieldset>`+field('username')
-      : codeFields('reset_password'))+password+field('confirmPassword','','password');
-  modal(mode,tabs+inputs+`<p>${t('loginHint')}</p>`,async data=>{
+    : (mode==='register'
+      ? field('username')+field('email','','email','optionalEmail')+`<fieldset id="registration-code" hidden disabled>${codeFields('register')}</fieldset>`
+      : field('email','','email')+codeFields('reset_password'))+password+field('confirmPassword','','password');
+  const hint=mode==='login'?t('loginHint'):passwordRequirements();
+  modal(mode,tabs+inputs+`<p${mode==='login'?'':' id="password-requirements"'}>${hint}</p>`,async data=>{
     const revision=formRevision;
     if(mode==='login'){
       try{
@@ -284,12 +318,21 @@ function auth(mode='login',resumeChat=chatAfterLogin,resumePage=pageAfterLogin){
       }
     }else{
       if(data.password!==data.confirmPassword)throw new ApiError(t('required'));
-      const body={email:data.email,password:data.password,confirm_password:data.confirmPassword};
+      if(Array.from(data.password).length<passwordMinimum()||new TextEncoder().encode(data.password).length>512){
+        throw new ApiError(passwordRequirements(),422);
+      }
+      const email=(data.email??'').trim();
+      const body={password:data.password,confirm_password:data.confirmPassword};
       if(mode==='register')body.username=data.username;
-      if(mode!=='register'||state.registrationEmailVerificationRequired)body.code=data.code;
+      if(email)body.email=email;
+      if(mode!=='register'||(email&&state.registrationEmailVerificationRequired))body.code=data.code;
       await request('/auth/'+(mode==='register'?'register':'reset-password'),{method:'POST',body});
       if(revision!==formRevision)return false;
-      auth();return false;
+      if(mode==='register'){
+        auth('login',chatAfterLogin,pageAfterLogin);
+        $('#form [name=account]').value=data.username;
+      }else auth();
+      return false;
     }
     if(pageAfterLogin){
       const destination=pageAfterLogin;
@@ -304,14 +347,19 @@ function auth(mode='login',resumeChat=chatAfterLogin,resumePage=pageAfterLogin){
     }
     return true;
   },'continueAuth');
+  if(mode==='register')$('#form [name=email]').oninput=()=>{
+    $('#registration-code [name=code]').value='';
+    $('#form-error').textContent='';
+    updateRegistrationCodeFields();
+  };
 }
 function settings(){
   const select=(key,options)=>`<label>${t(key)}<select name="${key}">${Object.entries(options).map(([v,s])=>`<option value="${v}" ${state[key=== 'language'?'lang':key]===v?'selected':''}>${escape(s)}</option>`).join('')}</select></label>`;
   modal('settings',select('language',languages)+select('theme',Object.fromEntries(['system','light','dark'].map(k=>[k,t(k)])))+field('api',state.api,'url')+field('timeout',state.timeout,'number'),async d=>{
-    const u=new URL(d.api);if(!['https:','http:'].includes(u.protocol)||u.username||u.password||u.search||u.hash)throw new ApiError(t('invalidLink'));
+    const address=apiAddress(d.api);if(!address)throw new ApiError(t('invalidLink'));
     if(!Number.isFinite(+d.timeout)||+d.timeout<500||+d.timeout>10000)throw new ApiError(t('timeout'));
-    if(d.api!==state.api){state.api=d.api;state.registrationEmailVerificationRequired=true;logout();}
-    state.lang=d.language;state.theme=d.theme;state.timeout=+d.timeout;for(const k of ['language','theme','api','timeout'])storage.set(k,d[k]);render();await refresh();
+    if(address!==state.api){state.api=address;state.registrationEmailVerificationRequired=true;state.debugMode=false;logout();}
+    state.lang=d.language;state.theme=d.theme;state.timeout=+d.timeout;for(const k of ['language','theme','timeout'])storage.set(k,d[k]);storage.set('api',address);render();await refresh();
   });
 }
 function logout(closeForm=true){state.epoch++;refreshRevision++;activeWrite=null;clearLoginDestination();orderChat.reset();state.source='demo';state.products=structuredClone(seed);state.banners=null;state.user=null;state.token='';state.live=false;state.orders=[];state.demoOrders=[];state.pending=null;if(privatePage(location.hash.slice(1)))history.replaceState(history.state,'','#home');if(closeForm)closeDialog();render();}
@@ -418,7 +466,18 @@ document.addEventListener('click',async event=>{
   if(e.dataset.order)showOrderAction(e.dataset.order,e.dataset.command);
   if(e.dataset.edit){const o=state.orders.find(o=>o.id===e.dataset.edit);modal('editRequirements',area('requirements',o.requirements)+field('contact',o.contact)+area('deliveryRequirements',o.delivery_requirements),d=>orderAction(o.id,'edit')({requirements:d.requirements,contact:d.contact,delivery_requirements:d.deliveryRequirements}));}
   if(e.dataset.review)modal('review',`<label>${t('rating')}<select name="rating">${[5,4,3,2,1].map(v=>`<option>${v}</option>`).join('')}</select></label>${area('text')}`,d=>{if(!d.text.trim())throw new ApiError(t('requiredReview'));return orderAction(e.dataset.review,'review')({rating:+d.rating,text:d.text});},'review');
-  if(e.dataset.code){const revision=formRevision;e.disabled=true;try{const result=await request('/auth/email-code',{method:'POST',body:{email:$('#form [name=email]').value,purpose:e.dataset.code}});if(revision===formRevision)$('#form-error').textContent=result.demo_code?t('demoCode')+': '+result.demo_code:t('codeSent');}catch(error){if(revision===formRevision)$('#form-error').textContent=error.message;}finally{e.disabled=false;}}
+  if(e.dataset.code){
+    const input=$('#form [name=email]');
+    const email=input.value.trim(),revision=formRevision;
+    if(!input.reportValidity()||!email)return;
+    const current=()=>revision===formRevision&&input.value.trim()===email&&(e.dataset.code!=='register'||state.registrationEmailVerificationRequired);
+    e.disabled=true;
+    try{
+      const result=await request('/auth/email-code',{method:'POST',body:{email,purpose:e.dataset.code},timeoutMs:Math.max(state.timeout,15000)});
+      if(current())$('#form-error').textContent=result.demo_code?t('demoCode')+': '+result.demo_code:t('codeSent');
+    }catch(error){if(current())$('#form-error').textContent=error.message;}
+    finally{e.disabled=false;}
+  }
   if(e.dataset.action==='profile')modal('saveProfile',field('username',state.user.username||state.user.name)+`<label>${t('uploadAvatar')}<input name="avatar" type="file" accept="image/png,image/jpeg,image/webp"></label>`,async d=>{
     const epoch=state.epoch;const file=$('#form [name=avatar]').files[0];let avatar;
     if(file){if(file.size>2*1024*1024)throw new ApiError(t('invalidAvatar'));avatar=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(file);});}

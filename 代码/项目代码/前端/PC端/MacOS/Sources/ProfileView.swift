@@ -351,8 +351,8 @@ private struct ProfileAvatar: View {
                     image = NSImage(data: data)
                 } else if !source.isEmpty,
                           let url = URL(string: source, relativeTo: URL(string: api))?.absoluteURL,
-                          ["http", "https"].contains(url.scheme) {
-                    if let (data, response) = try? await URLSession.shared.data(from: url),
+                          url.scheme == "https", url.user == nil, url.password == nil {
+                    if let (data, response) = try? await URLSession.shared.data(from: url, delegate: NativeAPI.redirectPolicy),
                        (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) == true,
                        !Task.isCancelled {
                         image = NSImage(data: data)

@@ -50,7 +50,7 @@ class EndpointTests(unittest.TestCase):
             ('https://service.example/client/#orders', True, False, 'internal'),
             ('https://SERVICE.example:443/client/', True, False, 'internal'),
             ('https://outside.example/course?q=1', True, True, 'external'),
-            ('http://outside.example/course', True, True, 'external'),
+            ('http://outside.example/course', True, True, 'blocked'),
             ('https://outside.example/course', True, False, 'blocked'),
             ('https://outside.example/frame', False, True, 'blocked'),
             ('https://service.example.evil.example/client/', True, True, 'external'),
@@ -82,7 +82,7 @@ process.stdout.write(JSON.stringify(results));
                                 capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(result.stdout), [case[3] for case in cases])
 
-    def test_window_open_releases_handler_and_only_browses_user_http_requests(self):
+    def test_window_open_releases_handler_and_only_browses_user_https_requests(self):
         text = (prepare.ROOT.parent / '鸿蒙/entry/src/main/ets/Pages/Index.ets').read_text()
         self.assertIn('.multiWindowAccess(true)', text)
         self.assertIn('.allowWindowOpenMethod(true)', text)

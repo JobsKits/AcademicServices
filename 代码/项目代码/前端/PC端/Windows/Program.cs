@@ -152,7 +152,7 @@ sealed class ShopWindow : Form
                 bannerIndex=(bannerIndex+(e.X<origin.X?1:store.Banners.Count-1))%store.Banners.Count;bannerTimer.Stop();bannerTimer.Start();RenderBanner();
             }
         };
-        picture.Click+=(_,_)=>{if(Uri.TryCreate(S(current,"target_url"),UriKind.Absolute,out var uri)&&uri.Scheme is "http" or "https")System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.ToString()){UseShellExecute=true});};
+        picture.Click+=(_,_)=>{if(Uri.TryCreate(S(current,"target_url"),UriKind.Absolute,out var uri)&&ShopStore.IsHttps(uri))System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.ToString()){UseShellExecute=true});};
         bannerArea.Controls.Add(picture);
         if(store.Banners?.Count>1)
         {
@@ -168,23 +168,31 @@ sealed class ShopWindow : Form
     }
     PictureBox Picture(JsonNode? product,int width,int height)
     {
-        var picture=new PictureBox { Width=width,Height=height,SizeMode=PictureBoxSizeMode.Zoom,Margin=new(4) };
+        var picture=new NativeImagePicture { Width=width,Height=height,Margin=new(4) };
         var path=Path.Combine(AppContext.BaseDirectory,"Assets",product==null?"icon.png":S(product,"category_id")+".png");
         try { picture.Image=Image.FromFile(path); }
         catch(IOException) { }
         string source=S(product,"image");
         if(source.StartsWith("data:image/",StringComparison.Ordinal))
         {
-            try{using var stream=new MemoryStream(Convert.FromBase64String(source[(source.IndexOf(',')+1)..]));using var decoded=Image.FromStream(stream);picture.Image?.Dispose();picture.Image=new Bitmap(decoded);}
+            try{picture.SetEncoded(source);}
             catch(Exception error)when(error is FormatException or ArgumentException){ }
         }
-        else if(product!=null && !string.IsNullOrWhiteSpace(source) && Uri.TryCreate(new Uri(store.Api),source,out var uri) && uri.Scheme is "http" or "https")
+        else if(product!=null && !string.IsNullOrWhiteSpace(source) && Uri.TryCreate(new Uri(store.Api),source,out var uri) && ShopStore.IsHttps(uri))
         {
-            var fallback=picture.Image;
-            picture.LoadCompleted+=(_,eventArgs)=>{if(eventArgs.Error!=null&&!picture.IsDisposed)picture.Image=fallback;};
-            try { picture.LoadAsync(uri.ToString()); }catch(InvalidOperationException) { }
+            _ = LoadRemoteImage(picture, uri);
         }
-        picture.Disposed+=(_,_)=>picture.Image?.Dispose();return picture;
+        return picture;
+    }
+    async Task LoadRemoteImage(NativeImagePicture picture, Uri uri)
+    {
+        try
+        {
+            var bytes = await store.LoadImage(uri);
+            if (picture.IsDisposed) return;
+            picture.SetBytes(bytes);
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or ArgumentException or ApiException) { }
     }
     void Detail(JsonNode product)
     {
@@ -310,7 +318,7 @@ sealed class ShopWindow : Form
     {
         var panel=Section();panel.Tag="full";panel.BorderStyle=BorderStyle.None;panel.Padding=new(12,18,12,24);
         if(store.DemoAvailable)panel.Controls.Add(Label(store.T("demoVersion"),10,true,850));
-        var avatar=new NativeAvatarPicture{Width=102,Height=102,Tag="fixedImage",Cursor=Cursors.Hand,AccessibleName=store.T("chooseAvatar"),Margin=new(4,6,4,14)};
+        var avatar=new NativeImagePicture{Width=102,Height=102,Tag="fixedImage",Cursor=Cursors.Hand,AccessibleName=store.T("chooseAvatar"),Margin=new(4,6,4,14)};
         try{avatar.Image=Image.FromFile(Path.Combine(AppContext.BaseDirectory,"Assets","icon.png"));}catch(IOException){ }
         string encoded=S(store.User,"avatar_url");
         if(encoded.StartsWith("data:image/",StringComparison.Ordinal))
@@ -318,9 +326,9 @@ sealed class ShopWindow : Form
             try{avatar.SetEncoded(encoded);}
             catch(Exception error)when(error is FormatException or ArgumentException){ }
         }
-        else if(Uri.TryCreate(encoded,UriKind.Absolute,out var avatarUri)&&avatarUri.Scheme is "http" or "https")
+        else if(Uri.TryCreate(encoded,UriKind.Absolute,out var avatarUri)&&ShopStore.IsHttps(avatarUri))
         {
-            var fallback=avatar.Image;avatar.LoadCompleted+=(_,e)=>{if(e.Error!=null&&!avatar.IsDisposed)avatar.Image=fallback;};avatar.LoadAsync(avatarUri.ToString());
+            _ = LoadRemoteImage(avatar, avatarUri);
         }
         avatar.Click+=(_,_)=>{using var dialog=new NativeAvatarDialog(store);dialog.ShowDialog(this);Render();};
         panel.Controls.Add(avatar);

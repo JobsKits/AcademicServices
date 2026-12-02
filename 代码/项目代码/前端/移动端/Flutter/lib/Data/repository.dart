@@ -72,18 +72,33 @@ class WorkspaceRepository extends ChangeNotifier {
   static String normalizeUrl(String value) {
     final uri = Uri.tryParse(value.trim());
     if (uri == null ||
-        !['http', 'https'].contains(uri.scheme) ||
+        uri.scheme != 'https' ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
         uri.hasQuery ||
         uri.hasFragment) {
-      throw ApiFailure('请输入完整的 HTTP 或 HTTPS 服务地址，例如 https://服务域名/api/v1');
+      throw ApiFailure('请输入完整的 HTTPS 服务地址，例如 https://服务域名/api/v1');
     }
-    if (uri.scheme == 'http' &&
-        !['localhost', '127.0.0.1', '10.0.2.2', '::1'].contains(uri.host)) {
-      throw ApiFailure('正式及局域网服务地址必须使用 HTTPS；HTTP 仅用于本机开发');
+    return uri.toString().replaceFirst(RegExp(r'/+$'), '');
+  }
+
+  static bool isLocalApiHost(String host) =>
+      ['localhost', '127.0.0.1', '10.0.2.2', '::1'].contains(host);
+
+  static String? migrateStoredUrl(String value) {
+    var uri = Uri.tryParse(value.trim());
+    if (uri == null) return null;
+    if (uri.scheme == 'http' && isLocalApiHost(uri.host)) {
+      uri = uri.replace(
+        scheme: 'https',
+        host: uri.host == '10.0.2.2' ? '127.0.0.1' : uri.host,
+      );
     }
-    return value.trim().replaceFirst(RegExp(r'/+$'), '');
+    try {
+      return normalizeUrl(uri.toString());
+    } on ApiFailure {
+      return null;
+    }
   }
 
   void setBaseUrl(String value) {
@@ -398,7 +413,11 @@ class WorkspaceRepository extends ChangeNotifier {
             item['body'] is! Map) {
           continue;
         }
-        _pendingByAccount['$origin|${item['account']}'] = PendingWrite(
+        final endpoint = migrateStoredUrl(origin);
+        if (endpoint == null) continue;
+        final key = '$endpoint|${item['account']}';
+        if (endpoint != origin && _pendingByAccount.containsKey(key)) continue;
+        _pendingByAccount[key] = PendingWrite(
           item['path'],
           object(item['body']),
           item['key'],

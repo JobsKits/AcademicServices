@@ -10,6 +10,19 @@ import SwiftUI
 
 @MainActor final class ShopStore: ObservableObject {
 
+    struct AuthenticationPolicy {
+        let emailVerificationRequired: Bool
+        let debugMode: Bool
+
+        var passwordMinimum: Int {
+            return debugMode ? 4 : 8
+        }
+
+        func acceptsPassword(_ password: String) -> Bool {
+            return password.unicodeScalars.count >= passwordMinimum && password.utf8.count <= 512
+        }
+    }
+
     @Published var products: [Product] = []
     @Published var orders: [ShopOrder] = []
     @Published var banners: [ShopBanner]?
@@ -46,6 +59,7 @@ import SwiftUI
     private var pending: (path: String, body: [String: Any], key: String)?
     private let strings: [String: [String: String]]
     private let seed: [Product]
+    private let session: URLSession
     let languages = ["zh", "zh-Hant", "bo", "en", "ja", "fr", "es", "de", "ru", "ko"]
     let languageNames = ["简体中文", "繁體中文", "བོད་ཡིག", "English", "日本語", "Français", "Español", "Deutsch", "Русский", "한국어"]
 
@@ -57,19 +71,11 @@ import SwiftUI
         guard let host = URL(string: api)?.host?.lowercased() else {
             return false
         }
-        if ["localhost", "::1", "[::1]"].contains(host) {
-            return true
-        }
-        let parts = host.split(separator: ".")
-        return parts.count == 4 && parts.first == "127" && parts.allSatisfy { part in
-            guard let number = Int(part), String(number) == part else {
-                return false
-            }
-            return (0...255).contains(number)
-        }
+        return NativeAPI.isLoopback(host)
     }
 
-    init() {
+    init(session: URLSession = .shared) {
+        self.session = session
         let resource = Bundle.main.resourceURL!
         let tableData = try! Data(contentsOf: resource.appendingPathComponent("shop_strings.json"))
         strings = try! JSONDecoder().decode([String: [String: String]].self, from: tableData)
@@ -77,8 +83,13 @@ import SwiftUI
         products = seed
         language = UserDefaults.standard.string(forKey: "language") ?? "zh"
         theme = UserDefaults.standard.string(forKey: "theme") ?? "system"
-        api = UserDefaults.standard.string(forKey: "api") ?? "http://127.0.0.1:8080/api/v1"
+        let savedEndpoint = UserDefaults.standard.string(forKey: "api")
+        let endpoint = savedEndpoint.flatMap { NativeAPI.endpoint($0, migrateLoopback: true) } ?? NativeAPI.localEndpoint
+        api = endpoint
         timeout = UserDefaults.standard.object(forKey: "timeout") as? Double ?? 2500
+        if let savedEndpoint, savedEndpoint != endpoint {
+            UserDefaults.standard.set(endpoint, forKey: "api")
+        }
         if !localEndpoint {
             products = []
         }
@@ -93,14 +104,16 @@ import SwiftUI
                  key: String? = nil,
                  method: String? = nil) async throws -> [String: Any] {
         let requestEpoch = epoch
+        let requestTimeout = path == "/auth/email-code" ? max(timeout, 15_000) : timeout
         do {
             let response = try await NativeAPI.request(base: api,
-                                               token: token,
-                                               timeout: timeout,
-                                               path: path,
-                                               body: body,
-                                               key: key,
-                                               method: method)
+                                                       token: token,
+                                                       timeout: requestTimeout,
+                                                       path: path,
+                                                       body: body,
+                                                       key: key,
+                                                       method: method,
+                                                       session: session)
             guard requestEpoch == epoch else {
                 throw APIError(status: 499, message: t("reselect"))
             }
@@ -243,15 +256,20 @@ import SwiftUI
         }
     }
 
+    func authenticationPolicy() async -> AuthenticationPolicy {
+        let config = try? await request("/auth/config")
+        return AuthenticationPolicy(
+            emailVerificationRequired: config?["registration_email_verification_required"] as? Bool != false,
+            debugMode: config?["debug_mode"] as? Bool == true
+        )
+    }
+
     func authEmailCode(email: String,
                        purpose: String) async throws -> [String: Any] {
         do {
             return try await request("/auth/email-code", body: ["email": email, "purpose": purpose])
         } catch {
-            if let failure = error as? APIError, !failure.mayBeOffline {
-                throw failure
-            }
-            guard localEndpoint, demoAvailable else {
+            guard let failure = error as? URLError, failure.code != .cancelled, localEndpoint, demoAvailable else {
                 throw error
             }
             do {
@@ -267,10 +285,7 @@ import SwiftUI
         do {
             _ = try await request(reset ? "/auth/reset-password" : "/auth/register", body: values)
         } catch {
-            if let failure = error as? APIError, !failure.mayBeOffline {
-                throw failure
-            }
-            guard localEndpoint, demoAvailable else {
+            guard let failure = error as? URLError, failure.code != .cancelled, localEndpoint, demoAvailable else {
                 throw error
             }
             do {
@@ -380,12 +395,11 @@ import SwiftUI
 
     func saveConnection(_ address: String,
                         milliseconds: Double) throws {
-        guard let url = URL(string: address), ["http", "https"].contains(url.scheme), url.host != nil,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+        guard let endpoint = NativeAPI.endpoint(address),
               (500...10000).contains(milliseconds) else {
             throw APIError(status: 422, message: t("invalidLink"))
         }
-        if api != address {
+        if api != endpoint {
             logout()
             online = false
             products = seed
@@ -396,7 +410,7 @@ import SwiftUI
             localDemoAuth = LocalDemoAuth()
             demoProfiles = [:]
         }
-        api = address
+        api = endpoint
         if !localEndpoint {
             products = []
         }

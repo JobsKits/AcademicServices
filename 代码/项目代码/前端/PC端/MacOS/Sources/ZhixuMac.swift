@@ -488,7 +488,7 @@ struct ShopView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16))
                 .accessibilityLabel(current.title)
                 .onTapGesture {
-                    if let url = URL(string: current.target_url), ["http", "https"].contains(url.scheme) {
+                    if let url = URL(string: current.target_url), url.scheme == "https", url.user == nil, url.password == nil {
                         NSWorkspace.shared.open(url)
                     }
                 }
@@ -555,7 +555,7 @@ struct ShopView: View {
             Image(nsImage: image).resizable().aspectRatio(contentMode: mode)
         } else {
             let target = URL(string: source, relativeTo: URL(string: store.api))?.absoluteURL
-            let allowed = target.map { ["http", "https"].contains($0.scheme) } == true
+            let allowed = target.map { $0.scheme == "https" && $0.user == nil && $0.password == nil } == true
             AsyncImage(url: allowed && !source.isEmpty ? target : nil) { phase in
                 if case .success(let image) = phase {
                     image.resizable().aspectRatio(contentMode: mode)

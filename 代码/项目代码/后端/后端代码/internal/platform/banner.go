@@ -33,12 +33,12 @@ type BannerInput struct {
 	ExpectedVersion int    `json:"expected_version"`
 }
 
-func safeWebURL(value string, httpsOnly bool) bool {
+func safeHTTPSURL(value string) bool {
 	if len(value) > 4096 || strings.IndexFunc(value, unicode.IsControl) >= 0 || strings.Contains(value, "\\") {
 		return false
 	}
 	u, err := url.Parse(value)
-	return err == nil && u.IsAbs() && u.Hostname() != "" && u.User == nil && (u.Scheme == "https" || !httpsOnly && u.Scheme == "http")
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 func validShopImage(value string, maxBytes int, allowEmpty bool) error {
 	if value == "" && allowEmpty {
@@ -56,7 +56,7 @@ func validShopImage(value string, maxBytes int, allowEmpty bool) error {
 		}
 		return invalid("图片须为大小有效的PNG、JPEG或WebP")
 	}
-	if safeWebURL(value, true) {
+	if safeHTTPSURL(value) {
 		return nil
 	}
 	u, err := url.Parse(value)
@@ -74,8 +74,7 @@ func (e *Engine) Banners(ctx context.Context, all bool) ([]*Banner, error) {
 		}
 		for _, b := range s.Banners {
 			if all || b.Active {
-				copy := *b
-				out = append(out, &copy)
+				out = append(out, deliveredBanner(b))
 			}
 		}
 		return nil
@@ -94,6 +93,16 @@ func (e *Engine) Banners(ctx context.Context, all bool) ([]*Banner, error) {
 	})
 	return out, nil
 }
+
+// Keep historic banner data intact while preventing a legacy link from opening plaintext.
+func deliveredBanner(stored *Banner) *Banner {
+	banner := *stored
+	if banner.TargetURL != "" && !safeHTTPSURL(banner.TargetURL) {
+		banner.TargetURL = ""
+	}
+	return &banner
+}
+
 func (e *Engine) SaveBanner(ctx context.Context, u User, id, key string, in BannerInput) (*Banner, error) {
 	if u.Role != "admin" {
 		return nil, denied()
@@ -115,8 +124,7 @@ func (e *Engine) SaveBanner(ctx context.Context, u User, id, key string, in Bann
 			if b == nil {
 				return missing()
 			}
-			copy := *b
-			out = &copy
+			out = deliveredBanner(b)
 			return nil
 		}
 		if strings.TrimSpace(in.Title) == "" || len([]rune(in.Title)) > 120 || in.SortOrder < 0 || in.SortOrder > 1000000 {
@@ -125,8 +133,8 @@ func (e *Engine) SaveBanner(ctx context.Context, u User, id, key string, in Bann
 		if err := validShopImage(in.Image, bannerImageLimit, false); err != nil {
 			return err
 		}
-		if in.TargetURL != "" && !safeWebURL(in.TargetURL, false) {
-			return invalid("轮播点击地址须为HTTP(S)绝对地址或留空")
+		if in.TargetURL != "" && !safeHTTPSURL(in.TargetURL) {
+			return invalid("轮播点击地址须为HTTPS绝对地址或留空")
 		}
 		now := e.Now()
 		created := timestamp(now)

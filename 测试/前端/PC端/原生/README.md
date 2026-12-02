@@ -14,7 +14,7 @@
 
 准备一个独立临时数据目录和未占用回环端口，以 `APP_ENV=test`、`DEMO_MODE=1`、`DATABASE_URL`为空启动实际Go后端。仅使用合成演示账号。测试第一个参数是此服务的 `/api/v1` 根地址；不要传正式服务地址。
 
-自动执行入口会自行构建临时后端、分配空闲回环端口、使用临时数据并在结束时只回收本次子进程；需要Node、Go、.NET 11，Mac另需Swift。`GO_BIN`可指定本机已准备的Go。直接在本目录运行：
+自动执行入口会构建临时后端，为各客户端分配独立的回环端口、进程和数据目录，邮箱验证码使用演示投递。需要Node、Go、.NET 11，Mac另需Swift。`GO_BIN`可指定本机已准备的Go。可在本目录运行以下命令。
 
 ```shell
 node ./运行验证.mjs
@@ -23,6 +23,8 @@ node ./运行验证.mjs
 `StoreSmoke.swift`与MacOS的 `Models.swift`／`ShopStore.swift` 一起由 `swiftc -parse-as-library` 编译，运行前将 `Web/Assets/` JSON复制到测试可执行文件的资源目录。覆盖真实商品→登录→下单→mock支付→站方交付→买方确认→评价→资料PUT，以及401拒绝、断网隔离订单。当前资料回归使用真实Store保存邮箱／手机／心情原文和显式清空、局部更新与UID注入拒绝；Swift另验证两帧GIF原字节、重登读回及离线双用户资料隔离。
 
 `StoreSmoke.cs`与Windows的 `ShopStore.cs` 一起使用 `net11.0` 控制台工程编译，复制同样的Assets到输出位置，覆盖真实商品、登录、下单、mock支付、资料PUT、401和断网隔离。该测试可在Mac执行，不能替代Windows Forms实机测试。
+
+双端认证回归覆盖启用验证策略时的无邮箱注册、多个独立离线账号、填写邮箱后验证码注册以及相应的登录入口。Swift 还覆盖使用已验证邮箱找回密码。
 
 在MacOS使用本机Swift编译器独立运行并发专项，不需要Go服务或.NET：
 

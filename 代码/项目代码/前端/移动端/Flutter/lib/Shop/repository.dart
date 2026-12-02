@@ -82,16 +82,18 @@ class ShopRepository extends ChangeNotifier {
     http.Client? client,
     this.timeoutMs = 2200,
     bool? demoMode,
-  }) : baseUrl = WorkspaceRepository.normalizeUrl(baseUrl),
+  }) : _baseUrl = WorkspaceRepository.normalizeUrl(baseUrl),
        _demoBuild = demoMode ?? const bool.fromEnvironment('DEMO_MODE'),
        _client = client ?? http.Client();
   final bool _demoBuild;
   bool? _serverDemo;
   bool get demoMode => _serverDemo ?? _demoBuild;
   bool get jointDebug => shopConfig['debug_mode'] == true;
+  int get accountPasswordMinimum => jointDebug ? 4 : 8;
   final Map<String, Json> _demoAccounts = {};
   final Map<String, Json> _demoCodes = {};
-  String baseUrl;
+  String _baseUrl;
+  String get baseUrl => _baseUrl;
   int timeoutMs;
   final http.Client _client;
   String? token;
@@ -171,9 +173,13 @@ class ShopRepository extends ChangeNotifier {
       if (response.statusCode == 401) {
         logout();
       }
+      final error = decoded['error'];
       throw ApiFailure(
-        '${decoded['error']?['message'] ?? response.statusCode}',
+        '${error is Map ? error['message'] ?? response.statusCode : response.statusCode}',
         status: response.statusCode,
+        code: error is Map && error['code'] is String
+            ? error['code'] as String
+            : null,
       );
     }
     return decoded;
@@ -262,6 +268,8 @@ class ShopRepository extends ChangeNotifier {
               'demo_mode': false,
               'debug_mode': result['debug_mode'] == true,
               'payment_mode': result['payment_mode'],
+              'registration_email_verification_required':
+                  result['registration_email_verification_required'] != false,
               'jobsim_enabled': result['jobsim_enabled'] == true,
               'version': result['version'],
             };
@@ -341,7 +349,7 @@ class ShopRepository extends ChangeNotifier {
           .where(
             (row) =>
                 '${row['username']}'.toLowerCase() == account.toLowerCase() ||
-                '${row['email']}'.toLowerCase() == account.toLowerCase(),
+                row['auth_email'] == account.toLowerCase(),
           )
           .firstOrNull;
       final credentials = demoCredentials
@@ -350,7 +358,9 @@ class ShopRepository extends ChangeNotifier {
           )
           .firstOrNull;
       if (saved != null && saved['password'] == password && !asAdmin) {
-        user = {...saved}..remove('password');
+        user = {...saved}
+          ..remove('password')
+          ..remove('auth_email');
       } else if ((account == 'admin' && password == '1234') ||
           (!asAdmin &&
               (credentials != null ||
@@ -397,6 +407,7 @@ class ShopRepository extends ChangeNotifier {
       return result;
     } catch (e) {
       _checkAuthContext(generation, target);
+      if (e is ApiFailure && e.code == 'email_unavailable') rethrow;
       if (!demoMode || !_fallback(e)) rethrow;
       if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email) ||
           !['register', 'reset_password'].contains(purpose)) {
@@ -444,15 +455,20 @@ class ShopRepository extends ChangeNotifier {
     }
   }
 
+  void validateAccountPassword(String password, String confirmPassword) {
+    if (password != confirmPassword) throw ApiFailure('passwordMismatch');
+    if (password.runes.length < accountPasswordMinimum ||
+        utf8.encode(password).length > 512) {
+      throw ApiFailure('passwordRules');
+    }
+  }
+
   void _validateAccountInput(
     String username,
     String password,
     String confirmPassword,
   ) {
-    if (password != confirmPassword) throw ApiFailure('passwordMismatch');
-    if (password.runes.length < 8 || utf8.encode(password).length > 512) {
-      throw ApiFailure('passwordTooShort');
-    }
+    validateAccountPassword(password, confirmPassword);
     if (username.isNotEmpty &&
         (username.runes.length < 3 ||
             username.runes.length > 32 ||
@@ -462,8 +478,8 @@ class ShopRepository extends ChangeNotifier {
   }
 
   Future<void> register({
-    required String email,
-    required String code,
+    String email = '',
+    String code = '',
     required String username,
     required String password,
     required String confirmPassword,
@@ -475,8 +491,8 @@ class ShopRepository extends ChangeNotifier {
     if (username.isEmpty) throw ApiFailure('invalidUsername');
     try {
       await _request('POST', '/auth/register', {
-        'email': email,
-        if (code.isNotEmpty) 'code': code,
+        if (email.isNotEmpty) 'email': email,
+        if (email.isNotEmpty && code.isNotEmpty) 'code': code,
         'username': username,
         'password': password,
         'confirm_password': confirmPassword,
@@ -485,28 +501,37 @@ class ShopRepository extends ChangeNotifier {
     } catch (e) {
       _checkAuthContext(generation, target);
       if (!demoMode || !_fallback(e)) rethrow;
-      _verifyDemoCode(email, 'register', code);
+      final verifyEmail =
+          email.isNotEmpty &&
+          (registrationEmailVerificationRequired || code.isNotEmpty);
+      if (email.isNotEmpty &&
+          !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
+        throw ApiFailure('invalidEmail');
+      }
+      if (verifyEmail) _verifyDemoCode(email, 'register', code);
       if (_demoAccounts.values.any(
             (row) =>
-                row['email'] == email ||
+                (verifyEmail && row['auth_email'] == email) ||
                 '${row['username']}'.toLowerCase() == username.toLowerCase(),
           ) ||
           ['admin', 'customer'].contains(username.toLowerCase())) {
         throw ApiFailure('account_exists', status: 409);
       }
-      _demoAccounts[email] = {
-        'id': 'demo-${_key()}',
+      final id = 'demo-${_key()}';
+      _demoAccounts[id] = {
+        'id': id,
         'role': 'customer',
         'name': username,
         'username': username,
-        'email': email,
+        if (email.isNotEmpty) 'email': email,
+        if (verifyEmail) 'auth_email': email,
         'password': password,
         'avatar_url': '',
         'avatar_color': Random.secure().nextInt(0xffffff),
       };
-      _demoCodes.remove('$email:register');
+      if (verifyEmail) _demoCodes.remove('$email:register');
     }
-    await login(email, password);
+    await login(username, password);
   }
 
   Future<void> resetPassword({
@@ -530,7 +555,9 @@ class ShopRepository extends ChangeNotifier {
       _checkAuthContext(generation, target);
       if (!demoMode || !_fallback(e)) rethrow;
       _verifyDemoCode(email, 'reset_password', code);
-      final account = _demoAccounts[email];
+      final account = _demoAccounts.values
+          .where((row) => row['auth_email'] == email)
+          .firstOrNull;
       if (account == null) throw ApiFailure('invalidCode');
       account['password'] = password;
       _demoCodes.remove('$email:reset_password');
@@ -568,7 +595,7 @@ class ShopRepository extends ChangeNotifier {
         'name': username.trim(),
         'avatar_url': ?avatar,
       };
-      final saved = _demoAccounts['${user!['email']}'];
+      final saved = _demoAccounts[user!['id']];
       if (saved != null) saved.addAll(user!);
     }
     notifyListeners();
@@ -592,7 +619,7 @@ class ShopRepository extends ChangeNotifier {
     final next = WorkspaceRepository.normalizeUrl(url);
     if (timeout < 500 || timeout > 10000) throw ApiFailure('500–10000 ms');
     logout();
-    baseUrl = next;
+    _baseUrl = next;
     timeoutMs = timeout;
     products = shopSamples.map(copy).toList();
     demo = true;
@@ -627,10 +654,23 @@ class ShopRepository extends ChangeNotifier {
   }
 
   Future<void> restorePending() async {
+    final key = _pendingKey;
+    final endpoint = Uri.parse(baseUrl);
+    final legacyKeys = [
+      if (WorkspaceRepository.isLocalApiHost(endpoint.host))
+        "shop-pending:${endpoint.replace(scheme: 'http')}:${user?['id']}",
+      if (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          endpoint.host == '127.0.0.1')
+        "shop-pending:${endpoint.replace(scheme: 'http', host: '10.0.2.2')}:${user?['id']}",
+    ];
     try {
-      final raw = (await SharedPreferences.getInstance()).getString(
-        _pendingKey,
-      );
+      final prefs = await SharedPreferences.getInstance();
+      if (_pendingKey != key) return;
+      final stored = prefs.getString(key);
+      final legacyKey = legacyKeys.where(prefs.containsKey).firstOrNull;
+      final raw =
+          stored ?? (legacyKey == null ? null : prefs.getString(legacyKey));
       if (raw != null) {
         final row = object(jsonDecode(raw));
         pending = ShopPending(
@@ -639,6 +679,11 @@ class ShopRepository extends ChangeNotifier {
           object(row['body']),
           row['key'],
         );
+        if (stored == null &&
+            legacyKey != null &&
+            await prefs.setString(key, raw)) {
+          await prefs.remove(legacyKey);
+        }
       }
     } catch (_) {}
   }

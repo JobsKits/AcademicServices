@@ -19,6 +19,7 @@ sealed class NativeAuthDialog : Form
     string mode="login";
     string? outgoing;
     bool busy;
+    AuthPolicy policy = new(true, false);
     Color surface,background,foreground,secondary,accent,activeBackground;
     public bool SignedIn { get; private set; }
     public NativeAuthDialog(ShopStore store,string initial="login")
@@ -41,6 +42,14 @@ sealed class NativeAuthDialog : Form
         SystemEvents.UserPreferenceChanged+=OnPreference;
         Resize+=(_,_)=>{transition.Stop();outgoing=null;LayoutCards();};
         ApplyPalette();Switch(initial,false);
+        Shown+=async(_,_)=>{
+            var loadedPolicy = await store.AuthenticationPolicy();
+            if(IsDisposed)return;
+            policy = loadedPolicy;
+            UpdateRegistrationEmailCode(cards["register"]);
+            cards["register"].PasswordRequirements!.Text = PasswordRequirements();
+            cards["forgotPassword"].PasswordRequirements!.Text = PasswordRequirements();
+        };
     }
     AuthCard CreateCard(string key)
     {
@@ -56,17 +65,26 @@ sealed class NativeAuthDialog : Form
             flow.Controls.Add(TextLabel(store.T("demoPrefilled"),9));
             identities.SelectedValueChanged+=(_,_)=>{if(card.Inputs.TryGetValue("account",out var account)){account.Text=identities.SelectedValue?.ToString()??"customer";card.Inputs["password"].Text="demo-customer";((NativePasswordInput)card.Inputs["password"]).Revealed=true;}};
         }
-        var fields=key=="login"?new[]{("account","text"),("password","password")}:key=="register"?new[]{("email","text"),("code","text"),("username","text"),("password","password"),("confirmPassword","password")}:new[]{("email","text"),("code","text"),("password","password"),("confirmPassword","password")};
+        var fields=key=="login"?new[]{("account","text"),("password","password")}:key=="register"?new[]{("username","text"),("email","text"),("code","text"),("password","password"),("confirmPassword","password")}:new[]{("email","text"),("code","text"),("password","password"),("confirmPassword","password")};
         foreach(var (field,kind)in fields)
         {
-            flow.Controls.Add(TextLabel(store.T(field),10,true));
+            var title=store.T(key=="register"&&field=="email"?"optionalEmail":field);
+            var label=TextLabel(title,10,true);
+            flow.Controls.Add(label);
             Control input=kind=="password"?new NativePasswordInput(store,key=="login"&&store.DemoAvailable?"demo-customer":"",key=="login"&&store.DemoAvailable):new TextBox{Width=405,AutoSize=false,Height=42,Text=key=="login"&&store.DemoAvailable?"customer":"",Margin=new(0,1,0,8)};
-            input.AccessibleName=store.T(field);card.Inputs[field]=input;flow.Controls.Add(input);
+            input.AccessibleName=title;card.Inputs[field]=input;flow.Controls.Add(input);
             input.KeyDown+=(_,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;_ = Submit(card);}};
+            if(field=="code")card.CodeLabel=label;
+            if(field=="email")
+            {
+                card.SendCodeButton=ActionButton("sendCode",async()=>await SendCode(card),false);
+                flow.Controls.Add(card.SendCodeButton);
+            }
         }
-        if(key!="login")
+        if (key != "login")
         {
-            var send=ActionButton("sendCode",async()=>await SendCode(card),false);flow.Controls.Add(send);
+            card.PasswordRequirements = TextLabel(PasswordRequirements(), 9);
+            flow.Controls.Add(card.PasswordRequirements);
         }
         card.Error=TextLabel("",10);card.Error.ForeColor=Color.Firebrick;flow.Controls.Add(card.Error);
         card.Submit=ActionButton(key=="login"?"login":key=="register"?"createAccount":"resetPassword",async()=>await Submit(card),true);flow.Controls.Add(card.Submit);
@@ -76,6 +94,15 @@ sealed class NativeAuthDialog : Form
             var reset=new LinkLabel{Text=store.T("forgotPassword"),AutoSize=true,Margin=new(0,3,0,5)};reset.LinkClicked+=(_,_)=>Switch("forgotPassword");flow.Controls.Add(reset);
         }
         card.Cancel=ActionButton("cancel",()=>{Close();return Task.CompletedTask;},false);flow.Controls.Add(card.Cancel);
+        if(card.Inputs.TryGetValue("email",out var email))
+        {
+            email.TextChanged+=(_,_)=>{
+                card.Inputs["code"].Text="";
+                card.Error.Text="";
+                if(key=="register")UpdateRegistrationEmailCode(card);
+            };
+        }
+        if(key=="register")UpdateRegistrationEmailCode(card);
         return card;
     }
     Label TextLabel(string text,float size,bool bold=false)=>new(){Text=text,AutoSize=true,MaximumSize=new(405,0),MinimumSize=new(0,22),Font=new(Font.FontFamily,size,bold?FontStyle.Bold:FontStyle.Regular),Margin=new(0,4,0,7)};
@@ -84,10 +111,28 @@ sealed class NativeAuthDialog : Form
         var button=new Button{Text=store.T(key),Width=405,Height=40,Margin=new(0,6,0,2),FlatStyle=FlatStyle.Flat,Tag=primary?"primary":null};button.FlatAppearance.BorderSize=0;button.Click+=async(_,_)=>await action();return button;
     }
     JsonObject Values(AuthCard card){var values=new JsonObject();foreach(var (key,input)in card.Inputs)values[key]=input.Text;return values;}
+    bool ShowsRegistrationEmailCode(AuthCard card) =>
+        policy.EmailVerificationRequired && !string.IsNullOrWhiteSpace(card.Inputs["email"].Text);
+    string PasswordRequirements() => store.T("passwordRequirements").Replace("{min}", policy.PasswordMinimum.ToString());
+    void UpdateRegistrationEmailCode(AuthCard card)
+    {
+        bool show=ShowsRegistrationEmailCode(card);
+        card.Inputs["code"].Visible=show;
+        card.CodeLabel!.Visible=show;
+        card.SendCodeButton!.Visible=show;
+    }
     async Task SendCode(AuthCard card)
     {
-        if(busy)return;SetBusy(true);card.Error.Text="";
-        try{var result=await store.Authentication("/auth/email-code",new JsonObject{["email"]=card.Inputs["email"].Text,["purpose"]=card.Mode=="register"?"register":"reset_password"});card.Error.Text=S(result,"demo_code").Length>0?store.T("demoCode")+": "+S(result,"demo_code"):store.T("codeSent");}
+        if(busy||card.Mode!=mode)return;
+        string email=card.Inputs["email"].Text.Trim();
+        if(email.Length==0)
+        {
+            card.Error.Text=store.T("required");
+            return;
+        }
+        if(card.Mode=="register"&&!ShowsRegistrationEmailCode(card))return;
+        SetBusy(true);card.Error.Text="";
+        try{var result=await store.Authentication("/auth/email-code",new JsonObject{["email"]=email,["purpose"]=card.Mode=="register"?"register":"reset_password"});card.Error.Text=S(result,"demo_code").Length>0?store.T("demoCode")+": "+S(result,"demo_code"):store.T("codeSent");}
         catch(Exception error){card.Error.Text=error.Message;}
         finally{SetBusy(false);}
     }
@@ -105,13 +150,26 @@ sealed class NativeAuthDialog : Form
             }
             else
             {
+                bool register=card.Mode=="register";
+                string email=S(values,"email").Trim();
+                if(register)
+                {
+                    if(email.Length==0)values.Remove("email");
+                    else values["email"]=email;
+                    if(!ShowsRegistrationEmailCode(card))values.Remove("code");
+                    else if(string.IsNullOrWhiteSpace(S(values,"code")))throw new ApiException(422,store.T("required"));
+                }
                 if(S(values,"password")!=S(values,"confirmPassword"))throw new ApiException(422,store.T("required"));
+                if (!policy.AcceptsPassword(S(values, "password")))
+                {
+                    throw new ApiException(422, PasswordRequirements());
+                }
                 values["confirm_password"]=S(values,"confirmPassword");values.Remove("confirmPassword");
-                await store.Authentication(card.Mode=="register"?"/auth/register":"/auth/reset-password",values);
-                var nextMessage=store.T(card.Mode=="register"?"accountCreated":"passwordReset");
-                cards["login"].Inputs["account"].Text=card.Inputs["email"].Text;
+                await store.Authentication(register?"/auth/register":"/auth/reset-password",values);
+                var nextMessage=store.T(register?"accountCreated":"passwordReset");
+                cards["login"].Inputs["account"].Text=register?S(values,"username").Trim():email;
                 cards["login"].Inputs["password"].Text="";
-                card.Inputs["password"].Text="";card.Inputs["confirmPassword"].Text="";
+                foreach(var input in card.Inputs.Values)input.Text="";
                 SetBusy(false);Switch("login");cards["login"].Error.Text=nextMessage;
             }
         }
@@ -149,6 +207,9 @@ sealed class NativeAuthDialog : Form
         public string Mode="";
         public FlowLayoutPanel Flow=null!;
         public ComboBox? Identity;
+        public Label? CodeLabel;
+        public Button? SendCodeButton;
+        public Label? PasswordRequirements;
         public Label Error=null!;
         public Button Submit=null!;
         public Button Cancel=null!;

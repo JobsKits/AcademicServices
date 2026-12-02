@@ -19,9 +19,12 @@ import (
 	"time"
 )
 
-const debugServerLifetime = 24 * time.Hour
+const (
+	debugServerLifetime      = 24 * time.Hour
+	deploymentOriginLifetime = 90 * 24 * time.Hour
+)
 
-func prepareDebugTLS(directory, address, rootDirectory string) error {
+func prepareDebugTLS(directory, address, rootDirectory string, deploymentOrigin bool) error {
 	if !filepath.IsAbs(directory) {
 		return errors.New("调试证书须使用新的绝对会话目录")
 	}
@@ -29,6 +32,10 @@ func prepareDebugTLS(directory, address, rootDirectory string) error {
 		return errors.New("调试CA须使用独立的绝对目录")
 	}
 	addresses := []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
+	lifetime := debugServerLifetime
+	if deploymentOrigin {
+		lifetime = deploymentOriginLifetime
+	}
 	if address != "" {
 		ip := net.ParseIP(address)
 		if ip.To4() == nil || !ip.IsPrivate() {
@@ -49,10 +56,14 @@ func prepareDebugTLS(directory, address, rootDirectory string) error {
 	if err != nil {
 		return err
 	}
+	expires := now.Add(lifetime)
+	if root.NotAfter.Before(expires) {
+		expires = root.NotAfter
+	}
 	server := x509.Certificate{
 		SerialNumber: serverSerial, Subject: pkix.Name{CommonName: "Academic Services Debug Server"},
 		DNSNames: []string{"localhost"}, IPAddresses: addresses,
-		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(debugServerLifetime), BasicConstraintsValid: true,
+		NotBefore: now.Add(-time.Minute), NotAfter: expires, BasicConstraintsValid: true,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	serverDER, err := x509.CreateCertificate(rand.Reader, &server, root, &serverKey.PublicKey, rootKey)

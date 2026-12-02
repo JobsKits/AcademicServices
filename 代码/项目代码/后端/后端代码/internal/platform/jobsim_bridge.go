@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,15 +48,15 @@ func validateJobsIMConfig(environment, baseURL, token string) error {
 		return nil
 	}
 	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.ForceQuery ||
+		parsed.RawQuery != "" || strings.Contains(baseURL, "#") || (parsed.Path != "" && parsed.Path != "/") {
 		return errors.New("JOBS_IM_BASE_URL must be an origin")
 	}
-	loopback := parsed.Hostname() == "localhost" || net.ParseIP(parsed.Hostname()).IsLoopback()
-	if environment == "debug" && !loopback {
-		return errors.New("debug JobsIM must use its separately started loopback service")
+	if parsed.Scheme != "https" {
+		return errors.New("JOBS_IM_BASE_URL requires HTTPS")
 	}
-	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && loopback && environment != "production") {
-		return errors.New("JOBS_IM_BASE_URL requires HTTPS; development and tests may use loopback HTTP")
+	if environment == "debug" && !isLoopbackHost(parsed.Hostname()) {
+		return errors.New("debug JobsIM must use its separately started loopback service")
 	}
 	if len(token) < 32 || strings.ContainsAny(token, " \t\r\n\x00") {
 		return errors.New("JOBS_IM_HOST_CHAT_TOKEN requires at least 32 non-whitespace characters")

@@ -30,15 +30,31 @@ function key() {
   );
 }
 class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
+const defaultEndpoint = "https://127.0.0.1:8080/api/v1";
+const loopback = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?=[:/]|$)/i;
+function endpoint(value, migrateLoopback = false) {
+  if (typeof value !== "string") return "";
+  let base = value.trim().replace(/\/+$/, "");
+  if (migrateLoopback && /^http:\/\//i.test(base) && loopback.test(base.slice(7))) {
+    base = "https://" + base.slice(7);
+  }
+  const match = /^(https:\/\/)(?:[a-z\d.-]+|\[[a-f\d:]+\])(?::(\d+))?(?:\/[^\s\\?#]*)?$/i.exec(base);
+  if (!match || (match[2] && !(Number(match[2]) > 0 && Number(match[2]) <= 65535))) return "";
+  return "https://" + base.slice(match[1].length);
+}
+
 class Client {
   constructor(wx) {
     this.wx = wx;
-    this.base = wx.getStorageSync("apiBase") || "http://127.0.0.1:8080/api/v1";
+    const savedEndpoint = wx.getStorageSync("apiBase");
+    this._base = endpoint(savedEndpoint, true) || defaultEndpoint;
+    if (savedEndpoint && savedEndpoint !== this._base) wx.setStorageSync("apiBase", this._base);
     const savedTimeout = Number(wx.getStorageSync("requestTimeoutMs"));
     this.timeoutMs = Number.isInteger(savedTimeout) && savedTimeout >= 500 && savedTimeout <= 10000
       ? savedTimeout
@@ -51,18 +67,33 @@ class Client {
     this.generation = 0;
     this.workspaceGeneration = 0;
   }
+  get base() { return this._base; }
+
   configure(base, timeoutMs = this.timeoutMs) {
-    if (!/^https?:\/\/[^\s]+$/.test(base))
-      throw Error("请输入完整HTTP(S)服务地址");
+    const secure = endpoint(base);
+    if (!secure) throw Error("请输入完整 HTTPS 服务地址");
     const timeout = Number(timeoutMs);
     if (!Number.isInteger(timeout) || timeout < 500 || timeout > 10000)
       throw Error("请求超时请填写 500—10000 毫秒的整数");
     this.logout();
-    this.base = base.replace(/\/$/, "");
+    this._base = secure;
     this.timeoutMs = timeout;
     this.wx.setStorageSync("apiBase", this.base);
     this.wx.setStorageSync("requestTimeoutMs", this.timeoutMs);
   }
+  restoreStoredPending(prefix) {
+    const key = prefix + this.base + ":" + this.user.id;
+    const current = this.wx.getStorageSync(key);
+    if (current || !loopback.test(this.base.slice(8))) return current;
+    const legacyKey = prefix + "http:" + this.base.slice(6) + ":" + this.user.id;
+    const legacy = this.wx.getStorageSync(legacyKey);
+    if (legacy && typeof legacy.key === "string") {
+      this.wx.setStorageSync(key, legacy);
+      this.wx.setStorageSync(legacyKey, "");
+    }
+    return legacy;
+  }
+
   logout() {
     this.generation++;
     this.workspaceGeneration++;
@@ -101,6 +132,7 @@ class Client {
                 (r.data && r.data.error && r.data.error.message) ||
                   "请求未完成",
                 r.statusCode,
+                r.data && r.data.error && r.data.error.code,
               ),
             );
             return;
@@ -137,9 +169,7 @@ class Client {
       this.token = r.token;
       this.user = r.user;
       this.mode = "live";
-      const saved = this.wx.getStorageSync(
-        "pending:" + this.base + ":" + this.user.id,
-      );
+      const saved = this.restoreStoredPending("pending:");
       this.pending = saved && typeof saved.key === "string" ? saved : null;
       return r.user;
     } catch (e) {

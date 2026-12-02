@@ -23,7 +23,7 @@
 | 安全 | 密码PBKDF2、随机会话、8小时失效、登录每IP每分钟10次、正文限制、明确跨域来源、客户订单隔离 |
 | 页面托管 | /client/ 默认托管标准响应式买方Web源码，/admin/ 使用既有Flutter后台产物；显式静态目录优先，默认按可执行文件／源码根解析，保持整体迁移 |
 
-保留 `admin` 与 `customer` 两个种子身份。客户注册填写邮箱、用户名和两次一致的密码，密码至少 8 个字符。管理员可在「设置 → 注册与邮件」切换邮箱验证码要求，默认启用，设置随业务存储持久化。关闭后，未验证邮箱作为联系资料，账户使用用户名登录。使用邮箱登录和找回密码仍依赖已验证邮箱，找回使用单独的验证码，成功后撤销原会话。开发模式额外提供 `customer2` 便于验证账号隔离；真实微信登录、员工细分权限、短信和推送尚未接通。商品及运行演示价格标为 `is_demo=true`，实际经营内容由后台编辑。
+保留 `admin` 与 `customer` 两个种子身份。客户注册必填用户名和两次一致的密码。注册及找回密码按 Unicode 字符计数，联合调试 `APP_ENV=debug` 至少 4 个字符，其余环境至少 8 个字符，上限均为 512 字节。邮箱可留空，注册后使用用户名登录。管理员可在「设置 → 注册与邮件」切换已填邮箱的验证码要求，默认启用，设置随业务存储持久化。关闭后，未验证邮箱作为联系资料。已验证邮箱可用于登录和找回密码，找回使用单独的验证码，成功后撤销原会话。开发模式额外提供 `customer2` 便于验证账号隔离；真实微信登录、员工细分权限、短信和推送尚未接通。商品及运行演示价格标为 `is_demo=true`，实际经营内容由后台编辑。
 
 本机部署加内网穿透明确为Demo，由部署模式注入 `DEMO_MODE=1`，服务端强制mock。Demo管理员固定为 `admin / 1234`，后台前端读取明确Demo配置后自动建立会话进入；正式后台必须管理员登录，网络失败不能降级获得正式权限。公开 `/api/v1/shop-config` 仅在此显式模式返回当前实际角色账号与密码，供登录tips和复制；服务器部署注入 `DEMO_MODE=0`，不返回凭据字段。开发／测试环境名本身不开放凭据，配置及健康响应禁止缓存；不把演示凭据写进数据库、文档或日志。
 
@@ -48,36 +48,38 @@ go run ./cmd/server
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `APP_ENV` | `development` | 仅接受development/test/production |
+| `APP_ENV` | `development` | 接受 `development`、`debug`、`production` 与隔离测试用的 `test` |
 | `LISTEN_ADDR` | `127.0.0.1:8080` | API与页面共同监听；外部访问需配置合法地址与HTTPS反向代理 |
 | `DATA_DIR` | `./data` | 文件模式持久化目录；相对启动工作目录 |
 | `ADMIN_PASSWORD` | 开发样例值 | 生产必须明确设置，通常至少12字符；本地调试开关生效时至少4字符，均禁止默认值 |
 | `DEMO_CUSTOMER_PASSWORD` | 开发样例值 | 固定customer身份密码；长度要求同管理员，禁止默认值且必须与管理员不同 |
 | `LOCAL_DEBUG_PASSWORDS` | 未设置 | 精确设为 `1` 且生产监听数字IP回环地址时，密码最小长度为4字符；其它情况生产仍要求12字符 |
-| `LOCAL_TLS_CERT`、`LOCAL_TLS_KEY` | 空 | 本地部署同时提供服务证书与私钥，按本轮监听地址启用 HTTPS |
+| `LOCAL_TLS_CERT`、`LOCAL_TLS_KEY` | 空 | 开发、调试与正式运行同时必填。证书须覆盖实际连接的地址 |
 | `LAN_DEBUG_HTTPS` | `0` | 同 Wi-Fi 调试设为 `1`，要求关闭 Demo、监听私有 IPv4 并提供 TLS 证书与密钥 |
 | `DATABASE_URL` | 空 | 空为单进程文件模式；填写连接串则使用PostgreSQL聚合事务存储 |
 | `ADMIN_STATIC_DIR` | `./admin-web` | 管理后台构建产物目录 |
 | `CLIENT_STATIC_DIR` | `./client-web` | 用户端Web构建产物目录 |
-| `CORS_ORIGINS` | 空 | 空为同源；允许其它来源时逗号分隔精确origin，生产仅HTTPS |
+| `CORS_ORIGINS` | 空 | 空为同源，允许其它来源时填写逗号分隔的明确 HTTPS 源 |
 | `PAYMENT_MODE` | 正式 `manual`／开发测试 `mock` | 人工收款、模拟付款或预留的 `real` |
 | `JOBS_IM_BASE_URL`、`JOBS_IM_HOST_CHAT_TOKEN` | 空 | JobsIM 独立 HTTPS 地址及双方共用的服务端凭据，用于启用聊天与截图校验 |
 | `SHOP_PAYMENT_QR` | 内嵌指定收款码 | 可选 JPG 路径，供更换正式收款码 |
 | `JOBS_IM_CA_FILE` | 空 | 联合调试 JobsIM 回环 HTTPS 的当轮 PEM CA，限定为连接该独立调试服务使用 |
 | `DEMO_MODE` | `0` | 精确为1启用Demo、admin/1234并强制mock，公开当前角色演示凭据；0为正式模式，不公开任何密码 |
-
-联合调试由 MacOS 部署入口单独生成运行配置，使用 `APP_ENV=debug`、绝对的本轮数据目录、两个临时账号和回环 JobsIM。该模式沿用手动付款业务状态，付款页展示 PNG 测试图。同 Wi-Fi 真机需显式选择私网地址。 [部署操作](../../../../部署/MacOS/README.md#jobsim-deployment-modes)
 | `SMTP_HOST`／`SMTP_PORT` | 空／STARTTLS 587，隐式 TLS 465 | 邮件服务器及可选端口，供注册和找回密码发送验证码 |
-| `SMTP_USERNAME`／`SMTP_PASSWORD` | 空 | 邮件服务商账户及授权凭据，只通过进程环境传入 |
+| `SMTP_USERNAME`／`SMTP_PASSWORD` | 空 | 邮件服务商账户及授权凭据，由进程环境提供。常规部署也可从受保护的 `.runtime/config.env` 读取后注入 |
 | `SMTP_FROM` | 空 | 邮件发件地址，需由服务商允许发送 |
 | `SMTP_TLS_MODE` | `starttls` | `starttls`强制升级TLS；`implicit`用于隐式TLS端口，均校验证书 |
 | `ACADEMIC_DEBUG_SMTP` | 空 | MacOS／Windows 联合调试默认隔离邮件，设为 `1` 允许使用本轮启动进程显式提供的独立调试 SMTP |
 
+联合调试由 MacOS 部署入口单独生成运行配置，使用 `APP_ENV=debug`、绝对的本轮数据目录、两个临时账号和回环 JobsIM。该模式沿用手动付款业务状态，付款页展示 PNG 测试图。同 Wi-Fi 真机需显式选择私网地址。[部署操作](../../../../部署/MacOS/README.md#jobsim-deployment-modes)
+
 邮箱验证码6位数字、10分钟失效、最多5次错误、60秒重发间隔，并限制单IP发送频率。正式环境未配置SMTP或发送失败返回503，不显示“已发送”。仅显式Demo且未配置SMTP时返回 `delivery=demo` 与 `demo_code`，页面明确展示为未发送邮件的演示验证码。可用测试替身验证调用合同；真实供应商送达须配置后实测。
+
+常规部署的邮件配置及发信验收步骤见[部署邮箱验证](../../../../部署/README.md#email-verification)。
 
 设置资料支持修改用户名及直接上传PNG／JPEG／WebP头像，最多2MiB，无审核等待；未上传时分配本地随机PNG头像。账户、加盐密码派生值和头像随既有文件／PostgreSQL原子状态持久化；会话仍为内存8小时有效，服务重启需重新登录。
 
-服务直接读取进程环境。部署入口注入自身配置。本地部署的页面和 API 使用同源 HTTPS，正式公网入口使用部署方配置的 HTTPS，反向代理保留原始 Host。CORS 是浏览器来源约束，所有私有接口仍校验 Bearer 会话。[环境变量示例](.env.example) · [本地调试证书](../../../../部署/README.md#debug-https)
+服务直接读取进程环境。部署入口注入其配置。浏览器、API、反向代理回源与 JobsIM 使用 HTTPS。反向代理保留原始 `Host`，并验证源站证书及其名称。正式回环源站使用 `-prepare-debug-tls` 配合 `-local-ca-dir` 与 `-deployment-origin-tls` 签发最长 90 天的叶证书，有效期不超出项目 CA。调试叶证书有效 24 小时。Android 模拟器需直连 `10.0.2.2` 时，签发调试证书时可显式添加 `-lan-ip 10.0.2.2`。项目 CA 剩余有效期不足一天时，证书工具提示轮换。仅显式 `APP_ENV=test` 的隔离回环夹具可省略 TLS。所有私有接口校验 Bearer 会话。[环境变量示例](.env.example) · [部署 HTTPS](../../../../部署/README.md#server-https)
 
 [**MacOS**](https://www.apple.com/macos/) 部署入口的“本地部署＋内网穿透”仅给当前进程设置 `LOCAL_DEBUG_PASSWORDS=1`，监听 `127.0.0.1` 时允许4字符密码；“服务器部署”清除此开关并要求12字符。后端也支持数字回环地址 `::1`；`localhost` 等主机名及非回环地址不放宽长度。长度按Unicode字符计数；开关不改变 `APP_ENV=production`、生产账号和CORS限制，也不写入部署配置。
 
@@ -109,9 +111,9 @@ MacOS 再次启动遇到 `.server-lock` 时，只有记录的 `pid`、`started` 
 | --- | --- |
 | POST /auth/login | 用户名或绑定邮箱＋password换取会话 |
 | POST /auth/email-code | email、purpose=register／reset_password；发送验证码 |
-| GET /auth/config | 公开注册策略 `registration_email_verification_required`，同一字段也在 `/shop-config` |
+| GET /auth/config | 返回 `registration_email_verification_required` 和 `debug_mode`，两个公开字段也在 `/shop-config` 返回 |
 | GET／PUT /admin/auth-settings | 管理员读取／保存注册验证布尔值，返回邮件配置状态 |
-| POST /auth/register | email、username、password、confirm_password，按策略要求 code |
+| POST /auth/register | 必填 username、password、confirm_password。填 email 时按策略要求 code |
 | POST /auth/reset-password | email、code、password、confirm_password；重设密码并撤销旧会话 |
 | GET／PUT /auth/profile | 登录后读取／设置username、可选avatar图片data URL；即时生效 |
 | POST /auth/logout | 撤销当前会话，可重复调用 |
@@ -129,7 +131,7 @@ MacOS 再次启动遇到 `.server-lock` 时，只有记录的 `pid`、`started` 
 
 响应丢失时保留原key及完整原正文，通过GET /shop-operations/{key}核对；404不证明仍在途的请求已失败。可由用户主动使用原key重试，服务端先查收据再验版本。同key异文409，不能以新key盲目重做购买／付款。
 
-轮播图片上传转为PNG／JPEG／WebP data URL，解码后最多2MiB，JSON总量最多3MiB；或配置HTTPS图片URL。点击地址可为空或HTTP(S)绝对地址，拒绝脚本、用户密码及控制字符，客户端按平台能力用默认浏览器打开。初始状态的三条稳定seed轮播写入数据库，后台列表可直接编辑其图片和点击地址；启动时仅为空的轮播字典补齐三条，不修改已有非空配置或全下架设置。静态图已内嵌二进制，无外部运行资源路径依赖，公开接口在已有非空配置全部下架时成功返回空数组，客户端应隐藏运营位；仅完全未配置时才防御性返回三张静态图。
+轮播图片可上传为 PNG／JPEG／WebP data URL，解码后最多 2MiB，JSON 总量最多 3MiB，也可配置 HTTPS 图片 URL。点击地址可留空或配置 HTTPS 绝对地址。旧明文点击地址在接口返回时置空，数据库原值保留。初始状态的三条稳定 seed 轮播写入数据库，后台可编辑图片和点击地址。启动时仅为空的轮播字典补齐三条。静态图已内嵌二进制。已有配置全部下架时，公开接口返回空数组，客户端应隐藏运营位。仅完全未配置时返回三张静态图。
 
 401重新登录，403身份无权限，409刷新并核对版本/当前状态，422检查输入。5xx/超时按未知提交处理，不能显示“操作成功”。错误结构为 `{"error":{"code":"...","message":"..."}}`。
 

@@ -21,7 +21,7 @@ class Client:
     def __init__(self):
         self.offline = True
         self.token = ""
-        self.base = "http://127.0.0.1:8080/api/v1"
+        self.base = "https://127.0.0.1:8080/api/v1"
         self.calls = []
 
     def request(self, method, path, body=None, key=None):

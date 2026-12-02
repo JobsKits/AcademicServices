@@ -6,14 +6,14 @@
 <h2 id="前言-heading">🔥 <span id="前言">前言</span></h2>
 <p>本目录是 <a href="https://flutter.dev/"><strong>Flutter</strong></a> 用户端工程及共享 zhixu 包，用户端入口为 <code>lib/main.dart</code>；<a href="../../后台管理端/Flutter/README.md">独立后台工程</a>通过 path 依赖复用本目录的接口、状态、界面和主题。普通操作者先阅读平台根目录的使用说明；本页面向本机运行、构建和验收。</p>
 <h2 id="start-heading">一、<span id="start">快速体验</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a></h2>
-<p>先启动 Go 服务。服务默认地址为 <code>http://127.0.0.1:8080</code>。后端托管的 <code>/admin/</code> 与 <code>/client/</code> 加载实际静态目录中的管理端和用户端构建包；修改源码或运行临时预览不会更新这些页面，发布步骤见<a href="#build">构建与设备适配</a>。</p>
+<p>先启动 Go 服务。服务默认地址为 <code>https://127.0.0.1:8080</code>。后端托管的 <code>/admin/</code> 与 <code>/client/</code> 加载实际静态目录中的管理端和用户端构建包；修改源码或运行临时预览不会更新这些页面，发布步骤见<a href="#build">构建与设备适配</a>。</p>
 <p>登录先读取服务端 <code>/shop-config</code>。仅演示部署同时展示客户与商户两角色实际配置的账户、密码及逐项复制按钮，复制成功保留按钮状态并在登录弹窗上方弹出2秒非阻断tips，失败同时给出可选中文本复制提示；正式部署不返回或展示演示凭据。演示服务连通时顶部明确显示“Demo · 服务端已连接”。不提供自动填入默认密码的演示账户按钮。网络不可达时登录可进入隔离演示，密码错误保留服务端拒绝。</p>
 <p>开发者在本目录运行：</p>
 <pre><code class="language-shell">flutter pub get --enforce-lockfile
 flutter run --dart-define=API_BASE_URL=https://你的域名/api/v1
 </code></pre>
 <p>管理端请进入<a href="../../后台管理端/Flutter/README.md">独立后台工程</a>，按其 <code>lib/main.dart</code> 入口运行与构建；共享实现仍以本工程为唯一维护源。</p>
-<p>浏览器默认使用当前站点的 <code>/api/v1</code>。Android 模拟器默认访问 <code>10.0.2.2</code>，iOS 模拟器默认访问 <code>127.0.0.1</code>。真实手机须使用可访问的 HTTPS 域名，可在“设置 → 服务地址”修改。切换地址会清除当前会话和私有列表。</p>
+<p>浏览器默认使用当前 HTTPS 站点的 <code>/api/v1</code>。Android 与 iOS 模拟器默认使用 <code>https://127.0.0.1:8080/api/v1</code>。Android 模拟器使用 <code>adb reverse tcp:8180 tcp:8180</code> 转发本轮调试端口，并通过 <code>--dart-define=DEBUG_CA_PEM</code> 为调试构建传入部署生成的公开 CA。真实手机须使用可访问的 HTTPS 域名，可在“设置 → 服务地址”修改。切换地址会清除当前会话和私有列表。</p>
 <h2 id="features-heading">二、<span id="features">商城功能</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a></h2>
 <table>
 <thead>
@@ -54,7 +54,7 @@ flutter run --dart-define=API_BASE_URL=https://你的域名/api/v1
 <p>用户Web按公开商城组织：宽度达到1100时使用品牌顶栏、首页／我的订单链接及账户入口，商品详情主图与购买决策区按4:6并排；窄屏继续用户指定的图文三Tab。商户宽屏使用商品／订单／轮播职责侧栏，内容工作区保留局部操作。</p>
 <p>浏览器使用默认hash路由：<code>/client/#/category/journal</code>、<code>/client/#/products/{id}?category=journal</code>、<code>/client/#/orders?status=pending_payment</code>、<code>/client/#/orders/{id}</code>、<code>/client/#/profile</code>。后台相应位于<code>/admin/#/</code>，轮播为<code>/admin/#/banners</code>。分类、对象ID与状态可随URL恢复，需求、联系信息、密码及表单草稿不进入URL；商品和订单详情为原生浏览器锚点，Meta／Ctrl／中键与右键可开新标签，普通点击保持当前Flutter工作区与会话；键盘焦点有可见边框，Tab进入屏外链接时滚入视窗，Enter可导航；链接不使用HTML平台视图覆盖Flutter页面。未登录直达私有订单时保留来源，登录回原记录；购买被拦截时登录后回到需求确认，不自动提交订单。深链未找到资源时保留返回列表与重载入口。</p>
 <p>商城为单一自营虚拟商品，无物流。商品详情由后台输入，其正文保持经营方原语言；界面交互支持简体中文、繁体中文、藏文、英文、日文、法文、西班牙文、德文、俄罗斯文、韩文。设置持久化语言与主题；手动主题不受系统外观变化影响。</p>
-<p>轮播默认打包三张原创暖色引导图，尚未取得配置或初始接口失败时显示本地引导；服务端已有配置且主动全部停用时隐藏轮播，成功空响应不会被兜底图覆盖。多图默认每5秒连续向前循环（组件 autoPlayInterval 可配置），使用可点击的分页标识（当前实心、其余空心）及键盘左右键；不显示页码与播放控制，单图静态无分页标识。只有处于前台、实际可见时才计时，离屏／切Tab／后台／销毁均停止；悬停与拖动期间暂停，松手或鼠标离开后从完整间隔恢复；键盘焦点进入后保持停止，失焦不自动重启。系统减少动效时仅保留手动切换。图片完整 contain 展示，头像、商品与轮播网络图加载前及失败后均保留品牌图。轮播点击合法 HTTP(S) 地址通过系统默认浏览器打开，Web 使用新标签；跳转失败给出提示。商户可上传不超过2MiB的 PNG／JPEG／WebP，或填写图片URL。</p>
+<p>轮播默认打包三张原创暖色引导图，尚未取得配置或初始接口失败时显示本地引导；服务端已有配置且主动全部停用时隐藏轮播，成功空响应不会被兜底图覆盖。多图默认每5秒连续向前循环（组件 autoPlayInterval 可配置），使用可点击的分页标识（当前实心、其余空心）及键盘左右键；不显示页码与播放控制，单图静态无分页标识。只有处于前台、实际可见时才计时，离屏／切Tab／后台／销毁均停止；悬停与拖动期间暂停，松手或鼠标离开后从完整间隔恢复；键盘焦点进入后保持停止，失焦不自动重启。系统减少动效时仅保留手动切换。图片完整 contain 展示，头像、商品与轮播网络图加载前及失败后均保留品牌图。轮播点击合法 HTTPS 地址通过系统默认浏览器打开，Web 使用新标签；跳转失败给出提示。商户可上传不超过2MiB的 PNG／JPEG／WebP，或填写图片URL。</p>
 <p>界面主色为暖棕与米白，黑夜使用暖深背景。商品图支持 HTTPS、打包资源及后台提供的 PNG／JPEG／WebP data URL；本地品牌图先显示，异步加载失败保留。品牌图复用本仓 <code>icon.png</code> 并打包在 <code>Assets/shop-brand.png</code>，无参考站外链图片依赖。</p>
 <h2 id="network-heading">三、<span id="network">网络与未知写入</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a></h2>
 <p>进入与刷新优先请求 API，初始本地目录即时显示。默认超时2.2秒，可在设置调整；首次读取失败保留隔离演示；已有真实内容更新失败时保留原目录和订单，持续显示更新失败与重载入口，真实写入仍按真实结果处理；后续成功响应自动覆盖。真实空列表保留完整空态与重载。演示请求仍尝试 API，演示数据不会在恢复网络后自动重放到服务器。</p>
@@ -84,7 +84,7 @@ flutter run --dart-define=API_BASE_URL=https://你的域名/api/v1
 <h2 id="deps-heading">六、<span id="deps">依赖与资源来源</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a></h2>
 <p>2026-10-30 核实 Flutter 3.47.8 stable / Dart 3.13.7；直接依赖按 <a href="https://pub.dev/"><strong>pub.dev</strong></a> 当时稳定版锁定：<code>http 1.6.0</code>、<code>shared_preferences 2.5.6</code>、<code>file_picker 13.3.0</code>、<code>url_launcher 6.3.3</code>、<code>flutter_lints 6.0.0</code>。完整解析结果在 <code>pubspec.lock</code>。本轮已将兼容可升级的传递依赖全部更新，包括 <code>shared_preferences_foundation 2.6.1</code>、<code>meta 1.19.0</code>、<code>vector_math 2.4.4</code> 等。剩余 <code>cross_file</code>、<code>material_color_utilities</code>、<code>test_api</code> 受上游插件/Flutter SDK 版本约束，没有强制覆盖为不兼容版本；差异记录在 <code>依赖状态.json</code>，不能称这三项也是最新上游版本。</p>
 <p>业务导航复用Flutter已有Material图标与图文Tab，不使用01／02编号。Flutter 内部控件的 Material 字体来自 Flutter SDK（BSD-3-Clause）；鸿蒙启动图为本工程自制 SVG。生成的平台默认图标仍需在正式品牌确认后替换。字体和前端资源随构建打包，不引用竞争网站素材。中日韩文字使用本地 Noto Sans CJK SC，藏文使用本地 Noto Serif Tibetan 后备字体；十语言交互与商品中文字符均做离线字形覆盖检查，来源、OFL许可证与哈希见<a href="./Assets/Fonts/README.md">字体资源说明</a>。</p>
-<p>系统浏览器插件来源：<a href="https://pub.dev/packages/url_launcher/versions/6.3.3">url_launcher 6.3.3</a>，使用 externalApplication 直接唤起 HTTP(S)，不调用依赖额外查询清单的 canLaunch。iOS／Android／鸿蒙目标设备唤起须分别验收。</p>
+<p>系统浏览器插件来源：<a href="https://pub.dev/packages/url_launcher/versions/6.3.3">url_launcher 6.3.3</a>，使用 externalApplication 直接唤起 HTTPS，不调用依赖额外查询清单的 canLaunch。iOS／Android／鸿蒙目标设备唤起须分别验收。</p>
 <p>上游来源：<a href="https://pub.dev/packages/http">HTTP</a>、<a href="https://pub.dev/packages/shared_preferences">Shared Preferences</a>、<a href="https://pub.dev/packages/file_picker">File Picker</a>、<a href="https://docs.flutter.dev/release/release-notes">Flutter 发布记录</a>、<a href="https://developer.apple.com/videos/play/tech-talks/111461/">Apple Duo 适配说明</a>。CPF 远端正式 tag 核对为 <code>3.35.7+ohos-1.0.5</code>，它与当前 stable/插件版本不同步，故采用上述 ArkWeb 路线。</p>
 <h2 id="android-toolchain-heading">七、<span id="android-toolchain">Android 最新工具链</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a></h2>
 <p>2026-10-30 按官方来源更新项目专属配置，未使用脚手架默认值冒充最新：</p>

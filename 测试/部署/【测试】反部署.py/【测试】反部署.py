@@ -192,6 +192,15 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
     def test_01_all_platforms_embed_equivalent_portable_functions(self):
         self.assertTrue(self.helper.is_file())
         expected = self.helper.read_text()
+        identity_start = "# 固定时间、字符集与列宽"
+        identity_end = "# 用跨系统共享目录锁"
+
+        def identity_functions(block):
+            start = block.index(identity_start)
+            return block[start:block.index(identity_end, start)]
+
+        mac_identity = identity_functions(expected)
+        unix_identity = identity_functions(embedded_lifecycle(platform_entry(self.deploy, "Ubuntu")))
         mac_confirmation = """  jobs_prompt_output printf '直接回车复核授权并执行；其它输入取消：' >&2
   IFS= read -r lc_authorization || return 130
   [ -z "$lc_authorization" ] || return 130"""
@@ -208,6 +217,8 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
                     if platform != 'MacOS':
                         self.assertEqual(block.count(other_confirmation), 1)
                         block = block.replace(other_confirmation, mac_confirmation)
+                        self.assertEqual(identity_functions(block), unix_identity)
+                        block = block.replace(unix_identity, mac_identity)
                         block = block.replace('for lc_role in wrapper server tunnel; do',
                                               'for lc_role in wrapper server tunnel jobsim; do')
                     if platform == 'MacOS' and not undeploy:
@@ -220,6 +231,34 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
                 continue
             result = self.run_shell('command -v lc_begin\ncommand -v lc_checkpoint\ncommand -v lc_undeploy_main', shell=shell)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_unix_process_identity_is_stable_and_checks_legacy_records(self):
+        for platform in PLATFORMS:
+            if platform == 'MacOS':
+                continue
+            shell = 'sh' if platform in ('Alpine', 'FreeBSD') else 'bash'
+            for undeploy in (False, True):
+                with self.subTest(platform=platform, undeploy=undeploy):
+                    helper = self.work / '身份 中文 空格.sh'
+                    helper.write_text(embedded_lifecycle(platform_entry(self.deploy, platform, undeploy=undeploy)))
+                    self.run_shell(r'''
+before="$(LC_ALL=C TZ=Asia/Shanghai COLUMNS=40 lc_identity "$$")"
+after="$(LC_ALL=C.UTF-8 TZ=UTC0 COLUMNS=200 lc_identity "$$")"
+[ "$before" = "$after" ]
+case "$after" in 'v2 '*) ;; *) exit 1;; esac
+legacy="$(LC_ALL=C TZ=Asia/Shanghai ps -p "$$" -o lstart= -o args=)"
+LC_ALL=C TZ=Asia/Shanghai lc_identity_matches "$$" "$legacy" "$after"
+if lc_identity_matches "$$" "$after forged" "$after"; then exit 1; fi
+if lc_identity_matches "$$" "$legacy forged" "$after"; then exit 1; fi
+# A ps build without the wide option must still use its supported POSIX form.
+ps() {
+  [ "$1" != -ww ] || return 1
+  command ps "$@"
+}
+fallback="$(LC_ALL=C TZ=Asia/Shanghai COLUMNS=18 lc_identity "$$")"
+case "$fallback" in 'v2 '*) ;; *) exit 1;; esac
+[ "$fallback" = "$(LC_ALL=C.UTF-8 TZ=UTC0 COLUMNS=200 lc_identity "$$")" ]
+''', shell=shell, check=True, changes={'LIFECYCLE_HELPER': str(helper)})
 
     def test_02_restore_original_program_config_and_keep_shared_tools(self):
         self.baseline()

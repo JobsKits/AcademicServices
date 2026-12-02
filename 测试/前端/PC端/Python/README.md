@@ -14,14 +14,14 @@
 
 ## 一、<span id="run-tests">运行测试</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-在仓库根目录运行以下命令，测试源码位于外层 `测试/前端/PC端/Python/`。GUI测试使用 [**PySide6**](https://pypi.org/project/PySide6/6.12.0/) 6.12.0的离屏平台，测试只操作临时用户目录与本机HTTP夹具。
+在仓库根目录运行以下命令，测试源码位于外层 `测试/前端/PC端/Python/`。GUI测试使用 [**PySide6**](https://pypi.org/project/PySide6/6.12.0/) 6.12.0的离屏平台，测试只操作临时用户目录与本机 HTTPS 夹具（需 OpenSSL）。
 
 ```shell
 python3 './测试/运行测试.py/运行测试.py' \
   --group desktop
 ```
 
-- `test_repository.py`：HTTP鉴权、重定向阻止、真实空列表、服务失败回退与恢复、私有账户隔离、待核对原键持久化和重试、8MB上传预检、坏响应校验。
+- `test_repository.py`：HTTPS 鉴权、重定向阻止、真实空列表、服务失败回退与恢复、私有账户隔离、待核对原键持久化和重试、8MB上传预检、坏响应校验。
 - `test_gui.py`：三服务首屏、空态与重载、按服务必填字段、报价／取消／变更按钮、三态主题、系统外观信号、两种窗口尺寸和文字对比。
 - `test_bootstrap.py`：用实际PowerShell进程和假uv验证Windows缺运行时安装分支只返回Python路径，日志不会混入返回值；此夹具不等于Windows原生安装。
 - `test_packaging.py`：只清理本应用dist、拒绝符号链接dist与无关快捷入口、EOF／非空输入取消、错误平台不得清理产物。
@@ -43,11 +43,11 @@ python3 './测试/运行测试.py/运行测试.py' \
 
 ## 三、<span id="live-flow">真实后端联调</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-先由开发者启动独立的本机 [**Go**](https://go.dev/) 开发实例，再运行外层 `测试/前端/PC端/Python/live_smoke.py`。该脚本会创建测试需求、材料与人工资金台账，只允许本机地址，不能连接业务运行数据。
+先用独立目录启动本机 [**Go**](https://go.dev/) HTTPS 开发实例，再运行外层 `测试/前端/PC端/Python/live_smoke.py`。该脚本会创建测试需求、材料与人工资金台账，只允许本机地址，不能连接业务运行数据。
 
 ```shell
 python3 './测试/前端/PC端/Python/live_smoke.py' \
-  --api http://127.0.0.1:18082/api/v1 \
+  --api https://127.0.0.1:18082/api/v1 \
   --output './测试/报告与证据/本轮/桌面联调/live-backend.json'
 ```
 

@@ -226,7 +226,7 @@ class _ShopCarouselState extends State<ShopCarousel>
     final valid =
         target.isNotEmpty &&
         uri != null &&
-        ['http', 'https'].contains(uri.scheme) &&
+        uri.scheme == 'https' &&
         uri.host.isNotEmpty &&
         uri.userInfo.isEmpty &&
         !RegExp(r'[\x00-\x20]').hasMatch(target);

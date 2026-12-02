@@ -128,14 +128,19 @@ func LoadConfig() (Config, error) {
 	default:
 		return c, errors.New("LAN_DEBUG_HTTPS must be 0 or 1")
 	}
-	if (c.Environment == "debug" || c.DemoMode && c.Environment != "test" || c.LANDebugHTTPS) && c.LocalTLSCert == "" {
-		return c, errors.New("local debugging requires an HTTPS certificate and key")
+	if c.LocalTLSCert == "" && (c.Environment != "test" || !isLoopbackHost(host)) {
+		return c, errors.New("an HTTPS certificate and key are required; supply LOCAL_TLS_CERT and LOCAL_TLS_KEY")
+	}
+	for _, origin := range c.Origins {
+		if _, ok := parseCORSOrigin(origin, c.Environment == "test" && c.LocalTLSCert == ""); !ok {
+			return c, errors.New("CORS_ORIGINS must contain explicit HTTPS origins")
+		}
 	}
 	if c.Environment == "debug" {
 		if c.DemoMode || c.PaymentMode != "manual" || c.DatabaseURL != "" || !filepath.IsAbs(c.DataDir) || c.ShopPaymentQR != "" {
 			return c, errors.New("debug requires a dedicated absolute DATA_DIR, manual payment and no production database or payment QR")
 		}
-		if !(host == "localhost" || net.ParseIP(host).IsLoopback() || c.LANDebugHTTPS) {
+		if !isLoopbackHost(host) && !c.LANDebugHTTPS {
 			return c, errors.New("debug listener must be loopback or an explicitly selected private IPv4 address")
 		}
 		if c.JobsIMBaseURL == "" {
@@ -162,13 +167,22 @@ func LoadConfig() (Config, error) {
 		if (!c.DemoMode && (utf8.RuneCountInString(c.AdminPassword) < minimumPasswordLength || c.AdminPassword == "demo-admin-change-me")) || utf8.RuneCountInString(c.CustomerPassword) < minimumPasswordLength || c.CustomerPassword == "demo-customer" || c.AdminPassword == c.CustomerPassword {
 			return c, fmt.Errorf("production requires distinct ADMIN_PASSWORD and DEMO_CUSTOMER_PASSWORD, at least %d characters, and no demo defaults", minimumPasswordLength)
 		}
-		for _, o := range c.Origins {
-			if !strings.HasPrefix(o, "https://") || strings.Contains(o, "*") {
-				return c, errors.New("production CORS_ORIGINS must be explicit HTTPS origins")
-			}
-		}
 	}
 	return c, nil
+}
+
+func isLoopbackHost(host string) bool {
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+}
+
+func parseCORSOrigin(origin string, allowTestHTTP bool) (*url.URL, bool) {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Path != "" ||
+		parsed.ForceQuery || parsed.RawQuery != "" || strings.ContainsAny(origin, "#*") {
+		return nil, false
+	}
+	return parsed, parsed.Scheme == "https" ||
+		allowTestHTTP && parsed.Scheme == "http" && isLoopbackHost(parsed.Hostname())
 }
 
 func validateSMTPConfig(c Config) error {
@@ -265,9 +279,12 @@ func NewAPI(engine *Engine, c Config) *API {
 	engine.shopIsolatedDemo = c.DemoMode || c.LANDebugHTTPS && c.Environment != "debug"
 	if engine.shopIsolatedDemo {
 		engine.JobsIM = nil
-	} else if c.JobsIMBaseURL != "" && c.JobsIMHostToken != "" {
-		engine.JobsIM = newJobsIMBridge(c.JobsIMBaseURL, c.JobsIMHostToken)
-		if c.JobsIMDebugRoots != nil {
+	} else if c.JobsIMBaseURL != "" || c.JobsIMHostToken != "" {
+		engine.JobsIM = nil
+		if validateJobsIMConfig(c.Environment, c.JobsIMBaseURL, c.JobsIMHostToken) == nil {
+			engine.JobsIM = newJobsIMBridge(c.JobsIMBaseURL, c.JobsIMHostToken)
+		}
+		if engine.JobsIM != nil && c.JobsIMDebugRoots != nil {
 			engine.JobsIM.trustDebugCA(c.JobsIMDebugRoots)
 		}
 	}
@@ -473,19 +490,22 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
+	allowTestHTTP := a.config.Environment == "test" && a.config.LocalTLSCert == "" && r.TLS == nil
+	if r.TLS == nil && !allowTestHTTP {
+		fail(w, &Problem{http.StatusUpgradeRequired, "https_required", "请通过 HTTPS 访问"})
+		return
+	}
 	origin := r.Header.Get("Origin")
 	if origin != "" {
-		allowed := false
-		for _, o := range a.config.Origins {
-			if o == origin {
-				allowed = true
+		parsed, valid := parseCORSOrigin(origin, allowTestHTTP)
+		allowed := valid && parsed.Host == r.Host
+		if valid && !allowed {
+			for _, o := range a.config.Origins {
+				if o == origin {
+					allowed = true
+					break
+				}
 			}
-		}
-		if !allowed {
-			parsed, err := url.Parse(origin)
-			loopback := err == nil && (parsed.Hostname() == "localhost" || net.ParseIP(parsed.Hostname()).IsLoopback())
-			allowHTTP := a.config.LocalTLSCert == "" && r.TLS == nil && (a.config.Environment != "production" || loopback)
-			allowed = err == nil && parsed.Host == r.Host && parsed.User == nil && parsed.Path == "" && parsed.RawQuery == "" && parsed.Fragment == "" && (parsed.Scheme == "https" || parsed.Scheme == "http" && allowHTTP)
 		}
 		if !allowed {
 			fail(w, denied())

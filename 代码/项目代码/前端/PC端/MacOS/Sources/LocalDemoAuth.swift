@@ -57,31 +57,38 @@ import Foundation
     }
 
     func register(_ values: [String: String]) throws {
-        let email = try validateEmail(values["email"] ?? "")
+        let suppliedEmail = (values["email"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let email = suppliedEmail.isEmpty ? nil : try validateEmail(suppliedEmail)
         let username = (values["username"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let accountKey = username.lowercased()
         let password = try validatePassword(values)
         guard (3...32).contains(username.count), username.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }),
-              !["admin", "customer", "customer2"].contains(username.lowercased()), accounts[email] == nil,
-              !accounts.values.contains(where: { $0.user.username?.lowercased() == username.lowercased() }) else {
+              !["admin", "customer", "customer2"].contains(accountKey), accounts[accountKey] == nil else {
             throw APIError(status: 422, message: "required")
         }
-        try verify(email: email, purpose: "register", code: values["code"] ?? "")
+        if let email {
+            guard !accounts.values.contains(where: { $0.user.email == email }) else {
+                throw APIError(status: 422, message: "required")
+            }
+            try verify(email: email, purpose: "register", code: values["code"] ?? "")
+            challenges.removeValue(forKey: email + ":register")
+        }
         let salt = UUID().uuidString
-        accounts[email] = Account(user: Buyer(id: "demo-" + UUID().uuidString, name: username, username: username, email: email),
-                                  salt: salt,
-                                  hash: SHA256.hash(data: Data((salt + password).utf8)))
-        challenges.removeValue(forKey: email + ":register")
+        accounts[accountKey] = Account(user: Buyer(id: "demo-" + UUID().uuidString, name: username, username: username, email: email),
+                                       salt: salt,
+                                       hash: SHA256.hash(data: Data((salt + password).utf8)))
     }
 
     func reset(_ values: [String: String]) throws {
         let email = try validateEmail(values["email"] ?? "")
         let password = try validatePassword(values)
         try verify(email: email, purpose: "reset_password", code: values["code"] ?? "")
-        guard var saved = accounts[email] else {
+        guard let accountKey = accounts.first(where: { $0.value.user.email == email })?.key,
+              var saved = accounts[accountKey] else {
             throw APIError(status: 422, message: "required")
         }
         saved.hash = SHA256.hash(data: Data((saved.salt + password).utf8))
-        accounts[email] = saved
+        accounts[accountKey] = saved
         challenges.removeValue(forKey: email + ":reset_password")
     }
 
@@ -95,7 +102,8 @@ import Foundation
 
     private func validatePassword(_ values: [String: String]) throws -> String {
         let password = values["password"] ?? ""
-        guard password.count >= 8, password.utf8.count <= 512, password == values["confirm_password"] else {
+        let policy = ShopStore.AuthenticationPolicy(emailVerificationRequired: true, debugMode: false)
+        guard policy.acceptsPassword(password), password == values["confirm_password"] else {
             throw APIError(status: 422, message: "required")
         }
         return password

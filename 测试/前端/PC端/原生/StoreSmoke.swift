@@ -6,6 +6,32 @@
 //
 
 import Foundation
+import Security
+
+private final class FixtureTrust: NSObject, URLSessionDelegate, @unchecked Sendable {
+    let root: SecCertificate
+
+    init(file: String) throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: file))
+        guard let certificate = SecCertificateCreateWithData(nil, data as CFData) else {
+            throw URLError(.serverCertificateUntrusted)
+        }
+        root = certificate
+    }
+
+    func urlSession(_ session: URLSession,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let trust = challenge.protectionSpace.serverTrust,
+              SecTrustSetAnchorCertificates(trust, [root] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+              SecTrustEvaluateWithError(trust, nil) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+}
 
 @main struct StoreSmoke {
 
@@ -23,7 +49,10 @@ import Foundation
                 }
             }
         }
-        let store = ShopStore()
+        let trust = try FixtureTrust(file: CommandLine.arguments[2])
+        let session = URLSession(configuration: .ephemeral, delegate: trust, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let store = ShopStore(session: session)
         store.api = base
         store.timeout = 1000
         await store.refresh()
@@ -36,9 +65,9 @@ import Foundation
         try await store.write("/shop-orders/" + order.id + "/actions", body: ["action": "pay", "expected_version": order.version, "channel": "alipay"])
         order = store.orders.first!
         precondition(order.status == "pending_completion")
-        let admin = try await NativeAPI.request(base: base, token: "", timeout: 1000, path: "/auth/login", body: ["account": "admin", "password": "1234"])
+        let admin = try await NativeAPI.request(base: base, token: "", timeout: 1000, path: "/auth/login", body: ["account": "admin", "password": "1234"], session: session)
         let adminToken = admin["token"] as! String
-        _ = try await NativeAPI.request(base: base, token: adminToken, timeout: 1000, path: "/shop-orders/" + order.id + "/actions", body: ["action": "deliver", "expected_version": order.version, "text": "Fixture delivery"], key: UUID().uuidString)
+        _ = try await NativeAPI.request(base: base, token: adminToken, timeout: 1000, path: "/shop-orders/" + order.id + "/actions", body: ["action": "deliver", "expected_version": order.version, "text": "Fixture delivery"], key: UUID().uuidString, session: session)
         await store.refresh()
         order = store.orders.first(where: { $0.id == order.id })!
         try await store.write("/shop-orders/" + order.id + "/actions", body: ["action": "accept", "expected_version": order.version])
@@ -80,6 +109,13 @@ import Foundation
         let identity = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
         let email = "native-" + identity + "@example.test"
         let username = "native_" + identity
+        let policy = await store.authenticationPolicy()
+        precondition(policy.emailVerificationRequired)
+        precondition(policy.passwordMinimum == 8 && !policy.acceptsPassword("abcd"))
+        let usernameOnly = "native_noemail_" + identity
+        try await store.completeAccount(["username": usernameOnly, "password": "FixturePassword1!", "confirm_password": "FixturePassword1!"], reset: false)
+        try await store.login(["account": usernameOnly, "password": "FixturePassword1!"])
+        precondition(store.user?.username == usernameOnly && (store.user?.email ?? "").isEmpty)
         let code = try await store.authEmailCode(email: email, purpose: "register")
         try await store.completeAccount(["email": email, "code": code["demo_code"] as! String, "username": username, "password": "FixturePassword1!", "confirm_password": "FixturePassword1!"], reset: false)
         try await store.login(["account": email, "password": "FixturePassword1!"])
@@ -93,7 +129,7 @@ import Foundation
         } catch {
             precondition(store.user == nil)
         }
-        try store.saveConnection("http://127.0.0.1:1/api/v1", milliseconds: 1000)
+        try store.saveConnection("https://127.0.0.1:1/api/v1", milliseconds: 1000)
         try await store.login(["account": "customer", "password": "demo-customer"])
         try await store.write("/shop-orders", body: ["product_id": store.products.first!.id, "product_version": 1])
         precondition(store.orders.first!.id.hasPrefix("demo-") && !store.online)
@@ -108,6 +144,11 @@ import Foundation
         try await store.login(["account": "customer", "password": "demo-customer"])
         precondition(store.user?.id == offlineUID && store.user?.avatar_url == gif && store.user?.mood == freeMood)
         precondition(store.user?.email == freeEmail && store.user?.phone == freePhone)
+        for username in ["local_noemail_one", "local_noemail_two"] {
+            try await store.completeAccount(["username": username, "password": "LocalPassword1!", "confirm_password": "LocalPassword1!"], reset: false)
+            try await store.login(["account": username, "password": "LocalPassword1!"])
+            precondition(store.user?.username == username && store.user?.email == nil)
+        }
         let offlineCode = try await store.authEmailCode(email: "local-fixture@example.test", purpose: "register")
         try await store.completeAccount(["email": "local-fixture@example.test", "code": offlineCode["demo_code"] as! String, "username": "local_fixture", "password": "LocalPassword1!", "confirm_password": "LocalPassword1!"], reset: false)
         try await store.login(["account": "local_fixture", "password": "LocalPassword1!"])
@@ -116,7 +157,7 @@ import Foundation
         precondition(store.user == nil)
         try await store.login(["account": "local-fixture@example.test", "password": "LocalPassword2!"])
         precondition(store.user?.username == "local_fixture")
-        store.api = "http://192.0.2.1:1/api/v1"
+        store.api = "https://192.0.2.1:1/api/v1"
         await store.refreshDemoMode()
         precondition(!store.demoAvailable && store.demoCredentials.isEmpty)
         do {
@@ -125,6 +166,6 @@ import Foundation
         } catch {
             precondition(store.user == nil)
         }
-        print("PASS Swift native store: live buy/pay/deliver/accept/review; raw profile email/phone/mood, immutable UID, GIF bytes, partial update and relogin; isolated offline profiles; live/offline register/reset/login; 401 rejection and remote demo gate")
+        print("PASS Swift native store: live buy/pay/deliver/accept/review; raw profile email/phone/mood, immutable UID, GIF bytes, partial update and relogin; isolated offline profiles; live/offline username-only and verified-email registrations, reset/login; 401 rejection and remote demo gate")
     }
 }

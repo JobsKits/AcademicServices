@@ -470,7 +470,7 @@ class ShopWindow(QMainWindow):
         elif value:
             address = urljoin(self.repo.client.base + "/", value)
             parsed = urlsplit(address)
-            if parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")):
+            if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
                 request = QNetworkRequest(QUrl(address))
                 request.setTransferTimeout(2500)
                 reply = self.network.get(request)

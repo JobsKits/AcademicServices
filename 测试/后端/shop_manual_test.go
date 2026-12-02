@@ -2,6 +2,7 @@
 package platform
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -80,6 +81,12 @@ func TestJointDebugUsesSyntheticPaymentAndScopedJobsIMCA(t *testing.T) {
 			}
 		})
 	}
+	t.Run("reject plaintext loopback JobsIM", func(t *testing.T) {
+		t.Setenv("JOBS_IM_BASE_URL", "http://127.0.0.1:18737")
+		if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "JOBS_IM_BASE_URL requires HTTPS") {
+			t.Fatalf("plaintext JobsIM was accepted: %v", err)
+		}
+	})
 	t.Setenv("LISTEN_ADDR", "192.168.1.8:18736")
 	t.Setenv("LAN_DEBUG_HTTPS", "1")
 	c, err = LoadConfig()
@@ -91,7 +98,7 @@ func TestJointDebugUsesSyntheticPaymentAndScopedJobsIMCA(t *testing.T) {
 func TestIsolatedDemoDoesNotExposeManualOrdersOrJobsIM(t *testing.T) {
 	e, manualOrder, _ := testManualShopOrder(t, "editing-polish")
 	server := httptest.NewServer(NewAPI(e, Config{
-		Environment: "test", DemoMode: true, JobsIMBaseURL: "http://127.0.0.1:1234",
+		Environment: "test", DemoMode: true, JobsIMBaseURL: "https://127.0.0.1:1234",
 		JobsIMHostToken: testJobsIMHostToken, CustomerPassword: "demo-customer",
 	}))
 	defer server.Close()
@@ -119,7 +126,7 @@ func TestIsolatedDemoDoesNotExposeManualOrdersOrJobsIM(t *testing.T) {
 func testShopProofBridge(t *testing.T) (*JobsIMBridge, *atomic.Int32) {
 	t.Helper()
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		var request jobsIMChatRequest
 		err := json.NewDecoder(r.Body).Decode(&request)
@@ -133,7 +140,15 @@ func testShopProofBridge(t *testing.T) (*JobsIMBridge, *atomic.Int32) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
-	return newJobsIMBridge(server.URL, testJobsIMHostToken), &requests
+	bridge := newJobsIMBridge(server.URL, testJobsIMHostToken)
+	bridge.trustDebugCA(jobsIMFixtureRoots(server))
+	return bridge, &requests
+}
+
+func jobsIMFixtureRoots(server *httptest.Server) *x509.CertPool {
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	return roots
 }
 
 func testManualShopOrder(t *testing.T, productID string) (*Engine, *ShopOrder, *atomic.Int32) {
@@ -280,7 +295,7 @@ func TestManualCourseRequiresSeparateTrialAndFormalReceipts(t *testing.T) {
 
 func TestManualShopHTTPRelayAndQR(t *testing.T) {
 	var sendCount atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/JobsIMHostChat.js" {
 			w.Header().Set("Content-Type", "text/javascript")
 			_, _ = io.WriteString(w, "export const fixture = true;")
@@ -310,7 +325,8 @@ func TestManualShopHTTPRelayAndQR(t *testing.T) {
 	defer upstream.Close()
 	server := httptest.NewServer(NewAPI(NewEngine(NewMemoryStore()), Config{
 		Environment: "test", PaymentMode: "manual", JobsIMBaseURL: upstream.URL,
-		JobsIMHostToken: testJobsIMHostToken, CustomerPassword: "demo-customer", AdminPassword: "demo-admin-change-me",
+		JobsIMDebugRoots: jobsIMFixtureRoots(upstream),
+		JobsIMHostToken:  testJobsIMHostToken, CustomerPassword: "demo-customer", AdminPassword: "demo-admin-change-me",
 	}))
 	defer server.Close()
 	status, config := request(t, server, http.MethodGet, "/api/v1/shop-config", "", "", nil)

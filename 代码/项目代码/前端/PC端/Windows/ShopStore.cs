@@ -15,7 +15,16 @@ sealed class ApiException(int status, string message, bool transport = false) : 
 
 sealed class ShopStore
 {
-    public string Language = "zh", Theme = "system", Api = "http://127.0.0.1:8080/api/v1";
+    public readonly record struct AuthPolicy(bool EmailVerificationRequired, bool DebugMode)
+    {
+        public int PasswordMinimum => DebugMode ? 4 : 8;
+
+        public bool AcceptsPassword(string password) =>
+            password.EnumerateRunes().Count() >= PasswordMinimum && Encoding.UTF8.GetByteCount(password) <= 512;
+    }
+
+    private const string DefaultEndpoint = "https://127.0.0.1:8080/api/v1";
+    public string Language = "zh", Theme = "system", Api = DefaultEndpoint;
     public int Timeout = 2500;
     public JsonArray Products = [], Orders = [];
     public JsonArray? Banners;
@@ -43,6 +52,22 @@ sealed class ShopStore
     public static bool B(JsonNode? node, string key) => node?[key]?.GetValue<bool>() ?? false;
     public static string Money(JsonNode? product, string key = "price_minor") => "¥" + (N(product,key)/100m).ToString("0.00");
     public string T(string key) => strings[Language]?[key]?.ToString() ?? strings["zh"]?[key]?.ToString() ?? key;
+    private static bool IsLoopback(Uri uri) =>
+        uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+        IPAddress.TryParse(uri.Host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address);
+
+    public static bool IsHttps(Uri uri) =>
+        uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Length > 0 && uri.UserInfo.Length == 0;
+
+    private static string? Endpoint(string value, bool migrateLoopback = false)
+    {
+        if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) ||
+            uri.Host.Length == 0 || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0) return null;
+        if (migrateLoopback && uri.Scheme == Uri.UriSchemeHttp && IsLoopback(uri))
+            uri = new UriBuilder(uri) { Scheme = Uri.UriSchemeHttps, Port = uri.IsDefaultPort ? -1 : uri.Port }.Uri;
+        return IsHttps(uri) ? uri.ToString().TrimEnd('/') : null;
+    }
+
     public ShopStore(HttpMessageHandler? handler=null)
     {
         http=new HttpClient(handler??new HttpClientHandler{AllowAutoRedirect=false});
@@ -55,27 +80,35 @@ sealed class ShopStore
             var config = JsonNode.Parse(File.ReadAllText(preferencePath));
             Language = Languages.ContainsKey(S(config,"language")) ? S(config,"language") : "zh";
             Theme = S(config,"theme") is "light" or "dark" ? S(config,"theme") : "system";
-            if (Uri.TryCreate(S(config,"api"),UriKind.Absolute,out var uri) && uri.Scheme is "http" or "https") Api = uri.ToString().TrimEnd('/');
+            var savedEndpoint = S(config, "api");
+            Api = Endpoint(savedEndpoint, migrateLoopback: true) ?? DefaultEndpoint;
             Timeout = Math.Clamp(N(config,"timeout"),500,10000);
+            if (config is JsonObject preferences && savedEndpoint.Length > 0 && savedEndpoint != Api)
+            {
+                preferences["api"] = Api;
+                File.WriteAllText(preferencePath, preferences.ToJsonString());
+            }
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { }
     }
     public void Save(string language, string theme, string api, int timeout)
     {
-        if (!Uri.TryCreate(api,UriKind.Absolute,out var uri) || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0) throw new ApiException(422,T("invalidLink"));
-        if (Api != api) { Logout(); Online=false; Banners=null; Products=[]; DemoAvailable=false;knownProduction=false;demoEndpoint=""; }
-        Language=language; Theme=theme; Api=api.TrimEnd('/'); Timeout=Math.Clamp(timeout,500,10000);
+        var endpoint = Endpoint(api) ?? throw new ApiException(422, T("invalidLink"));
+        if (Api != endpoint) { Logout(); Online=false; Banners=null; Products=[]; DemoAvailable=false;knownProduction=false;demoEndpoint=""; }
+        Language=language; Theme=theme; Api=endpoint; Timeout=Math.Clamp(timeout,500,10000);
         Directory.CreateDirectory(Path.GetDirectoryName(preferencePath)!);
         File.WriteAllText(preferencePath, new JsonObject { ["language"]=Language,["theme"]=Theme,["api"]=Api,["timeout"]=Timeout }.ToJsonString());
     }
     public async Task<JsonObject> Request(string path, JsonObject? body=null, string? key=null, string? method=null)
     {
+        var endpoint = Endpoint(Api) ?? throw new ApiException(422, T("invalidLink"));
         long requestEpoch=epoch;
-        using var request = new HttpRequestMessage(method is null ? (body is null ? HttpMethod.Get : HttpMethod.Post) : new HttpMethod(method),Api+path);
+        using var request = new HttpRequestMessage(method is null ? (body is null ? HttpMethod.Get : HttpMethod.Post) : new HttpMethod(method),endpoint+path);
         if (token.Length>0) request.Headers.Authorization = new("Bearer",token);
         if (key!=null) request.Headers.Add("Idempotency-Key",key);
         if (body!=null) request.Content=new StringContent(body.ToJsonString(),Encoding.UTF8,"application/json");
-        using var timeout = new CancellationTokenSource(Timeout);
+        int requestTimeout = path == "/auth/email-code" ? Math.Max(Timeout, 15_000) : Timeout;
+        using var timeout = new CancellationTokenSource(requestTimeout);
         try
         {
             using var response = await http.SendAsync(request,timeout.Token);
@@ -101,6 +134,32 @@ sealed class ShopStore
             throw new ApiException(0,T("updateFailed"),true);
         }
     }
+
+    public async Task<byte[]> LoadImage(Uri uri)
+    {
+        if (!IsHttps(uri)) throw new ApiException(422, T("invalidLink"));
+        using var timeout = new CancellationTokenSource(Timeout);
+        using var response = await http.GetAsync(uri, timeout.Token);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsByteArrayAsync(timeout.Token);
+    }
+
+    public async Task<AuthPolicy> AuthenticationPolicy()
+    {
+        try
+        {
+            var config=await Request("/auth/config");
+            bool emailVerificationRequired = config["registration_email_verification_required"] is not JsonValue mode ||
+                                             !mode.TryGetValue<bool>(out var required) || required;
+            bool debugMode = config["debug_mode"] is JsonValue debug && debug.TryGetValue<bool>(out var enabled) && enabled;
+            return new(emailVerificationRequired, debugMode);
+        }
+        catch(ApiException)
+        {
+            return new(true, false);
+        }
+    }
+
     public async Task<JsonObject> Authentication(string path,JsonObject body)
     {
         try{return await Request(path,body);}
@@ -112,7 +171,7 @@ sealed class ShopStore
         if(demoEndpoint!=Api){demoEndpoint=Api;knownProduction=false;demoAuth.Reset();}
         long captured=epoch;
         DemoAvailable=false;
-        if(!Uri.TryCreate(Api,UriKind.Absolute,out var uri) || !(uri.Host.Equals("localhost",StringComparison.OrdinalIgnoreCase) || IPAddress.TryParse(uri.Host.Trim('[',']'),out var ip)&&IPAddress.IsLoopback(ip)))
+        if(!Uri.TryCreate(Api,UriKind.Absolute,out var uri) || !IsHttps(uri) || !IsLoopback(uri))
         {if(!Online && User==null)Products=[];return;}
         try
         {

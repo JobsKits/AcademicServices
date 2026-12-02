@@ -52,7 +52,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('注册与邮件'));
     await tester.pumpAndSettle();
-    final verification = find.widgetWithText(SwitchListTile, '注册必须验证邮箱');
+    final verification = find.widgetWithText(SwitchListTile, '注册时验证已填写的邮箱');
     expect(tester.widget<SwitchListTile>(verification).value, isTrue);
     expect(find.text('邮件服务未配置'), findsOneWidget);
     await tester.tap(verification);

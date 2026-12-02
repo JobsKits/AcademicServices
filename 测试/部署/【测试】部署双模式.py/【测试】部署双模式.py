@@ -1,5 +1,6 @@
 """Deployment lifecycle checks: fake tools, a disposable loopback service, and a real PTY."""
 from pathlib import Path
+import http.client
 import json
 import os
 import pty
@@ -19,6 +20,7 @@ import urllib.request
 ROOT = next(parent for parent in Path(__file__).resolve().parents if (parent / '代码').is_dir() and (parent / '测试').is_dir())
 DEPLOY = ROOT / '部署'
 MAC_ENTRY = Path('MacOS/【MacOS】部署.command/【MacOS】部署.command')
+MAC_SHORTCUT = Path('MacOS/【MacOS】双击部署（快捷入口）.command')
 
 
 class ModeTests(unittest.TestCase):
@@ -58,6 +60,14 @@ print(os.environ.get('FIXTURE_WIFI_ADDRESS', '192.168.77.42'))
         self.write_tool('curl', """
 import os, sys, urllib.parse
 args = sys.argv[1:]
+if args and args[-1] == 'https://proxy.example.test/healthz':
+    expected = ['--disable', '--proto', '=https', '--fail', '--silent',
+                '--output', '/dev/null', '--max-time', '2', '--write-out', '%{http_code}', args[-1]]
+    assert args == expected, args
+    if os.environ.get('PROXY_CHECK_FAILED') == '1':
+        sys.exit(60)
+    print('200', end='')
+    sys.exit(0)
 public_health = {'https://academic-fixture.trycloudflare.com/healthz',
                  'https://fixture-changed.trycloudflare.com/healthz'}
 if args and args[-1] in public_health:
@@ -142,6 +152,8 @@ def openssl(*arguments):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 if sys.argv[1:2] == ['-prepare-debug-tls']:
+    if '-deployment-origin-tls' in sys.argv:
+        with open(os.environ['CALLS'], 'a') as f: f.write('server-origin-tls\\n')
     session = pathlib.Path(sys.argv[2])
     root = pathlib.Path(sys.argv[sys.argv.index('-local-ca-dir') + 1])
     session.mkdir(mode=0o700)
@@ -252,26 +264,36 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
         target.write_text('#!' + self.python_bin + '\n' + source)
         target.chmod(0o755)
 
-    def start(self, mode='local', *, controlling_terminal=False, terminal_parent=False, initial_input=b'\n\n\n', standalone=True, **changes):
+    def start(self, mode='local', *, controlling_terminal=False, terminal_parent=False,
+              initial_input=b'\n\n\n', standalone=True, reuse_terminal_style=False,
+              relative_entry=False, shortcut=False, **changes):
         master, slave = pty.openpty()
         self.master = master
         env = {**self.env, 'FZF_OUT': mode, **changes}
-        command = ['zsh', str(self.deploy_root / MAC_ENTRY)]
+        entry = self.deploy_root / (MAC_SHORTCUT if shortcut else MAC_ENTRY)
+        cwd = self.deploy_root.parent if relative_entry else Path('/')
+        if relative_entry:
+            entry = entry.relative_to(cwd)
+        command = ['/bin/zsh', str(entry)]
         if standalone:
             command.append('--standalone')
         if controlling_terminal:
-            command = [sys.executable, '-c',
-                       'import fcntl, os, sys, termios; '
-                       'fcntl.ioctl(0, termios.TIOCSCTTY, 0); '
-                       'os.tcsetpgrp(0, os.getpgrp()); '
-                       'os.execvp(sys.argv[1], sys.argv[1:])', *command]
+            setup = ('import fcntl, os, sys, termios; '
+                     'fcntl.ioctl(0, termios.TIOCSCTTY, 0); '
+                     'os.tcsetpgrp(0, os.getpgrp()); ')
+            if reuse_terminal_style:
+                # PTY has no renderer to answer OSC foreground/background queries.
+                env.pop('NO_COLOR', None)
+                setup += ("os.environ['JOBS_TERMINAL_STYLE_OWNER'] = str(os.getpid()); "
+                          "os.environ['JOBS_TERMINAL_STYLE_TTY'] = os.ttyname(0); ")
+            command = [sys.executable, '-c', setup + 'os.execvp(sys.argv[1], sys.argv[1:])', *command]
         if terminal_parent:
             command = [sys.executable, '-c',
                        'import subprocess, sys; '
                        'child = subprocess.Popen(sys.argv[1:]); '
                        'sys.exit(child.wait())', *command]
         self.process = subprocess.Popen(command,
-                                        stdin=slave, stdout=slave, stderr=slave, cwd='/', env=env,
+                                        stdin=slave, stdout=slave, stderr=slave, cwd=cwd, env=env,
                                         start_new_session=True)
         os.close(slave)
         os.write(master, initial_input)
@@ -347,9 +369,12 @@ print('\\t'.join([name,os_name,arch,version,'fixture','a'*64,'https://go.dev/dl/
             guard_pid = int(pid_file.read_text().strip())
             current = subprocess.run(['ps', '-p', str(guard_pid), '-o', 'lstart=', '-o', 'args='],
                                      capture_output=True, text=True).stdout
+            stable = subprocess.run(['/bin/ps', '-ww', '-p', str(guard_pid), '-o', 'lstart=', '-o', 'args='],
+                                    env={**os.environ, 'LC_ALL': 'en_US.UTF-8', 'TZ': 'UTC'},
+                                    capture_output=True, text=True).stdout
             is_fixture = (str(self.deploy_root / MAC_ENTRY) in current or
-                          str((self.deploy_root / MAC_ENTRY).resolve()) in current)
-            if current == identity_file.read_text() and is_fixture:
+                          str((self.deploy_root / MAC_ENTRY).resolve()) in stable)
+            if identity_file.read_text() in (current, 'v2 ' + stable) and is_fixture:
                 try: os.kill(guard_pid, signal.SIGTERM)
                 except ProcessLookupError: pass
         for _, master in self.sessions:
@@ -526,7 +551,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
                 self.close_master(); self.process = None; self.output = ''
 
     def test_03_local_health_then_url_and_interrupt_cleanup(self):
-        self.start(NO_COLOR='')
+        self.start(controlling_terminal=True, reuse_terminal_style=True)
         self.read_until('地址已生成不等于公网验收')
         notice = '关闭此运行终端，服务将结束'
         self.assertEqual(self.output.count(notice), 2, self.output)
@@ -600,8 +625,57 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         self.assert_children_stopped()
 
     def test_09_server_mode_never_starts_tunnel(self):
-        self.start('server'); self.read_until('启动｜监听')
-        self.assertNotIn('关闭此运行终端，服务将结束', self.output)
+        self.start('server')
+        base = f'https://127.0.0.1:{self.port}'
+        self.read_until(base + '/admin/')
+        self.assertIn(base + '/client/', self.output)
+        self.assertNotIn(f'http://127.0.0.1:{self.port}/', self.output)
+        self.assert_health()
+        plain = http.client.HTTPConnection('127.0.0.1', self.port, timeout=2)
+        try:
+            with self.assertRaises((OSError, http.client.HTTPException)):
+                plain.request('GET', '/healthz')
+                plain.getresponse()
+        finally:
+            plain.close()
+        self.assertNotIn('tunnel:', self.calls.read_text())
+        os.killpg(self.process.pid, signal.SIGINT)
+        self.read_until(timeout=8)
+        self.assert_children_stopped()
+
+    def test_server_proxy_publishes_only_verified_https(self):
+        base = 'https://proxy.example.test'
+        self.start('server', PUBLIC_BASE_URL=base)
+        self.read_until(base + '/admin/')
+        self.assertIn(base + '/client/', self.output)
+        self.assertNotIn(f'http://127.0.0.1:{self.port}/', self.output)
+        ca = self.root / '.runtime/local-https-ca/root-ca.pem'
+        self.assertTrue(ca.is_file())
+        self.assertIn('server-origin-tls', self.calls.read_text())
+        self.assertIn(f'反向代理信任的公开 CA｜{ca.resolve()}', self.output)
+        self.assertIn(f'反向代理 HTTPS 回源｜https://127.0.0.1:{self.port}', self.output)
+        self.assert_health()
+        plain = http.client.HTTPConnection('127.0.0.1', self.port, timeout=2)
+        try:
+            with self.assertRaises((OSError, http.client.HTTPException)):
+                plain.request('GET', '/healthz')
+                plain.getresponse()
+        finally:
+            plain.close()
+        self.assertNotIn('tunnel:', self.calls.read_text())
+        os.killpg(self.process.pid, signal.SIGINT)
+        self.read_until(timeout=8)
+        self.assert_children_stopped()
+
+    def test_server_proxy_suppresses_unverified_public_url(self):
+        base = 'https://proxy.example.test'
+        self.start('server', PUBLIC_BASE_URL=base, PROXY_CHECK_FAILED='1')
+        self.read_until('公网 HTTPS 尚未通过证书与健康检查')
+        self.assertNotIn(base, self.output)
+        self.assertIn(f'反向代理 HTTPS 回源｜https://127.0.0.1:{self.port}', self.output)
+        self.assert_health()
+        self.assertNotIn(f'http://127.0.0.1:{self.port}/', self.output)
+        self.assertIn('server:', self.calls.read_text())
         self.assertNotIn('tunnel:', self.calls.read_text())
         os.killpg(self.process.pid, signal.SIGINT)
         self.read_until(timeout=8)
@@ -631,7 +705,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
 
     def test_private_loopback_has_no_qr_and_shows_timed_progress(self):
         self.start('private', BACKEND_BUILD_DELAY='6')
-        self.read_until('仅本机／模拟器｜API_BASE_URL')
+        self.read_until('系统尚未验证本地 HTTPS 证书')
         self.assertIn('编译阶段｜后端｜进行中，已用', self.output)
         self.assertIn('编译阶段｜后端｜完成，用时', self.output)
         self.assertIn(f'https://127.0.0.1:{self.port}/client/', self.output)
@@ -639,6 +713,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         self.assertIn(f'https://127.0.0.1:{self.port}/api/v1', self.output)
         self.assertNotIn('cloudflared', self.calls.read_text())
         self.assertNotIn('二维码工具', self.output)
+        self.assertNotIn('server-origin-tls', self.calls.read_text())
         self.assertFalse(list((self.root / '.runtime').glob('access-qr.*')))
         self.assert_health()
         os.kill(self.process.pid, signal.SIGINT)
@@ -778,6 +853,59 @@ wait "$child_pid" || [ "$?" -eq 17 ]
         self.assertEqual(config_before, (self.root / '.runtime/config.env').read_bytes())
         self.assertEqual(previous_root, trust_root.read_bytes())
         self.assertEqual(marker.read_text(), 'retained business data')
+        self.assert_health()
+        os.kill(self.process.pid, signal.SIGINT)
+        self.read_until(timeout=10)
+        self.assert_children_stopped()
+
+    # 在真实 PTY 中交接旧相对路径部署，再验证新版跨语言及跨时区重启。
+    def test_restart_across_terminal_locales_with_legacy_relative_owner(self):
+        entry = self.deploy_root / MAC_ENTRY
+        source = entry.read_text()
+        canonicalization = '''  local entry
+  entry="$(cd "$(dirname -- "$SCRIPT_ENTRY")" && pwd -P)/$(basename -- "$SCRIPT_ENTRY")" || return 1
+  if [ "$SCRIPT_ENTRY" != "$entry" ]; then exec /bin/zsh "$entry" "$@"; fi
+'''
+        self.assertIn(canonicalization, source)
+        legacy = source.replace(canonicalization, '', 1)
+        legacy = legacy.removesuffix('main "$@"\n')
+        # 原版登记继承启动终端的 locale，并保留原始相对 argv。
+        legacy += '''lc_identity() { /bin/ps -p "$1" -o lstart= -o args= 2>/dev/null; }
+main "$@"
+'''
+        entry.write_text(legacy)
+        self.env.pop('TZ', None)
+        self.start(relative_entry=True, LC_ALL='C.UTF-8', NO_COLOR='1')
+        self.read_until('地址已生成不等于公网验收')
+        previous = self.process
+        previous_children = self.child_pids()
+        lock = self.root / '.deployment-state/operation-lock'
+        recorded = (lock / 'identity').read_text()
+        self.assertFalse(recorded.startswith('v2 '), recorded)
+        self.assertIn(f' /bin/zsh 部署/{MAC_ENTRY} --standalone', recorded)
+        self.assertNotIn(str(entry), recorded)
+        self.assert_health()
+
+        replacement = entry.with_suffix('.next')
+        replacement.write_text(source)
+        replacement.chmod(entry.stat().st_mode & 0o777)
+        replacement.replace(entry)
+        self.output = ''
+        self.start(shortcut=True, LC_ALL='zh_CN.UTF-8', TZ='America/Los_Angeles', NO_COLOR='1')
+        self.read_until('地址已生成不等于公网验收', timeout=45)
+        previous.wait(timeout=10)
+        self.assertIn(f'正在停止上轮部署（PID {previous.pid}）', self.output)
+        self.wait_until(lambda: all(not self.process_running(pid) for pid in previous_children),
+                        'Previous service and tunnel must exit before the new deployment resumes')
+        self.assert_health()
+
+        previous = self.process
+        self.assertTrue((lock / 'identity').read_text().startswith('v2 '))
+        self.output = ''
+        self.start(relative_entry=True, LC_ALL='C', TZ='Pacific/Auckland', NO_COLOR='1')
+        self.read_until('地址已生成不等于公网验收', timeout=45)
+        previous.wait(timeout=10)
+        self.assertIn(f'正在停止上轮部署（PID {previous.pid}）', self.output)
         self.assert_health()
         os.kill(self.process.pid, signal.SIGINT)
         self.read_until(timeout=10)

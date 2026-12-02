@@ -38,7 +38,7 @@ MacOS 正常入口在确认后手输或拖入独立 JobsIM 项目根目录。路
 
 从对应系统文件夹直接双击标有“快捷入口”的文件。下表路径以各自系统文件夹为基准；快捷入口只调用包内唯一部署实现，复用自述、确认和部署流程，不另存一套逻辑。命令行仍可直接运行规范实现。
 
-MacOS 双项目调试和各系统的「本地部署」默认提供回环 HTTPS。手机和部署主机同一 Wi-Fi 时，选择真机模式并确认本机私网地址，按终端实际输出打开手机用户端或配置 Flutter。自动公网穿透使用通过证书校验的回环 HTTPS 源站。服务器／线上模式的正式 TLS 由部署方配置。[MacOS 双项目操作](./MacOS/README.md#jobsim-deployment-modes) · [本地调试证书](#debug-https)
+MacOS 双项目调试和各系统的「本地部署」默认提供回环 HTTPS。手机和部署主机同一 Wi-Fi 时，选择真机模式并确认本机私网地址，按终端实际输出打开手机用户端或配置 Flutter。自动公网穿透及服务器／线上反向代理都使用通过证书校验的 HTTPS 源站。[MacOS 双项目操作](./MacOS/README.md#jobsim-deployment-modes) · [本地调试证书](#debug-https)
 
 编译版本解析器、后端及本轮需要的二维码工具时，终端会显示阶段、已用时间和结束结果。失败看本轮日志，按 Ctrl+C 停止本轮构建和部署。
 
@@ -100,7 +100,9 @@ MacOS 与 Windows 快捷文件保留参数及退出码。Windows 快捷 CMD 直�
 
 项目官网按需交付。本项目当前省略官网，因此部署成功后通过菜单按需打开买方 Web 和管理后台。
 
-局域网调试可选择打开本轮公开 CA，核对终端上的 SHA-256 后在访问设备的证书管理界面信任。直接复制调试 URL 仍要求访问设备已信任该 CA。服务器和公网临时入口使用实际配置的地址，菜单打开前会检查服务可达。
+本机及局域网调试的菜单可打开本轮公开 CA。若 Chrome 将 `https://` 划线并提示连接不私密，先核对终端打印的 SHA-256 指纹，再按授权在所用浏览器或系统的信任界面处理。系统健康检查与 Chrome 独立配置的信任可能不同。浏览器已单独配置信任时，可以直接选择页面。公网入口在打开前按系统信任检查实际地址。[Chrome 受限 CA 信任](https://chromeenterprise.google/intl/zh_cn/policies/ca-certificates-with-constraints/)
+
+在当前 Chrome 配置中限定本项目 CA 的回环信任时，访问 `chrome://certificate-manager/`，在「自定义 → 由您安装」找到已核对指纹的证书，把名称约束设为 `localhost`，IP 范围设为 `127.0.0.1/32` 和 `::1/128`。Chrome 会在选择「可信」时立即应用信任，手动导入前需要确认这一步与随后保存约束的范围。撤销时在同一页面删除项目证书。此设置适用于回环证书，同网设备按照实际私网证书另行处理。[Chrome 证书验证说明](https://chromium.googlesource.com/chromium/src/+/main/net/data/ssl/chrome_root_store/faq.md)
 
 - 首次自述回车继续；其它字符取消。没有可交互输入会停止，不把EOF当确认。
 
@@ -112,9 +114,54 @@ MacOS 与 Windows 快捷文件保留参数及退出码。Windows 快捷 CMD 直�
 
 - 构建到临时二进制，成功后替换程序。前台启动、显示日志路径，按 `Ctrl+C` 停止。再次运行保留配置与数据，不清理业务目录。
 
-- 发信使用启动进程提供的 `SMTP_HOST`、`SMTP_FROM`、`SMTP_TLS_MODE`，有认证要求时同时提供 `SMTP_USERNAME`、`SMTP_PASSWORD`。端口可由 `SMTP_PORT` 覆盖，STARTTLS 默认 587，隐式 TLS 默认 465。MacOS／Windows 联合调试默认隔离邮件，使用单独调试邮件服务时可在同一启动进程设置 `ACADEMIC_DEBUG_SMTP=1`。注册邮箱验证在管理端「设置 → 注册与邮件」配置，默认启用。[后端邮件配置与接口](<../代码/项目代码/后端/后端代码/README.md#run>)
-
 首次下载需HTTPS访问Go官方与模块源。依赖拉取默认采用goproxy.cn镜像，失败回退proxy.golang.org及direct；只影响脚本当前进程的GOPROXY，不修改系统网络代理或全局Go配置。可在启动前提供GOPROXY，或在配置文件中添加同名键。来源在构建前脱敏打印，go.sum固定依赖摘要。[工具链清单](./toolchains.json)保留2026-10-30核对的Bootstrap记录和归档摘要，旧版本不是最终上限；运行态每次采用官方最新稳定SDK／工具，业务库仅报告、独立回归后更新，详见[依赖版本流程](#latest-dependencies)。
+
+### 2.2、<span id="server-https">服务器与线上模式 HTTPS</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+
+- `LISTEN_ADDR` 默认 `127.0.0.1:8080`。服务器和线上模式使用同机回环地址及原配置端口，支持 `127.0.0.1`、`localhost` 和 `[::1]`。
+- 源站始终由项目 CA 签发并使用 HTTPS。服务器／线上源站证书最多有效 90 天，调试会话证书最多 24 小时，均受根证书有效期限制。证书到期前重新启动相应部署入口签发新证书。根证书续期后，代理需更新它所信任的公开 PEM。浏览器按[证书信任](#debug-https)操作，手机同网调试用独立真机模式。
+- 公网入口在同机反向代理终止正式 TLS，再使用 HTTPS 连接回环源站。将公网 HTTPS 地址写入私有 `.runtime/config.env` 的 `PUBLIC_BASE_URL`。代理按终端打印的源站地址回源，校验项目公开 `root-ca.pem` 及源站名称，保留公开请求的 `Host`。使用代理可读取的公开 PEM 副本即可，项目 CA 私钥留在受控目录。
+- 脚本先用项目 CA 验证回环源站，配置公网地址时再用系统信任验证公开证书及 `/healthz`。两次通过后才显示公网链接及二维码。公网检查失败时保留本机 HTTPS 源站供排查。
+
+同机 [**Caddy**](https://caddyserver.com/) 示例。填写公网证书和私钥路径，按部署终端显示的值设置源站端口和公开 CA 路径。全局选项须与当前 Caddy 配置合并。[Caddy HTTPS 回源配置](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#https)
+
+```caddyfile
+{
+    auto_https disable_redirects
+}
+
+shop.example.com {
+    tls /path/to/public-cert.pem /path/to/public-key.pem
+    reverse_proxy https://127.0.0.1:8080 {
+        header_up Host {hostport}
+        transport http {
+            tls_trust_pool file /path/to/academic-origin-ca.pem
+        }
+    }
+}
+```
+
+### 2.3、<span id="email-verification">邮箱验证码</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+
+注册邮箱可留空。用户填写邮箱时，默认须用收到的验证码确认。已绑定邮箱的账户可以通过该邮箱找回密码。
+
+1. 准备支持 SMTP 的发件服务，取得服务器主机、授权发件地址和该服务要求的凭据。部署主机需能连接 SMTP 出站端口并信任服务证书。
+2. 在后端私有 `../代码/项目代码/后端/后端代码/.runtime/config.env` 填入以下键值，再重新启动对应系统的部署入口。首次部署生成的文件中已有注释模板，已有配置可以直接追加这些键。配置文件每行写 `键=值`，值原样读取，无需加引号。也可从启动进程提供同名环境变量。同名配置文件值优先。请保留配置文件原有访问权限。
+
+   ```dotenv
+   SMTP_HOST=smtp.example.com
+   SMTP_FROM=mailer@example.com
+   SMTP_TLS_MODE=starttls
+   SMTP_PORT=
+   SMTP_USERNAME=
+   SMTP_PASSWORD=
+   ```
+
+   `SMTP_HOST` 只写主机名或 IP。端口留空时，`starttls` 使用 587，`implicit` 使用 465。服务要求认证时同时填写用户名和服务商提供的 SMTP 密码或授权码。MacOS／Windows 联合调试使用单独的测试 SMTP，通过启动环境传入上述参数并设置 `ACADEMIC_DEBUG_SMTP=1`。
+
+3. 在管理端「设置 → 注册与邮件」确认发信方式为 SMTP，注册邮箱验证已开启。用可访问的测试邮箱在买方注册页请求验证码，收到邮件后输入验证码完成注册。再用另一个用户名留空邮箱注册一次，确认两个流程均可用。发信方式为 SMTP 只说明参数已加载，实际收件由这次验收确认。[后端邮件配置与接口](<../代码/项目代码/后端/后端代码/README.md#run>)
+
+正式环境请求发信失败时，先核对 SMTP 主机和出站端口，再核对 TLS 模式、发件授权及 SMTP 凭据。临时 Demo 未配置 SMTP 时，可以直接在页面使用演示验证码。
 
 ## 三、<span id="section-3">命令与只读检查</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
@@ -188,6 +235,8 @@ powershell.exe -NoProfile -File .\Windows\【Windows】部署.ps1\【Windows】�
 - `--check`／`--plan`（Windows为 `-Check`／`-Plan`）只读。语法、隔离夹具与目标机器原生双击、真实数据库反部署分别验收；未使用用户真实环境进行删除测试。
 
 ### 4.3、<span id="lifecycle-protocol">内嵌生命周期与恢复协议</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+
+MacOS、Linux 和 FreeBSD 再次部署使用固定格式核验进程启动时间与完整命令行，终端语言、时区和列宽变化仍能识别同一会话。MacOS 旧相对路径启动的实例还须匹配工程目录和原会话登记。PID 复用或归属不明时停止接管。
 
 部署入口收到归零选择后立即确认，并提示接下来进行部署预检。扫描受管资源、保存原件、校验变更、封存工程内资源和项目外依赖缓存时，终端显示当前阶段、已用时间及已核对项数。再次部署的预检通过后提示准备打开归零菜单。归零菜单出现后再选择数据处理方式。跳过归零仍会进行资源预检与封存。
 
@@ -323,10 +372,10 @@ curl.exe --fail --cacert 'C:\本轮公开CA目录\root-ca.pem' 'https://127.0.0.
 
 | 手工 cpolar 隧道 | 服务器模式内部回环源站 | 对外 HTTPS |
 | --- | --- | --- |
-| `academic` | `http://127.0.0.1:8080` | 陈泉羽项目的页面、`/api/v1/`、私有文件共用一个 HTTPS 主机名 |
-| `repair` | `http://127.0.0.1:8098` | 李林哲项目整站使用另一个 HTTPS 主机名；先在其项目中启动对应后端 |
+| `academic` | `https://127.0.0.1:8080` | 在学术服务部署的私有配置中先设置 `PUBLIC_BASE_URL` 为此隧道已分配的 HTTPS 入口。页面、`/api/v1/`、私有文件共用一个 HTTPS 主机名 |
+| `repair` | 按李林哲项目自己的部署说明 | 李林哲项目整站使用另一个 HTTPS 主机名；先在其项目中启动对应后端 |
 
-两个项目各自保留原数据目录、配置和账号。不能让文件模式实例共享一个 `state.json`，不能让 Mac 与 Windows 同时写同步盘中的同一份状态。默认Quick路线分别在两个项目选择本地模式，会得到两个不同随机HTTPS地址，各窗口只管理本次后端和隧道。选择cpolar固定/临时路线时，两项目先各选服务器模式，两个后端分别健康后再开下面一个cpolar进程；只运行本项目时只启动 `academic`。
+两个项目各自保留原数据目录、配置和账号。不能让文件模式实例共享一个 `state.json`，不能让 Mac 与 Windows 同时写同步盘中的同一份状态。默认Quick路线分别在两个项目选择本地模式，会得到两个不同随机HTTPS地址，各窗口只管理本次后端和隧道。选择 cpolar 手动路线时，先确定已分配的 HTTPS 入口，并写入学术服务的 `PUBLIC_BASE_URL`。启动对应的 cpolar 隧道和两项目的服务器模式，核对各自健康响应。只运行本项目时只启动 `academic`。
 
 在工程目录之外的客户端私有目录新建 `cpolar-private.yml`。下例只有占位文本，必须把 `REPLACE_WITH_PRIVATE_TOKEN` 在本机编辑器中替换为本账户 Token；不要将真实值放入仓库、聊天、截图或命令历史。若用已有 cpolar 服务或 GUI 管理配置，先备份原文件并增量合并，保留其它隧道，不要用这个示例覆盖现有配置。
 
@@ -338,17 +387,19 @@ log_level: info
 tunnels:
   academic:
     proto: http
-    addr: 127.0.0.1:8080
+    addr: https://127.0.0.1:8080
     region: cn
     bind_tls: true
     inspect: false
   repair:
     proto: http
-    addr: 127.0.0.1:8098
+    addr: REPLACE_WITH_REPAIR_ORIGIN
     region: cn
     bind_tls: true
     inspect: false
 ```
+
+按实际配置替换 `REPLACE_WITH_REPAIR_ORIGIN`，只部署学术服务时可省略 `repair`。在 cpolar 配置中，`proto: http` 选择网页隧道类型，`addr: https://…` 使用 HTTPS 回源，`bind_tls: true` 仅发布 HTTPS。手动 `academic` 隧道应验证本机项目 CA 与源站名称。若当前客户端无法限定并校验此 CA，使用下文支持 `caPool` 的 Cloudflare 隧道。[`cpolar` 的 HTTPS 源站写法](https://svip.cpolar.com/blog/local-https-servers)
 
 保持 `Host` 原值，不增加 `host_header: localhost` 或 `-host-header=rewrite`。本工程会检查浏览器 `Origin` 与请求 `Host` 的对应关系；默认采用同源访问，`CORS_ORIGINS` 可保持空。网页、API和附件不能拆到三个随机域名；来自其它网页的访问只有确需跨域时才逐项列入可信 HTTPS 来源，不使用 `*`。
 
@@ -470,5 +521,5 @@ POSIX 再次部署时分别报告项目外缓存的扫描和清单比对结果�
 官方元数据临时网络、限流和5xx错误按原生入口现有等待／取消机制重试获取；来源、结构、正式标签、摘要异常立即停止，不无限重试校验错误，也不把旧锁伪称最新。组件及SDK子树由本次原生入口监督回收，不重复执行业务部署。新流程的隔离测试与各系统原生部署验收分别记录。
 
 <a id="🔚" href="#前言" style="font-size:17px; color:green; font-weight:bold;">我是有底线的➤点我回到首页</a>
-**扫码访问：** 地址生成后仍逐行显示完整 URL，并分别生成用户端、管理端的本地二维码。支持颜色且足够宽的终端直接显示黑白码；窄终端、非 TTY、`NO_COLOR` 或 Windows 纯文本环境，打开日志列出的 `.runtime/access-qr.*/index.html`（Windows 为 `access-qr-编号`）扫码，可保存 SVG/PNG。二维码不经过在线服务；隧道地址变化会重新生成，退出时页面标记失效。服务器可通过环境变量或 `.runtime/config.env` 的 `PUBLIC_BASE_URL=https://实际域名` 指定不含账户、查询参数或片段的基地址；未配置时仅显示明确标为“仅本机”的回环入口，手机无法访问。二维码辅助失败只告警，原 URL 与健康服务保留；产物由既有反部署清单管理。详见[二维码输出、固定依赖与使用边界](./公共组件/地址二维码/README.md)。
+**扫码访问：** 地址生成后仍逐行显示完整 URL，并分别生成用户端、管理端的本地二维码。支持颜色且足够宽的终端直接显示黑白码；窄终端、非 TTY、`NO_COLOR` 或 Windows 纯文本环境，打开日志列出的 `.runtime/access-qr.*/index.html`（Windows 为 `access-qr-编号`）扫码，可保存 SVG/PNG。二维码不经过在线服务；隧道地址变化会重新生成，退出时页面标记失效。服务器可通过环境变量或 `.runtime/config.env` 的 `PUBLIC_BASE_URL=https://实际域名` 指定不含账户、查询参数或片段的基地址；脚本验证公网证书及健康响应后才显示网址和二维码。未配置时以项目 CA 在原回环端口提供本机 HTTPS，仅部署主机可访问。二维码辅助失败只告警，原 URL 与健康服务保留，产物仍由反部署清单管理。详见[二维码输出、固定依赖与使用边界](./公共组件/地址二维码/README.md)。
 

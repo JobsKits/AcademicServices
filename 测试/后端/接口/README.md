@@ -8,7 +8,7 @@
 
 ## 🔥 <span id="前言">前言</span>
 
-`test_http.py` 编译临时Go服务，在动态回环端口、临时数据目录验证真实HTTP行为；测试不访问已运行业务实例，不安装依赖。
+`test_http.py` 编译临时 Go 服务并签发一次性证书，在动态回环端口和临时数据目录验证实际 HTTPS。测试仅信任本轮项目 CA，额外核对 Android 模拟器证书地址及明文请求被拒。
 
 ## 一、<span id="run">执行入口与覆盖</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 

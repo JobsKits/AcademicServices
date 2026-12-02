@@ -44,10 +44,9 @@ class ShopMedia extends StatelessWidget {
     }
     if (uri != null &&
         path.isNotEmpty &&
-        (uri.scheme == 'https' ||
-            (uri.hasAuthority &&
-                uri.origin == Uri.parse(baseUrl).origin &&
-                uri.scheme == 'http'))) {
+        uri.scheme == 'https' &&
+        uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty) {
       return Image.network(
         uri.toString(),
         fit: fit,

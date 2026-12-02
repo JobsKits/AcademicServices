@@ -14,7 +14,7 @@ func TestURLRoundTripAndCredentialRejection(t *testing.T) {
 	if err != nil || c.URL != original {
 		t.Fatalf("URL changed: %q %v", c.URL, err)
 	}
-	for _, raw := range []string{"https://user:pass@example.com/", "https://example.com/?token=secret", "http://0.0.0.0:8080/", "http://[::]:8080/", "javascript:alert(1)", "https://example.com/\n"} {
+	for _, raw := range []string{"https://user:pass@example.com/", "https://example.com/?token=secret", "http://example.com/", "https://0.0.0.0:8080/", "https://[::]:8080/", "javascript:alert(1)", "https://example.com/\n"} {
 		if _, err := parseCard("入口|" + raw); err == nil {
 			t.Errorf("accepted invalid or secret-bearing address")
 		}

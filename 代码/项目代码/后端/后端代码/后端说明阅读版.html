@@ -53,9 +53,13 @@
 <p><strong>后端最低机器配置：</strong> 正常部署脚本包含源码编译，准备 64 位 2 核 / vCPU、4 GiB 可用内存、20 GiB 空闲 SSD；MacOS / Windows 图形机器整机至少 8 GiB 内存并满足可用余量。只运行匹配系统 / 架构的预编译程序、少量数据文件演示，可按 2 核 / 2 GiB 可用内存 / 10 GiB 空闲 SSD 预算；该预算不能用于正常脚本编译。以上为工程估算，未做下限硬件压测或生产容量验收。 系统版本、网络、数据库同机与扩容边界见<a href="../../../../部署/README.md#minimum-machine">部署最低机器配置</a>。</p>
 <p>需要 Go 1.27.3。以下在本目录执行；双击部署入口会负责准备本地环境，开发命令不自动下载或配置数据库。</p>
 <pre><code class="language-shell">go mod download
+debug_tls="$(mktemp -d)"
+go run ./cmd/server -prepare-debug-tls "$debug_tls/certificates"
+LOCAL_TLS_CERT="$debug_tls/certificates/server.pem" \
+LOCAL_TLS_KEY="$debug_tls/certificates/server.key" \
 go run ./cmd/server
 </code></pre>
-<p>开发默认地址 <code>http://127.0.0.1:8080</code>，管理员 <code>admin / demo-admin-change-me</code>，客户 <code>customer / demo-customer</code>。这两个值仅供本机开发；生产模式拒绝默认密码。查看健康状态访问 <code>/healthz</code>。文件及附件在 <code>DATA_DIR/state.json</code> 内，不能把开发数据拷到正式服务当客户记录。</p>
+<p>信任本轮公开证书后访问 <code>https://127.0.0.1:8080</code>。管理员 <code>admin / demo-admin-change-me</code> 和客户 <code>customer / demo-customer</code> 是开发账号。查看健康状态访问 <code>/healthz</code>。文件及附件在 <code>DATA_DIR/state.json</code> 内。</p>
 <table>
 <thead>
 <tr>
@@ -67,12 +71,17 @@ go run ./cmd/server
 <tbody><tr>
 <td><code>APP_ENV</code></td>
 <td><code>development</code></td>
-<td>仅接受development/test/production</td>
+<td>接受 <code>development</code>、<code>debug</code>、<code>production</code> 与隔离测试用的 <code>test</code></td>
 </tr>
 <tr>
 <td><code>LISTEN_ADDR</code></td>
 <td><code>127.0.0.1:8080</code></td>
 <td>API与页面共同监听；外部访问需配置合法地址与HTTPS反向代理</td>
+</tr>
+<tr>
+<td><code>LOCAL_TLS_CERT</code>、<code>LOCAL_TLS_KEY</code></td>
+<td>空</td>
+<td>开发、调试与正式运行同时必填，证书须覆盖实际连接的地址</td>
 </tr>
 <tr>
 <td><code>DATA_DIR</code></td>
@@ -112,7 +121,7 @@ go run ./cmd/server
 <tr>
 <td><code>CORS_ORIGINS</code></td>
 <td>空</td>
-<td>空为同源；允许其它来源时逗号分隔精确origin，生产仅HTTPS</td>
+<td>空为同源，允许其它来源时填写逗号分隔的明确 HTTPS 源</td>
 </tr>
 <tr>
 <td><code>PAYMENT_MODE</code></td>
@@ -125,7 +134,7 @@ go run ./cmd/server
 <td>精确为1启用Demo并强制mock，公开当前角色演示凭据；0为正式模式，不公开任何密码</td>
 </tr>
 </tbody></table>
-<p>服务直接读取进程环境，<strong>不自动执行/加载 <code>.env</code></strong>；<a href=".env.example">配置示例</a> 是字段说明。部署入口使用自身配置并注入环境。反向代理须保留原始 Host。同源HTTPS以及本机loopback HTTP可用；生产公共域名需要HTTPS。CORS是浏览器来源约束，所有私有接口仍单独校验Bearer会话。</p>
+<p>部署入口注入其配置。浏览器、API、反向代理回源和 JobsIM 使用 HTTPS，反向代理保留原始 <code>Host</code> 并验证源站证书及其名称。仅显式 <code>APP_ENV=test</code> 的隔离回环夹具可省略 TLS。所有私有接口校验 Bearer 会话。<a href=".env.example">配置示例</a> · <a href="../../../../部署/README.md#server-https">部署 HTTPS</a></p>
 <p><a href="https://www.apple.com/macos/"><strong>MacOS</strong></a> 部署入口的“本地部署＋内网穿透”仅给当前进程设置 <code>LOCAL_DEBUG_PASSWORDS=1</code>，监听 <code>127.0.0.1</code> 时允许4字符密码；“服务器部署”清除此开关并要求12字符。后端也支持数字回环地址 <code>::1</code>；<code>localhost</code> 等主机名及非回环地址不放宽长度。长度按Unicode字符计数；开关不改变 <code>APP_ENV=production</code>、生产账号和CORS限制，也不写入部署配置。</p>
 <p>退出时按 <code>Ctrl+C</code>，服务完成优雅关闭后删除本实例的 <code>.server-lock</code>；同一数据目录不能启动多个文件模式实例。MacOS 文件模式还会在整个运行期间持有 <code>DATA_DIR</code> 下 <code>.server-guard</code> 的系统文件锁；进程退出后系统释放锁，guard 文件保留，不要手工删除它。</p>
 <p>MacOS 再次启动遇到 <code>.server-lock</code> 时，只有记录的 <code>pid</code>、<code>started</code> 格式有效、系统确认该 PID 已不存在，且文件身份与内容复核一致，才先保存同目录的 <code>.server-lock.stale-*.bak</code>（0600权限），再回收旧标记并启动。活进程、权限不足、损坏记录、符号链接或无法确认的锁会保留并报错；先核对错误与原实例，不要删锁强行启动。其它系统保留原有排他标记方式，意外退出遗锁须先确认旧进程已停止并备份数据目录，再由维护者处理。各系统均不要删除 <code>state.json</code> 或让两个实例共用它。</p>
@@ -233,7 +242,7 @@ go run ./cmd/server
 </tr>
 </tbody></table>
 <p>响应丢失时保留原key及完整原正文，通过GET /shop-operations/{key}核对；404不证明仍在途的请求已失败。可由用户主动使用原key重试，服务端先查收据再验版本。同key异文409，不能以新key盲目重做购买／付款。</p>
-<p>轮播图片上传转为PNG／JPEG／WebP data URL，解码后最多2MiB，JSON总量最多3MiB；或配置HTTPS图片URL。点击地址可为空或HTTP(S)绝对地址，拒绝脚本、用户密码及控制字符，客户端按平台能力用默认浏览器打开。初始状态的三条稳定seed轮播写入数据库，后台列表可直接编辑其图片和点击地址；启动时仅为空的轮播字典补齐三条，不修改已有非空配置或全下架设置。静态图已内嵌二进制，无外部运行资源路径依赖，公开接口在已有非空配置全部下架时成功返回空数组，客户端应隐藏运营位；仅完全未配置时才防御性返回三张静态图。</p>
+<p>轮播图片可上传 PNG／JPEG／WebP data URL，解码后最多 2MiB，JSON 总量最多 3MiB，也可配置 HTTPS 图片 URL。点击地址可留空或配置 HTTPS 绝对地址。旧明文点击地址在接口返回时置空，数据库原值保留。初始状态的三条稳定 seed 轮播写入数据库，后台可编辑图片和点击地址。启动时仅为空的轮播字典补齐三条。静态图已内嵌二进制。已有配置全部下架时，公开接口返回空数组，客户端应隐藏运营位。仅完全未配置时返回三张静态图。</p>
 <p>401重新登录，403身份无权限，409刷新并核对版本/当前状态，422检查输入。5xx/超时按未知提交处理，不能显示“操作成功”。错误结构为 <code>{&quot;error&quot;:{&quot;code&quot;:&quot;...&quot;,&quot;message&quot;:&quot;...&quot;}}</code>。</p>
 <h2 id="storage-heading">四、<span id="storage">存储与备份</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <p>默认文件模式在锁内复制业务状态，成功后把业务、附件字节、幂等摘要、审计和outbox作为同一快照写入临时文件，fsync后原子替换，失败不发布内存状态。备份须先停止服务，再复制整个data目录与有效部署配置；恢复先保留当前数据的副本。目录/文件权限默认0700/0600；文件未加密，正式机器需自行配置磁盘与备份访问权限。</p>
@@ -296,7 +305,7 @@ go run ./cmd/server
 <td>选择部署目录中与本系统同名的入口，不套用其它系统的包管理器</td>
 </tr>
 </tbody></table>
-<p>2、本地模式按锁清单自动准备缺少的工程内fzf/Go/cloudflared（官方固定资产+SHA256，健康现有工具复用，不改全局PATH）；确认公网后先启动后端，健康成功再生成Cloudflare Quick免费随机HTTPS。无需账号/域名/付费；45秒无地址即回收本次进程并显示排查入口。保持窗口，另开终端访问 <code>http://127.0.0.1:8080/healthz</code>，并确认 <code>/client/</code>、<code>/admin/</code> 的真实API可用。网页显示本地演示只表示UI可体验，不能证明部署成功。</p>
+<p>2、本地模式按锁清单准备缺少的 fzf、Go 和 cloudflared。确认公网后先启动后端，通过本轮公开 CA 核验 <code>https://127.0.0.1:8080/healthz</code> 后建立 Cloudflare Quick HTTPS，再检查 <code>/client/</code> 和 <code>/admin/</code>。</p>
 <p>自动Quick通过本次工程内空YAML显式指定 --config，保留个人cloudflared配置，实际子进程隔离TUNNEL_*且不污染父环境；fzf探针和菜单局部隔离默认选项。</p>
 <p>3、若大陆网络不可达或需要固定地址，先Ctrl+C停止自动本地模式，重新选择服务器部署，再按本平台原生包安装 <a href="https://www.cpolar.com/download"><strong>cpolar</strong></a>，或使用 <a href="https://developers.cloudflare.com/tunnel/downloads/"><strong>Cloudflare Tunnel</strong></a> 备选。Mac/Windows/常规Linux/Alpine/FreeBSD的包、架构、CLI和常驻方式分别见<a href="../../../../部署/README.md#local-tunnel-start">各平台本地穿透步骤</a>，不要直接复制其它系统的安装命令。</p>
 <p>4、同机两个项目在一份私有配置里定义 <code>academic → 127.0.0.1:8080</code> 和 <code>repair → 127.0.0.1:8098</code>；使用一个cpolar进程显式运行这两个名字，避免基础版进程额度冲突，也不顺带启动SSH样例。Token存工程外，不粘贴到日志/截图/仓库。免费随机地址适合验通；<a href="https://www.cpolar.com/pricing">官方价格</a>当前基础版99元/年含3个保留子域名、8条隧道，数量上覆盖同机两个项目；专业版149元/年支持自定义域名等，费用和带宽不作永久承诺。</p>

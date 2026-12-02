@@ -72,7 +72,7 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
     const send = (action, data, options) => request('/jobsim/chat', {
       method:'POST', body:{action, ...(activeOrder?{order_id:activeOrder}:{}), ...data}, ...options,
     });
-    const answer = await send('open', {}, {signal});
+    const answer = await send('open', {}, {signal,timeoutMs:Math.max(state.timeout,15000)});
     const conversationId = answer.conversation_id;
     if (typeof conversationId !== 'string' || activeOrder !== orderId) throw new Error(t('reselect'));
     const chat = (action, data, options) => send(action, {conversation_id:conversationId, ...data}, options);

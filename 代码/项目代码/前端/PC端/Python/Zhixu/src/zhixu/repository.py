@@ -1,15 +1,16 @@
-"""HTTP 与隔离演示仓库；未知真实写入只能核对或携原键重试。"""
+"""HTTPS 与隔离演示仓库；未知真实写入只能核对或携原键重试。"""
 import copy
 import hashlib
 import json
 import mimetypes
+import os
 import socket
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 SERVICES = [
     {"id": "graduation", "name": "毕业论文", "summary": "选题、结构与写作辅导", "description": "提交学习目标与现有材料，确认辅导范围、时间和交付后再开始。", "active": True},
@@ -38,18 +39,28 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def api_url(value):
+LOCAL_API_HOSTS = ("127.0.0.1", "localhost", "::1")
+DEFAULT_API_URL = "https://127.0.0.1:8080/api/v1"
+
+
+def api_url(value, *, migrate_loopback=False):
+    if not isinstance(value, str):
+        raise ApiError("请输入完整 HTTPS 服务器地址")
     value = value.strip().rstrip("/")
-    parsed = urlsplit(value)
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as error:
+        raise ApiError("请输入完整 HTTPS 服务器地址") from error
+    if parsed.username is not None or parsed.password is not None or "?" in value or "#" in value:
         raise ApiError("服务器地址不能包含账号、查询参数或片段")
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ApiError("请输入完整 http:// 或 https:// 服务器地址")
-    if parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
-        raise ApiError("远程服务器请使用 HTTPS；HTTP 仅用于本机调试")
+    if migrate_loopback and parsed.scheme == "http" and parsed.hostname in LOCAL_API_HOSTS:
+        parsed = parsed._replace(scheme="https")
+    if parsed.scheme != "https" or not parsed.hostname or port == 0:
+        raise ApiError("请输入完整 HTTPS 服务器地址")
     if not parsed.path.endswith("/api/v1"):
-        value += "/api/v1"
-    return value
+        parsed = parsed._replace(path=parsed.path + "/api/v1")
+    return parsed.geturl()
 
 
 class HttpClient:
@@ -71,7 +82,7 @@ class HttpClient:
         if body is not None:
             headers["Content-Type"] = content_type or "application/json"
         payload = body if isinstance(body, bytes) else (json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode() if body is not None else None)
-        request = Request(self.base + path, data=payload, headers=headers, method=method)
+        request = Request(api_url(self.base) + path, data=payload, headers=headers, method=method)
         try:
             with build_opener(RedirectBlocked).open(request, timeout=self.timeout) as response:
                 data = response.read(25 * 1024 * 1024 + 1)
@@ -204,6 +215,20 @@ class Repository:
             self.notice = "本地演示 · 网络恢复后重新登录可进入真实账号，样例不会同步"
         scope = hashlib.sha256((self.client.base + "|" + self.user["id"]).encode()).hexdigest()
         self.pending_path = self.settings.root / ("pending-" + scope + ".json")
+        if self.real_session and not self.pending_path.exists():
+            endpoint = urlsplit(self.client.base)
+            if endpoint.scheme == "https" and endpoint.hostname in LOCAL_API_HOSTS:
+                legacy_base = endpoint._replace(scheme="http").geturl()
+                legacy_scope = hashlib.sha256((legacy_base + "|" + self.user["id"]).encode()).hexdigest()
+                legacy_path = self.settings.root / ("pending-" + legacy_scope + ".json")
+                if legacy_path.is_file() and not legacy_path.is_symlink():
+                    try:
+                        os.link(legacy_path, self.pending_path)
+                        legacy_path.unlink()
+                    except FileExistsError:
+                        pass
+                    except OSError as error:
+                        raise ApiError("无法迁移待核对记录，请保留本地记录并联系管理员") from error
         if self.real_session and self.pending_path.exists():
             try:
                 self.pending = json.loads(self.pending_path.read_text(encoding="utf-8"))

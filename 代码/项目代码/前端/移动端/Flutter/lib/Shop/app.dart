@@ -11,7 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../Data/models.dart';
-import '../Data/repository.dart' show ApiFailure;
+import '../Data/repository.dart' show ApiFailure, WorkspaceRepository;
 import '../Ui/app.dart' show defaultApiUrl;
 import 'repository.dart';
 import 'strings.dart';
@@ -257,7 +257,11 @@ class _ShopAppState extends State<ShopApp> {
       await repo.loadConfiguration();
       final url = prefs.getString('shop-api');
       if (widget.repository == null && repo.demoMode && url != null) {
-        repo.configure(url, prefs.getInt('shop-timeout') ?? 2200);
+        final endpoint = WorkspaceRepository.migrateStoredUrl(url);
+        if (endpoint != null) {
+          repo.configure(endpoint, prefs.getInt('shop-timeout') ?? 2200);
+          if (endpoint != url) await prefs.setString('shop-api', endpoint);
+        }
       }
     } catch (_) {}
     try {
@@ -1085,7 +1089,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
   Future<void> _openLink(String target) async {
     final uri = Uri.tryParse(target);
     if (uri == null ||
-        !['https', 'http'].contains(uri.scheme) ||
+        uri.scheme != 'https' ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
         RegExp(r'[\x00-\x20]').hasMatch(target)) {
@@ -1734,7 +1738,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                       }
                       if (target.isNotEmpty &&
                           (uri == null ||
-                              !['http', 'https'].contains(uri.scheme) ||
+                              uri.scheme != 'https' ||
                               uri.host.isEmpty ||
                               uri.userInfo.isNotEmpty ||
                               RegExp(r'[\x00-\x20]').hasMatch(target))) {
@@ -2696,7 +2700,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                             (url != repo.baseUrl || parsed != repo.timeoutMs)) {
                           repo.configure(url, parsed);
                           final prefs = await SharedPreferences.getInstance();
-                          await prefs.setString('shop-api', url);
+                          await prefs.setString('shop-api', repo.baseUrl);
                           await prefs.setInt('shop-timeout', parsed);
                         }
                         await widget.onPreferences(language, mode);

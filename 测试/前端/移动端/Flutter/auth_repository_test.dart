@@ -58,6 +58,23 @@ void main() {
     },
   );
 
+  test('an SMTP failure from a reachable Demo server is reported', () async {
+    final repo = ShopRepository(
+      baseUrl: 'https://example.test/api/v1',
+      demoMode: true,
+      client: MockClient(
+        (_) async => reply({
+          'error': {'code': 'email_unavailable', 'message': 'SMTP unavailable'},
+        }, 503),
+      ),
+    );
+    addTearDown(repo.dispose);
+    await expectLater(
+      repo.requestEmailCode('test@example.test', purpose: 'register'),
+      throwsA(predicate((error) => error.toString() == 'SMTP unavailable')),
+    );
+  });
+
   test(
     'formal server configuration overrides a demo build and denies auto entry',
     () async {
@@ -129,6 +146,27 @@ void main() {
       );
       await repo.login(email, 'password-replaced');
       expect(repo.user!['name'], '新用户名');
+    },
+  );
+
+  test(
+    'offline accounts without an email remain separate after renaming',
+    () async {
+      final repo = offline(demo: true);
+      for (final name in ['river-one', 'river-two']) {
+        await repo.register(
+          username: name,
+          password: 'password-original',
+          confirmPassword: 'password-original',
+        );
+        expect(repo.user?['username'], name);
+        expect(repo.user?['email'], isNull);
+      }
+      await repo.updateProfile(username: 'river-renamed');
+      await repo.login('river-one', 'password-original');
+      expect(repo.user?['username'], 'river-one');
+      await repo.login('river-renamed', 'password-original');
+      expect(repo.user?['username'], 'river-renamed');
     },
   );
 

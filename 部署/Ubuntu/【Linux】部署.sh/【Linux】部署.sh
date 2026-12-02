@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 脚本自述：
+# - 可选 SMTP 从私有 .runtime/config.env 或启动环境读取，不作为无邮箱注册的前置条件。
 # - 在当前后端目录配置、准备Go、编译和运行知序服务；不改全局PATH或防火墙。
 # - 首次保存管理员/客户密码；数据、日志和SDK留在后端代码目录，Ctrl+C停止服务。
 # - --check仅检查路径与平台，不下载、不写入；双击正常入口须回车确认。
@@ -619,8 +620,28 @@ lc_context() {
     lc_error '原点属于另一系统入口；请使用原部署系统反部署，不复用其它系统的进程与资源清单。'; return 1
   fi
 }
-# 用启动时间与命令行识别PID，避免PID复用误停。
-lc_identity() { ps -p "$1" -o lstart= -o args= 2>/dev/null; }
+# 固定时间、字符集与列宽，避免终端语言改变同一 PID 的身份。
+lc_identity() {
+  local lc_snapshot
+  lc_snapshot="$(LC_ALL=C.UTF-8 TZ=UTC0 ps -ww -p "$1" -o lstart= -o args= 2>/dev/null)" ||
+    lc_snapshot="$(LC_ALL=C.UTF-8 TZ=UTC0 COLUMNS=4096 ps -p "$1" -o lstart= -o args= 2>/dev/null)" || return 1
+  [ -n "$lc_snapshot" ] || return 1
+  printf 'v2 %s\n' "$lc_snapshot"
+}
+# 旧记录仍须逐字匹配系统对同一 PID 的输出。
+lc_identity_matches() {
+  local lc_locale lc_legacy
+  [ -n "$2" ] && [ -n "$3" ] || return 1
+  [ "$2" != "$3" ] || return 0
+  case "$2" in 'v2 '*) return 1;; esac
+  lc_legacy="$(ps -p "$1" -o lstart= -o args= 2>/dev/null)" || return 1
+  [ "$lc_legacy" != "$2" ] || return 0
+  for lc_locale in en_US.UTF-8 zh_CN.UTF-8 zh_TW.UTF-8 C.UTF-8 C; do
+    lc_legacy="$(env -u TZ LC_ALL="$lc_locale" ps -p "$1" -o lstart= -o args= 2>/dev/null)" || continue
+    [ "$lc_legacy" != "$2" ] || return 0
+  done
+  return 1
+}
 # 用跨系统共享目录锁串行化操作，仅回收明确死PID遗锁。
 lc_acquire_lock() {
   mkdir -p "$LC_ROOT" || return 1
@@ -1118,11 +1139,12 @@ lc_stop_recorded() {
     lc_now="$(lc_identity "$lc_pid" || true)"
     [ -n "$lc_now" ] || continue
     lc_saved="$(cat "$LC_STATE/processes/$lc_role.identity")"
-    [ "$lc_now" = "$lc_saved" ] || { lc_error "PID已复用或身份变化，保留进程：$lc_role"; return 1; }
+    lc_identity_matches "$lc_pid" "$lc_saved" "$lc_now" || { lc_error "PID已复用或身份变化，保留进程：$lc_role"; return 1; }
+    [ "$(lc_identity "$lc_pid" || true)" = "$lc_now" ] || return 1
     kill -TERM "$lc_pid" || return 1
     lc_count=0
-    while [ -n "$(lc_identity "$lc_pid" || true)" ] && [ "$lc_count" -lt 10 ]; do sleep 1; lc_count=$((lc_count+1)); done
-    [ -z "$(lc_identity "$lc_pid" || true)" ] || { lc_error "进程未退出：$lc_role"; return 1; }
+    while [ "$(lc_identity "$lc_pid" || true)" = "$lc_now" ] && [ "$lc_count" -lt 10 ]; do sleep 1; lc_count=$((lc_count+1)); done
+    [ "$(lc_identity "$lc_pid" || true)" != "$lc_now" ] || { lc_error "进程未退出：$lc_role"; return 1; }
   done
 }
 # 隔离fzf的宿主默认参数，菜单仅接受明确ID。
@@ -1477,6 +1499,7 @@ show_script_intro_and_wait() {
   printf '\n知序服务｜Ubuntu 部署\n'
   if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0;34m'; fi
   printf '%s\n' '1、配置本工程账户和监听地址，必要时下载官方Go SDK并校验SHA256。' '2、回车后用fzf选择本地部署或服务器部署；本地默认仅本机／模拟器，可另选局域网或临时公网穿透。' '默认回环和局域网不启动隧道。临时公网穿透为Demo，服务器部署只运行后端。' '静态锁仅Bootstrap；选模式后查询官方最新Go/fzf，临时公网穿透另查cloudflared，验证后采用项目外版本缓存；不改全局PATH、系统服务或防火墙。' '3、后端 .deployment-state 保存原点清单与恢复副本；.tools、.runtime、data 保存本工程资源。' '4、Go模块默认使用goproxy.cn镜像，失败回退官方源；可用GOPROXY覆盖，仅当前进程生效。'
+  printf '%s\n' '邮箱可选。可在后端 .runtime/config.env 或启动环境配置 SMTP 发验证码。'
   printf '%s\n' '页面就绪后可用 fzf 打开前端用户页或后端管理页；默认不打开。'
   printf '源码：%s\n日志：%s\n' "$SERVER_ROOT" "$LOG_FILE"
   if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0m'; fi
@@ -1677,6 +1700,7 @@ configure_server() {
     printf '\n'
     {
       printf 'APP_ENV=production\nLISTEN_ADDR=%s\nADMIN_PASSWORD=%s\nDEMO_CUSTOMER_PASSWORD=%s\nDATABASE_URL=%s\nCORS_ORIGINS=\n' "$config_listen" "$config_admin" "$CONFIG_PASSWORD" "$config_database"
+      printf '%s\n' '# Optional email verification' '#SMTP_HOST=' '#SMTP_PORT=' '#SMTP_USERNAME=' '#SMTP_PASSWORD=' '#SMTP_FROM=' '#SMTP_TLS_MODE=starttls'
     } > "$config_file"
     chmod 600 "$config_file"
     unset config_admin CONFIG_PASSWORD config_database
@@ -1688,6 +1712,7 @@ configure_server() {
     config_value="${config_line#*=}"
     case "$config_key" in
       APP_ENV|LISTEN_ADDR|ADMIN_PASSWORD|DEMO_CUSTOMER_PASSWORD|DATABASE_URL|CORS_ORIGINS|GOPROXY|PUBLIC_BASE_URL|JOBS_IM_BASE_URL|JOBS_IM_HOST_CHAT_TOKEN|SHOP_PAYMENT_QR) export "$config_key=$config_value" ;;
+      SMTP_HOST|SMTP_PORT|SMTP_USERNAME|SMTP_PASSWORD|SMTP_FROM|SMTP_TLS_MODE) export "$config_key=$config_value" ;;
       *) fail "未知配置键：$config_key" ;;
     esac
   done < "$config_file"
@@ -1720,17 +1745,37 @@ build_server() {
     log '警告：缺少二维码辅助模块，保留URL输出并继续运行。'
   fi
 }
+# 公网健康先按系统信任验证 HTTPS 和实际 HTTP 状态。
+check_public_server_https() {
+  local server_probe_result server_probe_attempt
+  for server_probe_attempt in 1 2 3; do
+    server_probe_result="$(curl --disable --proto '=https' --fail --silent --output /dev/null --max-time 2 --write-out '%{http_code}' "${PUBLIC_BASE_URL%/}/healthz")" || server_probe_result=''
+    [ "$server_probe_result" != 200 ] || return 0
+    [ "$server_probe_attempt" = 3 ] || sleep 1
+  done
+  return 1
+}
 # 前台运行便于新手看到错误，Ctrl+C可正常退出。
 run_server() {
   log "启动｜监听 ${LISTEN_ADDR}｜管理端 /admin/｜Ctrl+C停止；运行日志 $LOG_FILE"
-  if [ ! -f "$ADMIN_STATIC_DIR/index.html" ]; then log '管理端静态文件缺失；API仍可运行，请按说明先构建Flutter管理端。'; fi
-  local_server_log="$LOG_FILE.server.log"
-  /bin/bash "$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")" --session-child "$SESSION_DIR" server > "$local_server_log" 2>&1 &
-  OWN_SERVER_PID=$!
-  wait_session_child server "$OWN_SERVER_PID" || fail '无法登记后端进程身份。'
-  log "运行日志｜$local_server_log"
-  if command -v qr_server_access >/dev/null 2>&1; then qr_server_access; fi
-  offer_deployment_browser "${PUBLIC_BASE_URL:-http://127.0.0.1:${LISTEN_ADDR##*:}}"
+  if [ -z "${PUBLIC_BASE_URL:-}" ]; then
+    run_private_debug
+    return $?
+  fi
+  start_local_backend
+  log "反向代理 HTTPS 回源｜$LOCAL_URL"
+  log "反向代理信任的公开 CA｜$DEBUG_CA_DIR/root-ca.pem"
+  if check_public_server_https; then
+    if command -v qr_server_access >/dev/null 2>&1; then
+      qr_server_access
+    else
+      log_access_url '服务器 HTTPS｜用户端' "${PUBLIC_BASE_URL%/}/client/"
+      log_admin_url '服务器 HTTPS｜管理端' "${PUBLIC_BASE_URL%/}/admin/"
+    fi
+    offer_deployment_browser "$PUBLIC_BASE_URL"
+  else
+    log '公网 HTTPS 尚未通过证书与健康检查；本机 HTTPS 源站已就绪，请核对反向代理的地址与 CA。'
+  fi
   wait "$OWN_SERVER_PID"
 }
 # 检查锁清单并映射当前宿主架构，不修改环境。
@@ -1948,7 +1993,7 @@ show_plan() {
   printf '%s\n' '本地模式（DEMO_MODE=1、PAYMENT_MODE=mock，登录页公开测试账号密码）：密码至少12字符；强制本次进程production、loopback和同源；健康后建立免费随机HTTPS；Ctrl+C回收本次两个子进程。'
   printf '%s\n' '局域网调试：本轮仅绑定 Mac 的 Wi-Fi 私网 IPv4，密码至少12字符、模拟支付、不启动隧道。健康后输出手机页面和 API 地址，关窗回收服务。'
   printf '%s\n' '默认回环仅显示本机和模拟器地址，不生成二维码。'
-  printf '%s\n' '服务器模式（DEMO_MODE=0，不公开凭据）：密码至少12字符，已有短密码会重问并更新；只运行后端，不启动隧道、不开放防火墙。'
+  printf '%s\n' '服务器模式（DEMO_MODE=0，不公开凭据）：密码至少12字符，已有短密码会重问并更新；默认回环 HTTPS，可配置正式 HTTPS 反向代理，不启动隧道或开放防火墙。'
   printf '%s\n' '静态锁部署/deploy-tools.lock.tsv仅作Bootstrap；正常选模式后查官方最新稳定Go/fzf，内网穿透模式另查cloudflared。已有工具须版本达标且健康，下载验摘要后采用项目外版本缓存。'
   printf '%s\n' '业务依赖只报告当前模块路径可用更新，独立回归后另行更新；构建使用模块外临时锁副本和-mod=readonly，不升级客户端SDK。Cloudflare Quick仅测试、无SLA、URL变动/200在途/不支持SSE；本计划未联网、查询最新、编译、下载、写配置或启动。'
 }
@@ -1960,9 +2005,33 @@ initialize_business_runtime() {
   mkdir -p "$SERVER_ROOT/.runtime/bin" "$SERVER_ROOT/data"
 }
 # 临时访问设置只对当前子进程生效。
+# 服务器公开入口使用 HTTPS，源站限定为同机回环。
+prepare_server_access() {
+  local server_host="${LISTEN_ADDR%:*}" server_port="${LISTEN_ADDR##*:}"
+  case "$server_host" in 127.0.0.1|localhost|\[::1\]) ;; *)
+    fail '服务器监听须为回环地址（127.0.0.1、localhost 或 [::1]）；公网访问请配置 HTTPS 反向代理。' ;;
+  esac
+  case "$server_port" in ''|*[!0-9]*) fail '服务器监听端口无效。' ;; esac
+  [ "${#server_port}" -le 5 ] && [ "$server_port" -gt 0 ] && [ "$server_port" -le 65535 ] || fail '服务器监听端口须在 1 至 65535 之间。'
+  LOCAL_URL="https://$LISTEN_ADDR"
+  [ -n "${PUBLIC_BASE_URL:-}" ] || return 0
+  case "$PUBLIC_BASE_URL" in *[[:space:][:cntrl:]]*|*'@'*|*'?'*|*'#'*|*'\'*)
+    fail 'PUBLIC_BASE_URL 须为无账户、查询参数或片段的 HTTPS 地址。' ;;
+  esac
+  printf '%s\n' "$PUBLIC_BASE_URL" | grep -Eq '^https://(\[[[:xdigit:]:]+\]|[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:[0-9]{1,5})?(/.*)?$' ||
+    fail 'PUBLIC_BASE_URL 须为无账户、查询参数或片段的 HTTPS 地址。'
+  local public_authority="${PUBLIC_BASE_URL#https://}" public_port
+  public_authority="${public_authority%%/*}"
+  case "$public_authority" in
+    *\]) ;;
+    *:*) public_port="${public_authority##*:}"
+         [ "$public_port" -gt 0 ] && [ "$public_port" -le 65535 ] || fail 'PUBLIC_BASE_URL 的 HTTPS 端口须在 1 至 65535 之间。' ;;
+  esac
+}
 prepare_selected_mode() {
   export DEMO_MODE=0
   unset LAN_DEBUG_HTTP LAN_DEBUG_HTTPS LOCAL_TLS_CERT LOCAL_TLS_KEY LOCAL_DEBUG_PASSWORDS
+  if [ "$DEPLOY_MODE" = server ]; then prepare_server_access; return $?; fi
   if [ "$DEPLOY_MODE" = lan ]; then
     assigned_private_ipv4 | grep -Fx -- "$LAN_ADDRESS" >/dev/null || fail 'Wi-Fi 地址在确认后发生变化，请重新运行并确认。'
     export APP_ENV=production PAYMENT_MODE=mock CORS_ORIGINS='' LAN_DEBUG_HTTPS=1
@@ -1994,15 +2063,21 @@ prepare_selected_mode() {
   IFS= read -r tunnel_answer || exit 130
   [ -z "$tunnel_answer" ] || exit 130
 }
-# 只给已确认的本地模式签发会话证书，根保存在受原点清单管理的运行目录。
+# 为各模式签发 HTTPS 源站证书，公开根证书保留在原点清单管理的运行目录。
 prepare_debug_tls() {
-  case "$DEPLOY_MODE" in private|lan|local) ;; *) return 0;; esac
+  case "$DEPLOY_MODE" in
+    private|lan|local|server) ;;
+    *) return 0 ;;
+  esac
   DEBUG_CA_DIR="$SERVER_ROOT/.runtime/local-https-ca"
   DEBUG_TLS_TEMP="$SESSION_DIR/tls"
   mkdir -m 700 "$DEBUG_TLS_TEMP" || fail '无法创建调试证书临时目录。'
   DEBUG_TLS_DIRECTORY="$DEBUG_TLS_TEMP/session"
   set -- -prepare-debug-tls "$DEBUG_TLS_DIRECTORY" -local-ca-dir "$DEBUG_CA_DIR"
-  if [ "$DEPLOY_MODE" = lan ]; then set -- "$@" -lan-ip "$LAN_ADDRESS"; fi
+  case "$DEPLOY_MODE" in
+    server) set -- "$@" -deployment-origin-tls ;;
+    lan) set -- "$@" -lan-ip "$LAN_ADDRESS" ;;
+  esac
   "$SERVER_ROOT/.runtime/bin/server" "$@" >> "$LOG_FILE" 2>&1 || fail "本地 HTTPS 证书准备失败；见 $LOG_FILE"
   export LOCAL_TLS_CERT="$DEBUG_TLS_DIRECTORY/server.pem" LOCAL_TLS_KEY="$DEBUG_TLS_DIRECTORY/server.key"
 }
@@ -2175,7 +2250,7 @@ offer_deployment_browser() {
     [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 0
     browser_opener="$(command -v xdg-open)" || return 0
   fi
-  case "$browser_base" in http://?*|https://?*) ;; *) return 0;; esac
+  case "$browser_base" in https://?*) ;; *) return 0;; esac
   case "$browser_base" in *[[:space:][:cntrl:]]*|*'@'*|*'?'*|*'#'*|*'\'*) return 0;; esac
 
   if [ -z "$browser_ca" ]; then
@@ -2187,6 +2262,12 @@ offer_deployment_browser() {
       [ "$browser_attempt" = 3 ] || sleep 1
     done
     [ "$browser_http" = 200 ] || { log '浏览器菜单已跳过：本轮访问地址尚未通过健康检查。'; return 0; }
+  else
+    # 部署专用 CA 的校验成功不能代替系统或独立浏览器的证书信任。
+    browser_http="$(curl --disable --noproxy '*' --proto '=https' --fail --silent --output /dev/null --max-time 2 --write-out '%{http_code}' "$browser_base/healthz")" || browser_http=''
+    if [ "$browser_http" != 200 ]; then
+      log '系统尚未验证本地 HTTPS 证书。首次访问可先打开公开 CA 并核对指纹；已在浏览器单独设置信任时，可直接选择页面。'
+    fi
   fi
 
   browser_tab="$(printf '\t')"
@@ -2351,20 +2432,20 @@ stop_session_process() {
   [ -n "$registered_identity" ] || return 1
   current_identity="$(lc_identity "$registered_pid" || true)"
   [ -n "$current_identity" ] || return 0
-  [ "$current_identity" = "$registered_identity" ] || { lc_message "进程身份已变化，保留并停止交接：$role"; return 1; }
+  lc_identity_matches "$registered_pid" "$registered_identity" "$current_identity" || { lc_message "进程身份已变化，保留并停止交接：$role"; return 1; }
+  [ "$(lc_identity "$registered_pid" || true)" = "$current_identity" ] || return 1
   kill -TERM "$registered_pid" 2>/dev/null || return 1
   attempt=0
   while [ "$attempt" -lt "$stop_limit" ]; do
-    current_identity="$(lc_identity "$registered_pid" || true)"
-    [ "$current_identity" = "$registered_identity" ] || return 0
+    [ "$(lc_identity "$registered_pid" || true)" = "$current_identity" ] || return 0
     sleep 1
     attempt=$((attempt + 1))
   done
   # 仅独占的子进程可在宽限期后强制回收；部署Shell须先完成资源封存。
   [ "$role" != wrapper ] || return 1
-  [ "$(lc_identity "$registered_pid" || true)" != "$registered_identity" ] || kill -KILL "$registered_pid" 2>/dev/null || return 1
+  [ "$(lc_identity "$registered_pid" || true)" != "$current_identity" ] || kill -KILL "$registered_pid" 2>/dev/null || return 1
   attempt=0
-  while [ "$(lc_identity "$registered_pid" || true)" = "$registered_identity" ]; do
+  while [ "$(lc_identity "$registered_pid" || true)" = "$current_identity" ]; do
     [ "$attempt" -lt 5 ] || return 1
     sleep 0.2
     attempt=$((attempt + 1))
@@ -2381,13 +2462,14 @@ stop_previous_deployment() {
     [ -n "$old_identity" ] || return 1
     old_now="$(lc_identity "$old_pid" || true)"
     if [ -n "$old_now" ]; then
-      [ "$old_now" = "$old_identity" ] || { lc_message '启动未完成：旧锁PID身份已变化，未停止该进程。'; return 1; }
+      lc_identity_matches "$old_pid" "$old_identity" "$old_now" || { lc_message '启动未完成：旧锁PID身份已变化，未停止该进程。'; return 1; }
       [ "$(cat "$LC_STATE/processes/wrapper.pid" 2>/dev/null)" = "$old_pid" ] && [ "$(cat "$LC_STATE/processes/wrapper.identity" 2>/dev/null)" = "$old_identity" ] || { lc_message '启动未完成：持锁者不是登记的部署实例，可能正在反部署，保留现场。'; return 1; }
-      case "$old_identity" in *"$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")"*|*"$SCRIPT_ENTRY"*) ;; *) lc_message '启动未完成：旧进程不属于当前部署入口。'; return 1;; esac
+      case "$old_now" in *"$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")"*|*"$SCRIPT_ENTRY"*) ;; *) lc_message '启动未完成：旧进程不属于当前部署入口。'; return 1;; esac
       lc_message "正在停止上轮部署（PID ${old_pid}），等待服务退出和资源封存。"
+      [ "$(lc_identity "$old_pid" || true)" = "$old_now" ] || return 1
       kill -TERM "$old_pid" 2>/dev/null || return 1
       attempt=0
-      while [ "$(lc_identity "$old_pid" || true)" = "$old_identity" ]; do
+      while [ "$(lc_identity "$old_pid" || true)" = "$old_now" ]; do
         [ "$attempt" -lt 180 ] || { lc_message '启动未完成：上轮部署尚未退出；未启动第二个实例。'; return 1; }
         if [ "$attempt" -gt 0 ] && [ $((attempt % 10)) -eq 0 ]; then lc_message '仍在等待上轮安全退出与解锁。'; fi
         sleep 1
@@ -2397,12 +2479,16 @@ stop_previous_deployment() {
   fi
   # SIGKILL后的独立守护先回收旧子进程并封存，接管者不能抢先改写记录。
   if [ -f "$LC_STATE/processes/guard.pid" ]; then
-    local guard_pid guard_identity
+    local guard_pid guard_identity guard_now
     guard_pid="$(cat "$LC_STATE/processes/guard.pid")"
     guard_identity="$(cat "$LC_STATE/processes/guard.identity" 2>/dev/null)"
     case "$guard_pid" in ''|*[!0-9]*|0|1) return 1;; esac
     attempt=0
-    while [ -n "$guard_identity" ] && [ "$(lc_identity "$guard_pid" || true)" = "$guard_identity" ]; do
+    guard_now="$(lc_identity "$guard_pid" || true)"
+    if [ -n "$guard_now" ] && ! lc_identity_matches "$guard_pid" "$guard_identity" "$guard_now"; then
+      lc_message "启动未完成：旧会话守护身份无法核实。"; return 1
+    fi
+    while [ -n "$guard_now" ] && [ "$(lc_identity "$guard_pid" || true)" = "$guard_now" ]; do
       [ "$attempt" -lt 40 ] || { lc_message '启动未完成：旧会话守护尚未完成回收。'; return 1; }
       sleep 1
       attempt=$((attempt + 1))
@@ -2439,10 +2525,11 @@ run_session_child() {
   trap 'stop_service_worker; exit 130' INT TERM HUP
   wrapper_pid="$(cat "$SESSION_DIR/wrapper.pid")"
   wrapper_identity="$(cat "$SESSION_DIR/wrapper.identity")"
-  [ -n "$wrapper_identity" ] && [ "$(lc_identity "$wrapper_pid" || true)" = "$wrapper_identity" ] || return 1
+  lc_identity_matches "$wrapper_pid" "$wrapper_identity" "$(lc_identity "$wrapper_pid" || true)" || return 1
   [ ! -f "$SESSION_DIR/stopping" ] && [ ! -f "$SESSION_DIR/closed" ] || return 1
   record_session_process "$child_role" "$$" || return 1
-  [ "$(lc_identity "$wrapper_pid" || true)" = "$wrapper_identity" ] && [ ! -f "$SESSION_DIR/stopping" ] && [ ! -f "$SESSION_DIR/closed" ] || return 1
+  lc_identity_matches "$wrapper_pid" "$wrapper_identity" "$(lc_identity "$wrapper_pid" || true)" &&
+    [ ! -f "$SESSION_DIR/stopping" ] && [ ! -f "$SESSION_DIR/closed" ] || return 1
   case "$child_role" in
     server) "$SERVER_ROOT/.runtime/bin/server" & ;;
     tunnel)
@@ -2531,11 +2618,13 @@ run_session_guard() {
   lc_identity "$$" > "$SESSION_DIR/guard.identity"
   while [ ! -f "$SESSION_DIR/closed" ]; do
     now="$(lc_identity "$wrapper_pid" || true)"
-    if [ "$now" = "$wrapper_identity" ] && [ "$(lc_identity "$parent_pid" || true)" = "$parent_identity" ]; then sleep 1; continue; fi
-    if [ "$now" = "$wrapper_identity" ] && [ ! -f "$SESSION_DIR/stopping" ]; then kill -TERM "$wrapper_pid" 2>/dev/null || true; fi
+    if lc_identity_matches "$wrapper_pid" "$wrapper_identity" "$now"; then
+      if lc_identity_matches "$parent_pid" "$parent_identity" "$(lc_identity "$parent_pid" || true)"; then sleep 1; continue; fi
+      if [ ! -f "$SESSION_DIR/stopping" ] && [ "$(lc_identity "$wrapper_pid" || true)" = "$now" ]; then kill -TERM "$wrapper_pid" 2>/dev/null || true; fi
+    fi
     stop_session_process "$SESSION_DIR" tunnel || return 1
     stop_session_process "$SESSION_DIR" server || return 1
-    if [ "$(lc_identity "$wrapper_pid" || true)" = "$wrapper_identity" ]; then sleep 1; continue; fi
+    if lc_identity_matches "$wrapper_pid" "$wrapper_identity" "$(lc_identity "$wrapper_pid" || true)"; then sleep 1; continue; fi
     # 旧主进程确已结束，且仍持有原锁时，才封存它自己的运行资料。
     [ "$(cat "$LC_LOCK/pid" 2>/dev/null)" = "$wrapper_pid" ] && [ "$(cat "$LC_LOCK/identity" 2>/dev/null)" = "$wrapper_identity" ] || return 0
     if [ -d "$SESSION_DIR/tls/session" ] && [ ! -L "$SESSION_DIR/tls" ] && [ ! -L "$SESSION_DIR/tls/session" ]; then

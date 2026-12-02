@@ -21,19 +21,19 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-async function fixture({lanHttp = false, guest = false, initialHash = guest ? '#home' : '#orders', carousel = false} = {}) {
+async function fixture({noRandomUUID = false, savedApi, guest = false, initialHash = guest ? '#home' : '#orders', carousel = false} = {}) {
   const elements = new Map();
   const listeners = new Map();
   const timers = new Map();
   const calls = [];
   let hash = initialHash;
   let hovered = false;
-  const location = { protocol: 'http:', origin: 'http://fixture.test',
+  const location = { protocol: 'https:', origin: 'https://fixture.test',
     get hash() { return hash; }, set hash(value) { hash=value.startsWith('#')?value:'#'+value; } };
   const motion = { matches: !carousel, addEventListener(name, handler) { listeners.set('motion-'+name, handler); } };
   const element = selector => {
     if (!elements.has(selector)) elements.set(selector, {
-      dataset: {}, files: [], open: false, disabled: false, hidden: true, textContent: '', innerHTML: '', closeCount: 0,
+      dataset: {}, files: [], value: '', open: false, disabled: false, hidden: true, textContent: '', innerHTML: '', closeCount: 0,
       querySelector: sub => element(selector+' '+sub), querySelectorAll: () => [],
       setAttribute(name, value) { this[name]=value; }, addEventListener() {},
       contains: () => false, matches: query => query===':hover'&&hovered,
@@ -48,12 +48,13 @@ async function fixture({lanHttp = false, guest = false, initialHash = guest ? '#
     querySelector: selector => selector==='#carousel'&&(!carousel||!element('#main').innerHTML.includes('id="carousel"'))?null:element(selector),
     querySelectorAll: () => [], addEventListener(name, handler) { listeners.set(name, handler); },
   };
+  const saved = new Map(savedApi ? [['zhixu-native-api', savedApi]] : []);
   const context = vm.createContext({
     document, window: { addEventListener() {}, scrollTo() {} },
     location, history: { state: null, replaceState(_state, _title, url) { location.hash = url; } },
-    localStorage: { getItem: () => null, setItem() {} },
-    URL, AbortController, structuredClone, queueMicrotask,
-    crypto: lanHttp ? { getRandomValues: values => values.fill(0xab) } : { randomUUID },
+    localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) },
+    URL, AbortController, TextEncoder, structuredClone, queueMicrotask,
+    crypto: noRandomUUID ? { getRandomValues: values => values.fill(0xab) } : { randomUUID },
     matchMedia: query => query.includes('reduced-motion')?motion:{matches:true},
     Image: class {},
     FormData: class { constructor(target) { this.values = Object.entries(target.values ?? {}); } [Symbol.iterator]() { return this.values[Symbol.iterator](); } },
@@ -167,11 +168,23 @@ await test('logout drops late writes without unlocking a newer session write', a
   assert.equal(f.app.state.orders.length, 1); assert.equal(f.app.state.orders[0].id, 'new-account');
 });
 
+await test('saved loopback is migrated and new HTTP settings send no request', async f => {
+  assert.equal(f.app.state.api, 'https://127.0.0.1:8180/api/v1');
+  f.app.settings();
+  await assert.rejects(f.app.submit({ api: 'http://next-fixture.test/api/v1', timeout: '1500', language: 'en', theme: 'dark' }), /HTTPS/);
+  assert.equal(f.calls.length, 0);
+  const read = f.app.request('/products');
+  await f.wait(1);
+  assert.equal(f.calls[0].url, 'https://127.0.0.1:8180/api/v1/products');
+  f.respond(0, {});
+  await read;
+}, {savedApi: 'http://127.0.0.1:8180/api/v1'});
+
 await test('changing the service ignores the old response and clears the old intent', async f => {
   const old = f.app.mutate('/shop-orders', createBody()); const oldFailure = assert.rejects(old);
   await f.wait(1); f.app.settings();
-  const setting = f.app.submit({ api: 'http://next-fixture.test/api/v1', timeout: '1500', language: 'en', theme: 'dark' });
-  await f.wait(2); assert.ok(f.calls[1].url.startsWith('http://next-fixture.test/'));
+  const setting = f.app.submit({ api: 'https://next-fixture.test/api/v1', timeout: '1500', language: 'en', theme: 'dark' });
+  await f.wait(2); assert.ok(f.calls[1].url.startsWith('https://next-fixture.test/'));
   f.respond(0, { order: order('old-service') }); await oldFailure;
   await f.finishRefresh(1); await setting;
   assert.equal(f.app.state.user, null); assert.equal(f.app.state.pending, null); assert.equal(f.app.state.orders.length, 0);
@@ -233,13 +246,13 @@ await test('profile updates use PUT and keep the authenticated user ID', async f
   assert.equal(f.app.state.user.id, 'buyer'); assert.equal(f.app.state.user.name, 'New fixture name');
 });
 
-await test('private Wi-Fi HTTP can submit a stable RFC 4122 v4 write key', async f => {
+await test('a browser without crypto.randomUUID can submit a stable RFC 4122 v4 write key', async f => {
   const pending = f.app.mutate('/shop-orders', createBody());
   await f.wait(1);
   assert.match(f.calls[0].options.headers['Idempotency-Key'], /^web-shop-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   f.respond(0, { order: order() });
   await pending;
-}, {lanHttp: true});
+}, {noRandomUUID: true});
 
 await test('manual payment submitted replaces the awaiting-payment caption on the order card', async f => {
   const current = { ...order(), owner_id: 'buyer', payment_status: 'paid' };
@@ -295,9 +308,70 @@ await test('protected deep link opens login and cancel keeps the unauthenticated
   assert.equal(f.element('#modal').open,false);
 }, {guest:true,initialHash:'#mine'});
 
+await test('blank email skips verification, while entering and clearing an email updates the form', async f => {
+  f.app.auth('register');
+  const markup=f.element('#dialog-content').innerHTML;
+  assert.match(markup,/邮箱（选填）<input name="email" type="email" value="" >/);
+  assert.match(markup,/id="registration-code" hidden disabled>/);
+  const email=f.element('#form [name=email]');
+  const fields=f.element('#registration-code');
+  email.value='buyer@example.test';
+  email.oninput();
+  assert.equal(fields.hidden,false);
+  assert.equal(fields.disabled,false);
+
+  const account={email:email.value,username:'buyer',password:'test-only',confirmPassword:'test-only',code:'123456'};
+  const verified=f.app.submit(account);
+  await f.wait(1);
+  assert.equal(JSON.parse(f.calls[0].options.body).code,'123456');
+  f.respond(0,{});
+  await verified;
+
+  f.app.auth('register');
+  f.element('#registration-code [name=code]').value=account.code;
+  email.value='  ';
+  email.oninput();
+  assert.equal(fields.hidden,true);
+  assert.equal(fields.disabled,true);
+  assert.equal(f.element('#registration-code [name=code]').value,'');
+  const withoutEmail=f.app.submit({...account,email:email.value});
+  await f.wait(2);
+  assert.deepEqual(JSON.parse(f.calls[1].options.body),{
+    username:account.username,password:account.password,confirm_password:account.confirmPassword,
+  });
+  f.respond(1,{});
+  await withoutEmail;
+}, {guest:true});
+
+await test('only the explicit debug server accepts four Unicode password characters', async f => {
+  const account={email:'',username:'buyer',password:'泉羽ab',confirmPassword:'泉羽ab'};
+  f.app.auth('register',true);
+  assert.match(f.element('#dialog-content').innerHTML,/密码至少8个字符/);
+  await assert.rejects(f.app.submit(account),/密码至少8个字符/);
+  assert.equal(f.calls.length,0);
+
+  const configuration=f.app.refresh();
+  await f.finishRefresh(0,null,{demo_mode:false,debug_mode:true});
+  await configuration;
+  assert.equal(f.element('#password-requirements').textContent,'密码至少4个字符，最多512字节');
+  await assert.rejects(f.app.submit({...account,password:'泉羽a',confirmPassword:'泉羽a'}),/密码至少4个字符/);
+  const register=f.app.submit(account);
+  await f.wait(4);
+  assert.match(f.calls[3].url,/\/auth\/register$/);
+  assert.equal(JSON.parse(f.calls[3].options.body).password,account.password);
+  f.respond(3,{});
+  await register;
+  assert.equal(f.element('#form [name=account]').value,'buyer');
+  f.app.auth('forgotPassword');
+  assert.match(f.element('#dialog-content').innerHTML,/密码至少4个字符/);
+}, {guest:true});
+
 await test('registration respects the server policy while recovery still submits a code', async f => {
   f.app.auth('register');
-  assert.match(f.element('#dialog-content').innerHTML,/id="registration-code">/);
+  const email=f.element('#form [name=email]');
+  email.value='buyer@example.test';
+  email.oninput();
+  assert.equal(f.element('#registration-code').disabled,false);
   const refresh=f.app.refresh();
   await f.finishRefresh(0,null,{registration_email_verification_required:false});
   await refresh;
@@ -325,7 +399,8 @@ await test('registration respects the server policy while recovery still submits
   await legacy;
   assert.equal(f.app.state.registrationEmailVerificationRequired,true);
   f.app.auth('register');
-  assert.match(f.element('#dialog-content').innerHTML,/id="registration-code">/);
+  email.oninput();
+  assert.equal(f.element('#registration-code').disabled,false);
 }, {guest:true});
 
 await test('home keeps the details CTA and rotates after rerender without a stale hover', async f => {

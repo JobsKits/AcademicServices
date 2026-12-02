@@ -99,7 +99,7 @@ curl.exe --fail --cacert 'C:\本轮公开CA目录\root-ca.pem' 'https://127.0.0.
 
 从[官方客户端下载页](https://www.cpolar.com/download)选择 Windows 64-bit 安装包，核对来源后解压/安装；本节命令按 Windows x64 编写。ARM64 主机须另核厂商当前原生包或系统兼容层，未实机验证，不能把本项目 Go 的 ARM64 构建支持直接当作隧道客户端支持。
 
-安装器可能已经启动 Cpolar Service。使用 GUI 时，浏览器只在本机打开 `http://localhost:9200`，在隧道管理中建立 `academic` 与 `repair` 两条 HTTP 隧道，分别填写8080与8098、选择同一可用地区，保留公网Host，选用HTTPS地址。检查并停用不需要的默认SSH/远程桌面样例。
+安装器可能已经启动 Cpolar Service。使用 GUI 时，从客户端打开本机管理界面，将 `academic` 源站填为 `https://127.0.0.1:8080`，保留公网 Host 并仅启用 HTTPS 公网入口。通过当前客户端验证学术项目的公开 CA 后再启动隧道。另一个项目按其自身部署说明配置。
 
 选择前台 CLI 时先停止重复运行的客户端/本次新装服务，在含有 `cpolar.exe` 的目录打开 PowerShell：
 
@@ -119,10 +119,10 @@ $env:PROCESSOR_ARCHITEW6432
 
 | 手工 cpolar 隧道 | 服务器模式内部回环源站 | 对外 HTTPS |
 | --- | --- | --- |
-| `academic` | `http://127.0.0.1:8080` | 陈泉羽项目的页面、`/api/v1/`、私有文件共用一个 HTTPS 主机名 |
-| `repair` | `http://127.0.0.1:8098` | 李林哲项目整站使用另一个 HTTPS 主机名；先在其项目中启动对应后端 |
+| `academic` | `https://127.0.0.1:8080` | 在学术服务部署的私有配置中先设置 `PUBLIC_BASE_URL` 为此隧道已分配的 HTTPS 入口。页面、`/api/v1/`、私有文件共用一个 HTTPS 主机名 |
+| `repair` | 按李林哲项目自己的部署说明 | 李林哲项目整站使用另一个 HTTPS 主机名；先在其项目中启动对应后端 |
 
-两个项目各自保留原数据目录、配置和账号。不能让文件模式实例共享一个 `state.json`，不能让 Mac 与 Windows 同时写同步盘中的同一份状态。默认Quick路线分别在两个项目选择本地模式，会得到两个不同随机HTTPS地址，各窗口只管理本次后端和隧道。选择cpolar固定/临时路线时，两项目先各选服务器模式，两个后端分别健康后再开下面一个cpolar进程；只运行本项目时只启动 `academic`。
+两个项目各自保留原数据目录、配置和账号。不能让文件模式实例共享一个 `state.json`，不能让 Mac 与 Windows 同时写同步盘中的同一份状态。默认Quick路线分别在两个项目选择本地模式，会得到两个不同随机HTTPS地址，各窗口只管理本次后端和隧道。选择 cpolar 手动路线时，先确定已分配的 HTTPS 入口，并写入学术服务的 `PUBLIC_BASE_URL`。启动对应的 cpolar 隧道和两项目的服务器模式，核对各自健康响应。只运行本项目时只启动 `academic`。
 
 在工程目录之外的客户端私有目录新建 `cpolar-private.yml`。下例只有占位文本，必须把 `REPLACE_WITH_PRIVATE_TOKEN` 在本机编辑器中替换为本账户 Token；不要将真实值放入仓库、聊天、截图或命令历史。若用已有 cpolar 服务或 GUI 管理配置，先备份原文件并增量合并，保留其它隧道，不要用这个示例覆盖现有配置。
 
@@ -134,17 +134,19 @@ log_level: info
 tunnels:
   academic:
     proto: http
-    addr: 127.0.0.1:8080
+    addr: https://127.0.0.1:8080
     region: cn
     bind_tls: true
     inspect: false
   repair:
     proto: http
-    addr: 127.0.0.1:8098
+    addr: REPLACE_WITH_REPAIR_ORIGIN
     region: cn
     bind_tls: true
     inspect: false
 ```
+
+按实际配置替换 `REPLACE_WITH_REPAIR_ORIGIN`，只部署学术服务时可省略 `repair`。在 cpolar 配置中，`proto: http` 选择网页隧道类型，`addr: https://…` 使用 HTTPS 回源，`bind_tls: true` 仅发布 HTTPS。手动 `academic` 隧道应验证本机项目 CA 与源站名称。若当前客户端无法限定并校验此 CA，使用下文支持 `caPool` 的 Cloudflare 隧道。[`cpolar` 的 HTTPS 源站写法](https://svip.cpolar.com/blog/local-https-servers)
 
 保持 `Host` 原值，不增加 `host_header: localhost` 或 `-host-header=rewrite`。本工程会检查浏览器 `Origin` 与请求 `Host` 的对应关系；默认采用同源访问，`CORS_ORIGINS` 可保持空。网页、API和附件不能拆到三个随机域名；来自其它网页的访问只有确需跨域时才逐项列入可信 HTTPS 来源，不使用 `*`。
 
@@ -247,5 +249,5 @@ $quickConfig = Join-Path (Get-Location) ('quick-' + [guid]::NewGuid().ToString('
 - 外置缓存使用独立before／after、originals及归属子收据；反部署只撤回本项目有依据且未后改的新增或替换内容，原有、后改、仍活用或归属未知的对象保留并报告，不按整个共享缓存目录删除。生命周期核心仍留在本平台部署／反部署原生脚本。
 
 <a id="🔚" href="#前言" style="font-size:17px; color:green; font-weight:bold;">我是有底线的➤点我回到首页</a>
-**扫码访问：** 地址生成后仍逐行显示完整 URL，并分别生成用户端、管理端的本地二维码。支持颜色且足够宽的终端直接显示黑白码；窄终端、非 TTY、`NO_COLOR` 或 Windows 纯文本环境，打开日志列出的 `.runtime/access-qr.*/index.html`（Windows 为 `access-qr-编号`）扫码，可保存 SVG/PNG。二维码不经过在线服务；隧道地址变化会重新生成，退出时页面标记失效。服务器可通过环境变量或 `.runtime/config.env` 的 `PUBLIC_BASE_URL=https://实际域名` 指定不含账户、查询参数或片段的基地址；未配置时仅显示明确标为“仅本机”的回环入口，手机无法访问。二维码辅助失败只告警，原 URL 与健康服务保留；产物由既有反部署清单管理。详见[二维码输出、固定依赖与使用边界](../公共组件/地址二维码/README.md)。
+**扫码访问：** 地址生成后仍逐行显示完整 URL，并分别生成用户端、管理端的本地二维码。支持颜色且足够宽的终端直接显示黑白码；窄终端、非 TTY、`NO_COLOR` 或 Windows 纯文本环境，打开日志列出的 `.runtime/access-qr.*/index.html`（Windows 为 `access-qr-编号`）扫码，可保存 SVG/PNG。二维码不经过在线服务；隧道地址变化会重新生成，退出时页面标记失效。服务器可通过环境变量或 `.runtime/config.env` 的 `PUBLIC_BASE_URL=https://实际域名` 指定不含账户、查询参数或片段的基地址；脚本验证公网证书及健康响应后才显示网址和二维码。未配置时以项目 CA 在原回环端口提供本机 HTTPS，仅部署主机可访问。二维码辅助失败只告警，原 URL 与健康服务保留，产物仍由反部署清单管理。详见[二维码输出、固定依赖与使用边界](../公共组件/地址二维码/README.md)。
 

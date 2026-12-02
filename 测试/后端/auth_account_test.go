@@ -125,6 +125,135 @@ func TestFormalEmailUnavailableNeverReturnsDemoCodeAndAdminIsProtected(t *testin
 		t.Fatal("demo password accepted in formal")
 	}
 }
+
+func TestRegistrationWithoutEmailInFormalMode(t *testing.T) {
+	_, server := authTestSetup(t, false)
+	const password = "password-original"
+	signup := map[string]string{
+		"username": "name-only-user", "password": password, "confirm_password": password,
+	}
+	for _, attempt := range []struct {
+		username string
+		email    string
+	}{
+		{username: "name-only-user"},
+		{username: "blank-email-user", email: " \t "},
+	} {
+		signup["username"] = attempt.username
+		if attempt.email != "" {
+			signup["email"] = attempt.email
+		}
+		status, out := request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
+		if status != 200 || out["user"].(map[string]any)["email"] != nil {
+			t.Fatal(status, out)
+		}
+		accountToken(t, server, attempt.username, password)
+	}
+	status, _ := request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
+	if status != 409 {
+		t.Fatal("duplicate username accepted", status)
+	}
+	signup["username"] = "invalid-email-user"
+	signup["email"] = "invalid-email"
+	status, _ = request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
+	if status != 422 {
+		t.Fatal("invalid supplied email accepted", status)
+	}
+	delete(signup, "email")
+	signup["code"] = "123456"
+	status, _ = request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
+	if status != 422 {
+		t.Fatal("code without email accepted", status)
+	}
+	status, _ = request(t, server, "POST", "/api/v1/auth/reset-password", "", "", signup)
+	if status != 422 {
+		t.Fatal("reset without email accepted", status)
+	}
+}
+
+func TestAccountPasswordMinimumFollowsDebugDeployment(t *testing.T) {
+	const (
+		fourRunes   = "学术调试"
+		threeRunes  = "学术调"
+		eightRunes  = "运行验证确认密码"
+		limitedCode = "046812"
+		email       = "password-minimum@example.test"
+	)
+	for _, scenario := range []struct {
+		name, environment string
+		demo, debug       bool
+		wantShort         int
+	}{
+		{name: "debug", environment: "debug", debug: true, wantShort: 200},
+		{name: "production", environment: "production", wantShort: 422},
+		{name: "demo", environment: "production", demo: true, wantShort: 422},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			api := NewAPI(NewEngine(NewMemoryStore()), Config{
+				Environment: scenario.environment, DemoMode: scenario.demo,
+				AdminPassword: "test-admin-password", CustomerPassword: "test-buyer-password",
+			})
+			server := httptest.NewTLSServer(api)
+			t.Cleanup(server.Close)
+			for _, path := range []string{"/api/v1/auth/config", "/api/v1/shop-config"} {
+				status, out := request(t, server, "GET", path, "", "", nil)
+				if status != 200 || out["debug_mode"] != scenario.debug {
+					t.Fatalf("%s: %d %v", path, status, out)
+				}
+			}
+
+			signup := func(username, password string) int {
+				t.Helper()
+				status, _ := request(t, server, "POST", "/api/v1/auth/register", "", "", map[string]string{
+					"username": username, "password": password, "confirm_password": password,
+				})
+				return status
+			}
+			if status := signup("three-runes", threeRunes); status != 422 {
+				t.Fatal("three-rune password accepted", status)
+			}
+			if status := signup("oversize-password", strings.Repeat("学", 171)); status != 422 {
+				t.Fatal("password larger than 512 bytes accepted", status)
+			}
+			if status := signup("four-runes", fourRunes); status != scenario.wantShort {
+				t.Fatal("four-rune registration", status)
+			}
+			if scenario.debug {
+				accountToken(t, server, "four-runes", fourRunes)
+			}
+			if status := signup("eight-runes", eightRunes); status != 200 {
+				t.Fatal("eight-rune registration", status)
+			}
+
+			now := api.engine.Now()
+			api.mu.Lock()
+			api.emailCodes[email+":register"] = emailChallenge{
+				digest: challengeDigest(email, "register", limitedCode), sent: now, expires: now.Add(time.Minute),
+			}
+			api.emailCodes[email+":reset_password"] = emailChallenge{
+				digest: challengeDigest(email, "reset_password", limitedCode), sent: now, expires: now.Add(time.Minute),
+			}
+			api.mu.Unlock()
+			status, out := request(t, server, "POST", "/api/v1/auth/register", "", "", map[string]string{
+				"username": "reset-user", "email": email, "code": limitedCode,
+				"password": eightRunes, "confirm_password": eightRunes,
+			})
+			if status != 200 {
+				t.Fatal(status, out)
+			}
+			status, out = request(t, server, "POST", "/api/v1/auth/reset-password", "", "", map[string]string{
+				"email": email, "code": limitedCode, "password": fourRunes, "confirm_password": fourRunes,
+			})
+			if status != scenario.wantShort {
+				t.Fatal("four-rune password reset", status, out)
+			}
+			if scenario.debug {
+				accountToken(t, server, email, fourRunes)
+			}
+		})
+	}
+}
+
 func TestDemoAdminUses1234AndPublicConfigMatches(t *testing.T) {
 	_, server := authTestSetup(t, true)
 	_, user := accountToken(t, server, "admin", "1234")

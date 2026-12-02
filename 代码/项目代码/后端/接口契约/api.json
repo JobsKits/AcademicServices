@@ -2,6 +2,7 @@
   "version": "1.3.0",
   "base_path": "/api/v1",
   "rules": [
+    "Deployed pages, APIs, and reverse-proxy origins use TLS over HTTPS. JobsIM upstream URLs must use HTTPS.",
     "Bearer session token",
     "Idempotency-Key required for business mutations; auth/login, auth/email-code, auth/register, auth/reset-password and auth/profile are exempt",
     "expected_version required for case actions",
@@ -9,7 +10,7 @@
     "timestamps RFC3339 UTC",
     "401/403/409/422 never become demo successes",
     "network/5xx fallback to isolated local demo; unknown real writes retain original key and reconcile by reload; never replay demo writes",
-    "Success is final 2xx; redirects are not success. File size limit 8 MiB. Production supports email-verified customer registration and fixed seed admin/customer identities.",
+    "Success is final 2xx; redirects are not success. File size limit 8 MiB. Production supports customer registration with optional email and fixed seed admin/customer identities.",
     "Shop products and orders use current schema 2; shop writes require stable Idempotency-Key and optimistic expected_version for edits/actions.",
     "PAYMENT_MODE defaults to manual in production and joint debug, and mock in development or test. Legacy Demo forces mock. Debug uses isolated file storage, a loopback JobsIM service and synthetic payment imagery. The reserved real mode rejects pay until a verified SDK gateway is implemented.",
     "DEMO_MODE is explicit; formal /shop-config never returns demo_credentials. Demo forces mock.",
@@ -774,7 +775,7 @@
       "id": "string",
       "title": "1..120 chars",
       "image": "HTTPS, packaged path or PNG/JPEG/WebP data URL",
-      "target_url": "empty or absolute HTTP(S) URL; no userinfo/control characters",
+      "target_url": "empty or an absolute HTTPS URL without credentials or control characters; legacy plaintext targets are returned as empty",
       "active": "boolean",
       "sort_order": "integer 0..1000000",
       "version": "positive integer",
@@ -842,6 +843,15 @@
     ],
     "write_rules": "Stable Idempotency-Key; version conflicts 409; mutation + audit + receipt atomically persisted. Unpublish via active=false. /shop-operations/{key} returns banner for resource_type=banner."
   },
+  "auth_config": {
+    "method": "GET",
+    "path": "/auth/config",
+    "auth": "public",
+    "response": {
+      "debug_mode": "true only in the isolated joint debugging environment",
+      "registration_email_verification_required": "boolean; default true for a supplied email"
+    }
+  },
   "email_code": {
     "method": "POST",
     "path": "/auth/email-code",
@@ -865,10 +875,10 @@
     "method": "POST",
     "path": "/auth/register",
     "body": {
-      "email": "verified@example.test",
-      "code": "six digits from email",
+      "email": "optional email address",
+      "code": "six digits from email when verifying the supplied address",
       "username": "3–32 letters/numbers/_/-",
-      "password": "at least 8 characters, at most 512 bytes",
+      "password": "4 Unicode characters minimum in debug mode, 8 otherwise; at most 512 bytes",
       "confirm_password": "must match password"
     },
     "response": {
@@ -876,9 +886,11 @@
       "user": "public user"
     },
     "rules": [
-      "Email and username unique case-insensitively; one-time code consumed only after atomic account save.",
+      "Omit email and code or leave both blank to register with username and password alone. The public registration_email_verification_required policy applies only to a supplied email.",
+      "When the policy is disabled, a supplied address without a code is saved as contact information. Any supplied code requires a valid email and is verified.",
+      "Usernames and verified email identities are unique case-insensitively. A one-time code is consumed only after atomic account save.",
       "Passwords use per-account salt and PBKDF2-SHA256; user record and avatar survive file/PG store restart.",
-      "Login after success uses the same email or username and password."
+      "After registration, use username and password to log in. A verified email also supports login and password recovery."
     ]
   },
   "reset_password": {
@@ -887,7 +899,7 @@
     "body": {
       "email": "bound@example.test",
       "code": "six digits for reset_password",
-      "password": "new password",
+      "password": "new password with the same limits as registration",
       "confirm_password": "same new password"
     },
     "response": {

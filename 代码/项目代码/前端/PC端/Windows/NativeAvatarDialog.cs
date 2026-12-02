@@ -4,10 +4,10 @@ using static Zhixu.ShopStore;
 
 namespace Zhixu;
 
-sealed class NativeAvatarPicture : PictureBox
+sealed class NativeImagePicture : PictureBox
 {
     MemoryStream? imageStream;
-    public NativeAvatarPicture()
+    public NativeImagePicture()
     {
         SizeMode=PictureBoxSizeMode.Zoom;
         TabStop=false;
@@ -17,7 +17,11 @@ sealed class NativeAvatarPicture : PictureBox
         if(!encoded.StartsWith("data:image/",StringComparison.Ordinal))return;
         int separator=encoded.IndexOf(',');
         if(separator<0)return;
-        var stream=new MemoryStream(Convert.FromBase64String(encoded[(separator+1)..]));
+        SetBytes(Convert.FromBase64String(encoded[(separator+1)..]));
+    }
+    public void SetBytes(byte[] bytes)
+    {
+        var stream = new MemoryStream(bytes);
         try
         {
             var image=Image.FromStream(stream,true,true);
@@ -42,7 +46,7 @@ sealed class NativeAvatarPicture : PictureBox
 sealed class NativeAvatarDialog : Form
 {
     readonly ShopStore store;
-    readonly NativeAvatarPicture preview=new(){Width=116,Height=116,Margin=new(0,0,0,16)};
+    readonly NativeImagePicture preview=new(){Width=116,Height=116,Margin=new(0,0,0,16)};
     readonly Label error=new(){AutoSize=true,MaximumSize=new(520,0),ForeColor=Color.Firebrick,Margin=new(0,14,0,0)};
     readonly FlowLayoutPanel body=new(){Dock=DockStyle.Fill,AutoScroll=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new(28)};
     readonly FlowLayoutPanel actions=new(){Dock=DockStyle.Bottom,Height=76,Padding=new(22,14,22,14),FlowDirection=FlowDirection.RightToLeft};

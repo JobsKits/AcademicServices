@@ -10,9 +10,9 @@
 
 `shop_test.dart` 验证用户端与管理端复用的商城源码。使用内存 HTTP 替身和隔离偏好设置，不连接真实支付，不修改运行中的业务数据。
 
-`auth_repository_test.dart` 覆盖正式环境断网不生成用户权限、显式Demo后台admin/1234免登录、正式服务配置覆盖Demo编译标记、离线Demo邮箱注册／改名／用户名或邮箱登录／重置密码，以及正式邮件服务不可用时明确失败。
+`auth_repository_test.dart` 覆盖正式环境断网不生成用户权限、显式 Demo 后台自动进入、正式服务配置覆盖 Demo 编译标记、离线无邮箱账户隔离、已验证邮箱的登录与找回，以及 SMTP 返回失败时显示错误。
 
-`auth_experience_test.dart` 通过真实商城组件与隔离 HTTP 替身验证账户体验，共15项。VM与Chrome分别检查共享界面及Web宽屏顶栏，覆盖游客首页、完整账户门、正式后台拦截、Demo自动进入、配置请求竞态、游客个人路由及鼠标轮播。
+`auth_experience_test.dart` 通过真实商城组件与隔离 HTTP 替身验证账户体验。本轮增加邮箱留空注册和正式模式关闭验证后使用联系邮箱，连同商城、账户仓库和后台共 80 项 Flutter VM 测试通过。
 
 ## 一、<span id="run">运行</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a>
 
@@ -25,9 +25,9 @@ python3 './测试/运行测试.py/运行测试.py' --group flutter
 只运行商城用例时，在 `../../../../代码/项目代码/前端/移动端/Flutter/` 执行：
 
 ```shell
-flutter test --no-pub ../../../../测试/前端/移动端/Flutter/shop_test.dart
-flutter test --no-pub ../../../../测试/前端/移动端/Flutter/auth_experience_test.dart
-flutter test --no-pub ../../../../测试/前端/移动端/Flutter/manual_payment_test.dart
+flutter test --no-pub ../../../../../测试/前端/移动端/Flutter/shop_test.dart
+flutter test --no-pub ../../../../../测试/前端/移动端/Flutter/auth_experience_test.dart
+flutter test --no-pub ../../../../../测试/前端/移动端/Flutter/manual_payment_test.dart
 dart analyze --format machine lib/Shop
 ```
 

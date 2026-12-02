@@ -27,6 +27,30 @@ void main() {
     'token': 'token-$name',
     'user': {'id': name, 'name': name, 'role': 'customer'},
   };
+  test(
+    'saved local HTTP migrates and new plaintext connections are rejected',
+    () {
+      expect(
+        WorkspaceRepository.migrateStoredUrl('http://10.0.2.2:8180/api/v1'),
+        'https://127.0.0.1:8180/api/v1',
+      );
+      expect(
+        WorkspaceRepository.migrateStoredUrl('http://[::1]:8080/api/v1'),
+        'https://[::1]:8080/api/v1',
+      );
+      expect(
+        WorkspaceRepository.migrateStoredUrl('http://example.test/api/v1'),
+        isNull,
+      );
+      final repo = setup((_) async => throw StateError('Unexpected request'));
+      expect(
+        () => repo.setBaseUrl('http://localhost:8180/api/v1'),
+        throwsA(isA<ApiFailure>()),
+      );
+      expect(repo.baseUrl, 'https://example.test/api/v1');
+      repo.dispose();
+    },
+  );
   test('real empty list stays empty and does not become sample data', () async {
     final repo = setup(
       (r) async => r.url.path.endsWith('login')

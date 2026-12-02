@@ -181,7 +181,7 @@ func TestBannerSeedsPersistOnStartupWithoutReplacingConfiguration(t *testing.T) 
 }
 func TestBannerUnsafeImagesAndLinksAreRejected(t *testing.T) {
 	e := NewEngine(NewMemoryStore())
-	for _, url := range []string{"javascript:alert(1)", "data:text/html,test", "//example.org", "https://name:password@example.org/", "https://example.org/\nheader", "file:///tmp/document"} {
+	for _, url := range []string{"http://example.org/course", "javascript:alert(1)", "data:text/html,test", "//example.org", "https://name:password@example.org/", "https://example.org/\nheader", "file:///tmp/document"} {
 		in := bannerFixture(t)
 		in.TargetURL = url
 		if _, err := e.SaveBanner(testCtx, testAdmin, "", uuid(), in); ProblemOf(err).Status != 422 {
@@ -201,9 +201,35 @@ func TestBannerUnsafeImagesAndLinksAreRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	in = bannerFixture(t)
-	in.TargetURL = "http://example.org/course"
+	in.TargetURL = "https://example.org/course"
 	in.Image = "https://example.org/banner.png"
 	if _, err := e.SaveBanner(testCtx, testAdmin, "", uuid(), in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyBannerLinksAreDisabledWithoutOverwritingStorage(t *testing.T) {
+	e := NewEngine(NewMemoryStore())
+	const oldURL = "http://example.org/course"
+	err := e.Store.Update(testCtx, func(state *State) error {
+		state.Banners = map[string]*Banner{"legacy": {ID: "legacy", TargetURL: oldURL, Active: true}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, all := range []bool{false, true} {
+		banners, err := e.Banners(testCtx, all)
+		if err != nil || len(banners) != 1 || banners[0].TargetURL != "" {
+			t.Fatalf("all=%t: %+v, %v", all, banners, err)
+		}
+	}
+	if err := e.Store.View(testCtx, func(state *State) error {
+		if state.Banners["legacy"].TargetURL != oldURL {
+			t.Fatal("read rewrote the legacy record")
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 }

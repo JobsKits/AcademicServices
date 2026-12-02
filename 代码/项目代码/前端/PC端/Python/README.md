@@ -41,6 +41,8 @@
 
 当前支付记录mode为mock，渠道为alipay或wechat，确认后显示待完成；该记录不代表实际扣款。真实支付SDK、签名与回调随商户资料接入。商品图先显示随包品牌图，图片加载失败保留兜底。
 
+默认 API 为 `https://127.0.0.1:8080/api/v1`。连接本地调试时，先在设置填入终端显示的 HTTPS API。若 Python 运行时使用独立的 OpenSSL 证书库，可用 `SSL_CERT_FILE` 为本进程指定部署生成的公开 `root-ca.pem`。
+
 源码入口为 `Zhixu/src/zhixu/shop.py`，数据仓库为 `shop_repository.py`，十语言资源为 `Assets/shop_strings.json`；配置保存主题、语言、API和超时，不保存登录口令或会话。源码与Qt离屏测试见[测试说明](../../../../../测试/前端/PC端/Python/README.md)，完整订单HTTP回归与未验证设备见[商城回归](../../../../../测试/商城回归/README.md)。本次源码变化须重新构建安装包才能进入成品，不把磁盘现有成品当作当前源码产物。
 
 ## 四、<span id="scripts-build">双击入口与打包</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>

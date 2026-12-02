@@ -17,7 +17,7 @@ export function navigationKind(target: string, origin: string, mainFrame: boolea
   }
   try {
     const parsed = url.URL.parseURL(target);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.hostname.length === 0 ||
+    if (parsed.protocol !== 'https:' || parsed.hostname.length === 0 ||
       parsed.username.length > 0 || parsed.password.length > 0 || parsed.port === '0') {
       return 'blocked';
     }

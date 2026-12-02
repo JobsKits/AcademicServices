@@ -1,5 +1,8 @@
 import copy
 import json
+import os
+import ssl
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -17,7 +20,7 @@ def case():
 
 class FakeClient:
     def __init__(self):
-        self.base = "http://127.0.0.1:8080/api/v1"
+        self.base = "https://127.0.0.1:8080/api/v1"
         self.token = ""
         self.calls = []
         self.mode = "real"
@@ -273,9 +276,9 @@ class RepositoryTest(unittest.TestCase):
         self.assertEqual(state["cases"], [])
 
     def test_url_policy(self):
-        self.assertEqual(api_url("http://localhost:8080"), "http://localhost:8080/api/v1")
+        self.assertEqual(api_url("http://localhost:8080", migrate_loopback=True), "https://localhost:8080/api/v1")
         self.assertEqual(api_url("https://example.org/api/v1/"), "https://example.org/api/v1")
-        for url in ("http://example.org", "https://user:pass@example.org", "file:///tmp/a", "https://example.org?token=a"):
+        for url in ("http://localhost:8080", "http://example.org", "https://user:pass@example.org", "file:///tmp/a", "https://example.org?token=a"):
             with self.subTest(url=url), self.assertRaises(ApiError):
                 api_url(url)
 
@@ -284,6 +287,22 @@ class HttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.seen = []
+        fixture = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(fixture.cleanup)
+        key = Path(fixture.name) / "key.pem"
+        cert = Path(fixture.name) / "cert.pem"
+        subprocess.run(
+            ["openssl", "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048",
+             "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+             "-days", "1", "-keyout", str(key), "-out", str(cert)],
+            check=True, capture_output=True,
+        )
+        tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls_context.load_cert_chain(certfile=cert, keyfile=key)
+        trust = patch.dict(os.environ, {"SSL_CERT_FILE": str(cert)})
+        trust.start()
+        cls.addClassCleanup(trust.stop)
+
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 HttpTests.seen.append((self.path, self.headers.get("Authorization")))
@@ -296,9 +315,10 @@ class HttpTests(unittest.TestCase):
             def log_message(self, *_):
                 pass
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.server.socket = tls_context.wrap_socket(cls.server.socket, server_side=True)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
-        cls.client = HttpClient(f"http://127.0.0.1:{cls.server.server_port}/api/v1")
+        cls.client = HttpClient(f"https://127.0.0.1:{cls.server.server_port}/api/v1")
         cls.client.token = "private-token"
 
     @classmethod
@@ -307,17 +327,17 @@ class HttpTests(unittest.TestCase):
         cls.server.server_close()
         cls.thread.join()
 
-    def test_real_http_authorization_header(self):
+    def test_real_https_authorization_header(self):
         self.assertTrue(self.client.request("GET", "/ok")["ok"])
         self.assertEqual(self.seen[-1][1], "Bearer private-token")
 
-    def test_real_http_401_not_offline(self):
+    def test_real_https_401_not_offline(self):
         with self.assertRaises(ApiError) as caught:
             self.client.request("GET", "/401")
         self.assertNotIsInstance(caught.exception, OfflineError)
         self.assertEqual(caught.exception.status, 401)
 
-    def test_real_http_503_is_offline(self):
+    def test_real_https_503_is_offline(self):
         with self.assertRaises(OfflineError):
             self.client.request("GET", "/503")
 

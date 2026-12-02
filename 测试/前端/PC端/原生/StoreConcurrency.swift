@@ -11,12 +11,13 @@ import Foundation
     struct Call {
         let path: String
         let key: String?
+        let timeout: Double
         let continuation: CheckedContinuation<[String: Any], Error>
     }
     static var calls: [Call] = []
     static func request(base: String, token: String, timeout: Double, path: String, body: [String: Any]? = nil, key: String? = nil, method: String? = nil) async throws -> [String: Any] {
         return try await withCheckedThrowingContinuation { continuation in
-            calls.append(Call(path: path, key: key, continuation: continuation))
+            calls.append(Call(path: path, key: key, timeout: timeout, continuation: continuation))
         }
     }
     static func decode<T: Decodable>(_ type: T.Type, from value: Any?) throws -> T {
@@ -186,6 +187,32 @@ import Foundation
             precondition(stale.status == 499)
         }
         precondition(store.user == nil && store.orders.isEmpty)
-        print("PASS 11 Swift scenarios: 8 write/read guards, old login success/401 exclusion, cancelled authentication late-response isolation")
+
+        store.api = "https://127.0.0.1:8080/api/v1"
+        store.demoAvailable = true
+        store.timeout = 500
+        let emailIndex = StoreFixtureAPI.calls.count
+        let emailCode = Task {
+            try await store.authEmailCode(email: "mail-failure@example.test", purpose: "register")
+        }
+        await StoreFixtureAPI.wait(emailIndex + 1)
+        precondition(StoreFixtureAPI.calls[emailIndex].path == "/auth/email-code")
+        precondition(StoreFixtureAPI.calls[emailIndex].timeout == 15_000)
+        StoreFixtureAPI.calls[emailIndex].continuation.resume(throwing: APIError(status: 503, message: "email_unavailable"))
+        do {
+            _ = try await emailCode.value
+            fatalError("SMTP failure generated an offline demo code")
+        } catch let failure as APIError {
+            precondition(failure.status == 503 && failure.message == "email_unavailable")
+        }
+        let configRequest = Task { await store.authenticationPolicy() }
+        await StoreFixtureAPI.wait(emailIndex + 2)
+        precondition(StoreFixtureAPI.calls[emailIndex + 1].path == "/auth/config")
+        precondition(StoreFixtureAPI.calls[emailIndex + 1].timeout == 500)
+        StoreFixtureAPI.succeed(emailIndex + 1, ["registration_email_verification_required": false, "debug_mode": true])
+        let debugPolicy = await configRequest.value
+        precondition(!debugPolicy.emailVerificationRequired && debugPolicy.passwordMinimum == 4)
+        precondition(debugPolicy.acceptsPassword("字😊ab") && !debugPolicy.acceptsPassword("😊ab"))
+        print("PASS 13 Swift scenarios: 8 write/read guards, old login success/401 exclusion, cancelled authentication, SMTP timeout/error passthrough, debug password policy")
     }
 }

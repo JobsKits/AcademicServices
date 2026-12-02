@@ -147,12 +147,16 @@ func validUsername(value string) bool {
 	}
 	return true
 }
-func validPassword(password, confirmation string) error {
+func (a *API) validAccountPassword(password, confirmation string) error {
 	if password != confirmation {
 		return invalid("两次输入的密码不一致")
 	}
-	if utf8.RuneCountInString(password) < 8 || len(password) > 512 {
-		return invalid("密码至少8个字符，最多512字节")
+	minimum := 8
+	if a.config.Environment == "debug" {
+		minimum = 4
+	}
+	if utf8.RuneCountInString(password) < minimum || len(password) > 512 {
+		return invalid(fmt.Sprintf("密码至少%d个字符，最多512字节", minimum))
 	}
 	return nil
 }
@@ -192,7 +196,10 @@ func (a *API) publicAuth(w http.ResponseWriter, r *http.Request) bool {
 		if err != nil {
 			fail(w, err)
 		} else {
-			respond(w, http.StatusOK, map[string]bool{"registration_email_verification_required": required})
+			respond(w, http.StatusOK, map[string]bool{
+				"registration_email_verification_required": required,
+				"debug_mode": a.config.Environment == "debug",
+			})
 		}
 		return true
 	}
@@ -356,9 +363,16 @@ func (a *API) registerAccount(w http.ResponseWriter, r *http.Request, reset bool
 		fail(w, err)
 		return
 	}
-	email, err := normalizedEmail(in.Email)
-	if err != nil {
-		fail(w, err)
+	email := strings.TrimSpace(in.Email)
+	var err error
+	if reset || email != "" {
+		email, err = normalizedEmail(email)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+	} else if in.Code != "" {
+		fail(w, invalid("使用邮箱验证码时请填写邮箱地址"))
 		return
 	}
 	in.Username = strings.TrimSpace(in.Username)
@@ -366,7 +380,7 @@ func (a *API) registerAccount(w http.ResponseWriter, r *http.Request, reset bool
 		fail(w, invalid("用户名须为3至32个字母、汉字、数字、下划线或短横线"))
 		return
 	}
-	if err = validPassword(in.Password, in.ConfirmPassword); err != nil {
+	if err = a.validAccountPassword(in.Password, in.ConfirmPassword); err != nil {
 		fail(w, err)
 		return
 	}
@@ -395,7 +409,7 @@ func (a *API) registerAccount(w http.ResponseWriter, r *http.Request, reset bool
 	// Read the policy and persist the account atomically with respect to settings changes.
 	err = a.engine.Store.Update(r.Context(), func(s *State) error {
 		if !verifyEmail {
-			if s.requiresRegistrationEmailVerification() {
+			if email != "" && s.requiresRegistrationEmailVerification() {
 				return invalid("邮箱验证码无效或已过期")
 			}
 			if !a.allowEmailOperation(now, r.RemoteAddr) {

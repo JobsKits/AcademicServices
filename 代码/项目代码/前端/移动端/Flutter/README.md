@@ -33,7 +33,16 @@ flutter run -d '模拟器设备ID' --target lib/main_coordinator.dart --dart-def
 
 替换模拟器 ID 及本轮 API 地址。在 iOS 模拟器使用 `xcrun simctl keychain booted add-root-cert '/本轮公开CA目录/root-ca.cer'` 依需导入公开 CA。协调人员和买方入口共用现有 iOS Bundle ID，在同一模拟器分别安装时会替换当前构建。
 
-浏览器默认使用当前站点的 `/api/v1`。Android 模拟器默认访问 `10.0.2.2`，iOS 模拟器默认访问 `127.0.0.1`。iPhone 和 Mac 连在同一可信 Wi-Fi 时，可选 [MacOS 局域网调试](../../../../../部署/MacOS/README.md#lan-debug)，复制终端显示的 API 地址运行调试构建。
+浏览器默认使用当前 HTTPS 站点的 `/api/v1`。Android 与 iOS 模拟器默认使用 `https://127.0.0.1:8080/api/v1`。Android 模拟器调试使用端口反向转发，并向调试构建传入终端所示的公开 CA。下例端口和证书路径须替换成本轮实际值。
+
+```shell
+adb reverse tcp:8180 tcp:8180
+flutter run -d 'Android模拟器设备ID' \
+  --dart-define=API_BASE_URL=https://127.0.0.1:8180/api/v1 \
+  --dart-define=DEBUG_CA_PEM="$(cat '/本轮公开CA目录/root-ca.pem')"
+```
+
+`DEBUG_CA_PEM` 仅在 Android 调试构建生效，TLS 继续校验证书链和主机名。iPhone 和 Mac 连在同一可信 Wi-Fi 时，可选 [MacOS 局域网调试](../../../../../部署/MacOS/README.md#lan-debug)，复制终端显示的 API 地址运行调试构建。
 
 ```shell
 flutter devices
@@ -56,7 +65,7 @@ flutter run -d 'iPhone设备ID' --dart-define=API_BASE_URL=https://192.168.1.15:
 
 首页与商品详情允许游客浏览。游客顶栏显示有背景色的“登录 / 注册”和唯一齿轮设置；登录成功自动刷新数据，头像与用户名替换登录入口，并显示“我的订单”。游客触发购买、订单或“我的”时先进入账户门，登录成功才显示私有页面；取消登录留在首页或原公开页面，成功后继续原任务而不自动提交有副作用操作。已登录设置集中在个人中心，游客设置仅提供语言、主题及Demo连接选项，不重复放登录入口。普通页面不显示常驻“重新加载”按钮，真实空态与请求失败使用“重试”恢复。
 
-账户门同时提供登录、注册、忘记密码。登录支持绑定邮箱或用户名；注册需邮箱验证码、用户名、至少8位密码及一致的确认密码；忘记密码通过绑定邮箱验证码重置。正式邮件依赖后端SMTP配置，未配置或发送失败明确报错；Demo未配置SMTP时显示“未发送邮件”的演示验证码。系统随机分配默认头像，可在设置上传不超过2MiB的PNG／JPEG／WebP立即替换，无人工审核。
+账户门同时提供登录、注册、忘记密码。注册需用户名及两次一致的密码。注册和重置密码在调试模式至少四个字符，其他模式至少八个字符。邮箱选填，填写后按后台策略验证。注册成功后使用用户名登录，已验证邮箱也可用于登录及收取密码重置验证码。正式邮件依赖后端 SMTP 配置，未配置或发送失败时显示错误。Demo 未配置 SMTP 时显示“未发送邮件”的演示验证码。系统随机分配默认头像，可在设置上传不超过2MiB的PNG／JPEG／WebP立即替换，无人工审核。
 
 用户Web按公开商城组织：宽度达到1100时使用品牌顶栏、首页／我的订单链接及账户入口，商品详情主图与购买决策区按4:6并排；窄屏继续用户指定的图文三Tab。商户宽屏使用商品／订单／轮播职责侧栏，内容工作区保留局部操作。
 
@@ -64,7 +73,7 @@ flutter run -d 'iPhone设备ID' --dart-define=API_BASE_URL=https://192.168.1.15:
 
 商城为单一自营虚拟商品，无物流。商品详情由后台输入，其正文保持经营方原语言；界面交互支持简体中文、繁体中文、藏文、英文、日文、法文、西班牙文、德文、俄罗斯文、韩文。设置持久化语言与主题；手动主题不受系统外观变化影响。
 
-轮播默认打包三张原创暖色引导图，尚未取得配置或初始接口失败时显示本地引导；服务端已有配置且主动全部停用时隐藏轮播，成功空响应不会被兜底图覆盖。多图默认每5秒连续向前循环（组件 autoPlayInterval 可配置），支持鼠标左右拖动、触屏滑动，使用图内右下角可点击的分页标识（当前实心、其余空心）及键盘左右键；不显示页码与播放控制，单图静态无分页标识。只有处于前台、实际可见时才计时，离屏／切Tab／后台／销毁均停止；悬停与拖动期间暂停，松手或鼠标离开后从完整间隔恢复；键盘焦点进入后保持停止，失焦不自动重启。系统减少动效时仅保留手动切换。图片完整 contain 展示，头像、商品与轮播网络图加载前及失败后均保留品牌图。轮播点击合法 HTTP(S) 地址通过系统默认浏览器打开，Web 使用新标签；跳转失败给出提示。商户可上传不超过2MiB的 PNG／JPEG／WebP，或填写图片URL。
+轮播默认打包三张原创暖色引导图，尚未取得配置或初始接口失败时显示本地引导；服务端已有配置且主动全部停用时隐藏轮播，成功空响应不会被兜底图覆盖。多图默认每5秒连续向前循环（组件 autoPlayInterval 可配置），支持鼠标左右拖动、触屏滑动，使用图内右下角可点击的分页标识（当前实心、其余空心）及键盘左右键；不显示页码与播放控制，单图静态无分页标识。只有处于前台、实际可见时才计时，离屏／切Tab／后台／销毁均停止；悬停与拖动期间暂停，松手或鼠标离开后从完整间隔恢复；键盘焦点进入后保持停止，失焦不自动重启。系统减少动效时仅保留手动切换。图片完整 contain 展示，头像、商品与轮播网络图加载前及失败后均保留品牌图。轮播点击合法 HTTPS 地址通过系统默认浏览器打开，Web 使用新标签；跳转失败给出提示。商户可上传不超过2MiB的 PNG／JPEG／WebP，或填写图片URL。
 
 界面主色为暖棕与米白，黑夜使用暖深背景。商品图支持 HTTPS、打包资源及后台提供的 PNG／JPEG／WebP data URL；本地品牌图先显示，异步加载失败保留。品牌图复用本仓 `icon.png` 并打包在 `Assets/shop-brand.png`，无参考站外链图片依赖。
 
@@ -121,7 +130,7 @@ python3 Tool/prepare_harmony.py \
 
 业务导航复用Flutter已有Material图标与图文Tab，不使用01／02编号。Flutter 内部控件的 Material 字体来自 Flutter SDK（BSD-3-Clause）；鸿蒙启动图为本工程自制 SVG。生成的平台默认图标仍需在正式品牌确认后替换。字体和前端资源随构建打包，不引用竞争网站素材。中日韩文字使用本地 Noto Sans CJK SC，藏文使用本地 Noto Serif Tibetan 后备字体；十语言交互与商品中文字符均做离线字形覆盖检查，来源、OFL许可证与哈希见[字体资源说明](./Assets/Fonts/README.md)。
 
-系统浏览器插件来源：[url_launcher 6.3.3](https://pub.dev/packages/url_launcher/versions/6.3.3)，使用 externalApplication 直接唤起 HTTP(S)，不调用依赖额外查询清单的 canLaunch。iOS／Android／鸿蒙目标设备唤起须分别验收。
+系统浏览器插件来源：[url_launcher 6.3.3](https://pub.dev/packages/url_launcher/versions/6.3.3)，使用 externalApplication 直接唤起 HTTPS，不调用依赖额外查询清单的 canLaunch。iOS／Android／鸿蒙目标设备唤起须分别验收。
 
 上游来源：[HTTP](https://pub.dev/packages/http)、[Shared Preferences](https://pub.dev/packages/shared_preferences)、[File Picker](https://pub.dev/packages/file_picker)、[Flutter 发布记录](https://docs.flutter.dev/release/release-notes)、[Apple Duo 适配说明](https://developer.apple.com/videos/play/tech-talks/111461/)。CPF 远端正式 tag 核对为 `3.35.7+ohos-1.0.5`，它与当前 stable/插件版本不同步，故采用上述 ArkWeb 路线。
 

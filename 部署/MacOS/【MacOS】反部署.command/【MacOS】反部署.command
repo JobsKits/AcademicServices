@@ -795,8 +795,27 @@ lc_context() {
     lc_error '原点属于另一系统入口；请使用原部署系统反部署，不复用其它系统的进程与资源清单。'; return 1
   fi
 }
-# 用启动时间与命令行识别PID，避免PID复用误停。
-lc_identity() { ps -p "$1" -o lstart= -o args= 2>/dev/null; }
+# 固定时间、字符集与列宽，避免终端语言改变同一 PID 的身份。
+lc_identity() {
+  local lc_snapshot
+  lc_snapshot="$(LC_ALL=en_US.UTF-8 TZ=UTC /bin/ps -ww -p "$1" -o lstart= -o args= 2>/dev/null)" || return 1
+  [ -n "$lc_snapshot" ] || return 1
+  printf 'v2 %s\n' "$lc_snapshot"
+}
+# 旧记录仍须逐字匹配系统对同一 PID 的输出。
+lc_identity_matches() {
+  local lc_locale lc_legacy
+  [ -n "$2" ] && [ -n "$3" ] || return 1
+  [ "$2" != "$3" ] || return 0
+  case "$2" in 'v2 '*) return 1;; esac
+  lc_legacy="$(/bin/ps -p "$1" -o lstart= -o args= 2>/dev/null)" || return 1
+  [ "$lc_legacy" != "$2" ] || return 0
+  for lc_locale in en_US.UTF-8 zh_CN.UTF-8 zh_TW.UTF-8 C.UTF-8 C; do
+    lc_legacy="$(/usr/bin/env -u TZ LC_ALL="$lc_locale" /bin/ps -p "$1" -o lstart= -o args= 2>/dev/null)" || continue
+    [ "$lc_legacy" != "$2" ] || return 0
+  done
+  return 1
+}
 # 用跨系统共享目录锁串行化操作，仅回收明确死PID遗锁。
 lc_acquire_lock() {
   mkdir -p "$LC_ROOT" || return 1
@@ -1294,11 +1313,12 @@ lc_stop_recorded() {
     lc_now="$(lc_identity "$lc_pid" || true)"
     [ -n "$lc_now" ] || continue
     lc_saved="$(cat "$LC_STATE/processes/$lc_role.identity")"
-    [ "$lc_now" = "$lc_saved" ] || { lc_error "PID已复用或身份变化，保留进程：$lc_role"; return 1; }
+    lc_identity_matches "$lc_pid" "$lc_saved" "$lc_now" || { lc_error "PID已复用或身份变化，保留进程：$lc_role"; return 1; }
+    [ "$(lc_identity "$lc_pid" || true)" = "$lc_now" ] || return 1
     kill -TERM "$lc_pid" || return 1
     lc_count=0
-    while [ -n "$(lc_identity "$lc_pid" || true)" ] && [ "$lc_count" -lt 10 ]; do sleep 1; lc_count=$((lc_count+1)); done
-    [ -z "$(lc_identity "$lc_pid" || true)" ] || { lc_error "进程未退出：$lc_role"; return 1; }
+    while [ "$(lc_identity "$lc_pid" || true)" = "$lc_now" ] && [ "$lc_count" -lt 10 ]; do sleep 1; lc_count=$((lc_count+1)); done
+    [ "$(lc_identity "$lc_pid" || true)" != "$lc_now" ] || { lc_error "进程未退出：$lc_role"; return 1; }
   done
 }
 # 隔离fzf的宿主默认参数，菜单仅接受明确ID。

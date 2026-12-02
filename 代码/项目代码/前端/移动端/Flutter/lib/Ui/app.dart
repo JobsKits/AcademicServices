@@ -13,11 +13,14 @@ import 'theme.dart';
 
 String defaultApiUrl() {
   const configured = String.fromEnvironment('API_BASE_URL');
-  if (configured.isNotEmpty) return configured;
-  if (kIsWeb && Uri.base.host.isNotEmpty) return '${Uri.base.origin}/api/v1';
-  return defaultTargetPlatform == TargetPlatform.android
-      ? 'http://10.0.2.2:8080/api/v1'
-      : 'http://127.0.0.1:8080/api/v1';
+  if (configured.isNotEmpty) {
+    return WorkspaceRepository.migrateStoredUrl(configured) ??
+        WorkspaceRepository.normalizeUrl(configured);
+  }
+  if (kIsWeb && Uri.base.scheme == 'https' && Uri.base.host.isNotEmpty) {
+    return '${Uri.base.origin}/api/v1';
+  }
+  return 'https://127.0.0.1:8080/api/v1';
 }
 
 bool get harmonyHost =>
@@ -47,7 +50,13 @@ class _ZhixuAppState extends State<ZhixuApp> {
       final prefs = await SharedPreferences.getInstance();
       final stored = prefs.getString('theme');
       final api = prefs.getString('api');
-      if (api != null) repo.setBaseUrl(api);
+      if (api != null) {
+        final endpoint = WorkspaceRepository.migrateStoredUrl(api);
+        if (endpoint != null) {
+          repo.setBaseUrl(endpoint);
+          if (endpoint != api) await prefs.setString('api', endpoint);
+        }
+      }
       if (mounted) {
         setState(
           () => mode = ThemeMode.values.firstWhere(

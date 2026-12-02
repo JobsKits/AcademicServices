@@ -103,7 +103,7 @@ def main():
                            f'export const CLIENT_URL: string = {json.dumps(page)};\n')
     print('Copy Dist/Client to ../../../后端/后端代码/client-web on the configured HTTPS server.\n'
           'Open ../鸿蒙/ in DevEco Studio, configure signing, then build HAP and APP.\n'
-          'The ArkWeb host keeps the configured origin inside the app. User-triggered HTTP(S) links open with the system browser handler.\n'
+          'The ArkWeb host keeps the configured origin inside the app. User-triggered HTTPS links open with the system browser handler.\n'
           'Index.ets is the single maintained host source; this tool generates Endpoint.ets only.\n'
           'The production host loads HTTPS, so first launch requires a working network; invalid TLS is rejected.')
 

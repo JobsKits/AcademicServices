@@ -44,7 +44,7 @@ func request(t *testing.T, s *httptest.Server, method, path, token, key string, 
 		r.Header.Set("Idempotency-Key", key)
 	}
 	r.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(r)
+	resp, err := s.Client().Do(r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,8 +225,8 @@ func TestHTTPOriginReverseProxyAndPreflight(t *testing.T) {
 	for _, tc := range []struct {
 		host, origin string
 		want         int
-	}{{"service.example", "https://service.example", 200}, {"service.example", "https://evil.example", 403}, {"127.0.0.1:8080", "http://127.0.0.1:8080", 200}, {"service.example", "http://service.example", 403}, {"service.example", "https://service.example/anything", 403}} {
-		r := httptest.NewRequest("GET", "http://"+tc.host+"/api/v1/services", nil)
+	}{{"service.example", "https://service.example", 200}, {"service.example", "https://evil.example", 403}, {"127.0.0.1:8080", "http://127.0.0.1:8080", 403}, {"service.example", "http://service.example", 403}, {"service.example", "https://service.example/anything", 403}} {
+		r := httptest.NewRequest("GET", "https://"+tc.host+"/api/v1/services", nil)
 		r.Host = tc.host
 		r.Header.Set("Origin", tc.origin)
 		w := httptest.NewRecorder()
@@ -236,12 +236,60 @@ func TestHTTPOriginReverseProxyAndPreflight(t *testing.T) {
 		}
 	}
 	a.config.Origins = []string{"https://admin.example"}
-	r := httptest.NewRequest("OPTIONS", "http://service.example/api/v1/cases", nil)
+	r := httptest.NewRequest("OPTIONS", "https://service.example/api/v1/cases", nil)
 	r.Header.Set("Origin", "https://admin.example")
 	w := httptest.NewRecorder()
 	a.ServeHTTP(w, r)
 	if w.Code != 204 || w.Header().Get("Access-Control-Allow-Origin") != "https://admin.example" {
 		t.Fatal(w)
+	}
+}
+
+func TestDeployedAPIRejectsPlaintextEvenWithForwardedHTTPS(t *testing.T) {
+	for _, mode := range []string{"development", "debug", "production"} {
+		t.Run(mode, func(t *testing.T) {
+			api := NewAPI(NewEngine(NewMemoryStore()), Config{Environment: mode})
+			for _, path := range []string{"/healthz", "/client/", "/admin/", "/api/v1/auth/login"} {
+				request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8180"+path, nil)
+				request.Header.Set("Forwarded", "proto=https")
+				request.Header.Set("X-Forwarded-Proto", "https")
+				response := httptest.NewRecorder()
+				api.ServeHTTP(response, request)
+				if response.Code != http.StatusUpgradeRequired || !strings.Contains(response.Body.String(), "https_required") {
+					t.Fatalf("%s accepted plaintext: %d", path, response.Code)
+				}
+			}
+		})
+	}
+}
+
+func TestConfigAllowsPlaintextOnlyForIsolatedLoopbackTests(t *testing.T) {
+	for name := range map[string]struct{}{
+		"LOCAL_TLS_CERT": {}, "LOCAL_TLS_KEY": {}, "LAN_DEBUG_HTTP": {}, "LAN_DEBUG_HTTPS": {},
+		"JOBS_IM_BASE_URL": {}, "JOBS_IM_HOST_CHAT_TOKEN": {}, "JOBS_IM_CA_FILE": {}, "CORS_ORIGINS": {},
+	} {
+		t.Setenv(name, "")
+	}
+	for _, tc := range []struct {
+		mode, bind string
+		ok         bool
+	}{
+		{"test", "127.0.0.1:8080", true},
+		{"test", "[::1]:8080", true},
+		{"test", "0.0.0.0:8080", false},
+		{"test", "192.168.1.8:8080", false},
+		{"development", "127.0.0.1:8080", false},
+		{"debug", "127.0.0.1:8080", false},
+		{"production", "127.0.0.1:8080", false},
+	} {
+		t.Run(tc.mode+"/"+tc.bind, func(t *testing.T) {
+			t.Setenv("APP_ENV", tc.mode)
+			t.Setenv("LISTEN_ADDR", tc.bind)
+			_, err := LoadConfig()
+			if tc.ok && err != nil || !tc.ok && (err == nil || !strings.Contains(err.Error(), "HTTPS certificate")) {
+				t.Fatalf("%s %s validity = %t, got %v", tc.mode, tc.bind, tc.ok, err)
+			}
+		})
 	}
 }
 func TestHTTPStaticAndHealth(t *testing.T) {
@@ -269,6 +317,8 @@ func TestConfigProductionRejectsDefaults(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	t.Setenv("APP_ENV", "production")
+	t.Setenv("LOCAL_TLS_CERT", "fixture-cert")
+	t.Setenv("LOCAL_TLS_KEY", "fixture-key")
 	_, err := LoadConfig()
 	if err == nil {
 		t.Fatal("production accepted defaults")
@@ -320,6 +370,8 @@ func TestConfigLocalDebugPasswordPolicy(t *testing.T) {
 				"ADMIN_PASSWORD":         tc.admin,
 				"DEMO_CUSTOMER_PASSWORD": tc.customer,
 				"CORS_ORIGINS":           tc.origins,
+				"LOCAL_TLS_CERT":         "fixture-cert",
+				"LOCAL_TLS_KEY":          "fixture-key",
 			} {
 				t.Setenv(name, value)
 			}
@@ -340,7 +392,7 @@ func TestConfigLocalDebugPasswordPolicy(t *testing.T) {
 			if _, ok := api.credentials["customer2"]; ok {
 				t.Fatal("local debug seeded test account")
 			}
-			r := httptest.NewRequest("GET", "http://service.example/api/v1/services", nil)
+			r := httptest.NewRequest("GET", "https://service.example/api/v1/services", nil)
 			r.Header.Set("Origin", "http://service.example")
 			w := httptest.NewRecorder()
 			api.ServeHTTP(w, r)

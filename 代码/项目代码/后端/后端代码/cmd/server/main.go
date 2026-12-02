@@ -21,8 +21,13 @@ func main() {
 	certificateDirectory := flag.String("prepare-debug-tls", "", "生成本轮调试用 HTTPS 证书的绝对目录")
 	privateIP := flag.String("lan-ip", "", "同时加入证书的私有 IPv4")
 	rootDirectory := flag.String("local-ca-dir", "", "保存并复用调试 CA 的绝对目录")
+	deploymentOriginTLS := flag.Bool("deployment-origin-tls", false, "为回环部署源站签发最长 90 天的 HTTPS 证书")
 	resetDatabase := flag.Bool("reset-deployed-database", false, "交互式归零当前部署的业务数据库 [fzf menu]")
 	flag.Parse()
+	if *deploymentOriginTLS && (*certificateDirectory == "" || *rootDirectory == "" || *privateIP != "") {
+		slog.Error("回环源站证书须提供 -prepare-debug-tls 与 -local-ca-dir，且不能指定局域网地址")
+		os.Exit(2)
+	}
 	if *resetDatabase {
 		if err := resetDeployment(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -34,7 +39,7 @@ func main() {
 		return
 	}
 	if *certificateDirectory != "" {
-		if err := prepareDebugTLS(*certificateDirectory, *privateIP, *rootDirectory); err != nil {
+		if err := prepareDebugTLS(*certificateDirectory, *privateIP, *rootDirectory, *deploymentOriginTLS); err != nil {
 			slog.Error("无法准备本地调试证书", "error", err)
 			os.Exit(1)
 		}

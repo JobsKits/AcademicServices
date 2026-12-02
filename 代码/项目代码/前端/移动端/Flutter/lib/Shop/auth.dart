@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../Data/repository.dart' show ApiFailure;
 import '../Ui/demo_login_credentials.dart';
 import 'repository.dart';
 
@@ -35,11 +36,25 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
   Timer? timer;
   String? error, notice;
   String t(String key) => widget.t(key);
+  String get _passwordRules =>
+      t('passwordRules')
+          .replaceAll('{min}', '${widget.repo.accountPasswordMinimum}');
   bool get _needsEmailCode =>
-      mode != 'register' || widget.repo.registrationEmailVerificationRequired;
+      mode != 'register' ||
+      (email.text.trim().isNotEmpty &&
+          widget.repo.registrationEmailVerificationRequired);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.repo.addListener(_configurationChanged);
+  }
+
+  void _configurationChanged() => setState(() {});
 
   @override
   void dispose() {
+    widget.repo.removeListener(_configurationChanged);
     timer?.cancel();
     for (final field in [account, email, username, code, password, confirm]) {
       field.dispose();
@@ -52,6 +67,7 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
     TextEditingController controller, {
     bool secret = false,
     bool mail = false,
+    String? label,
   }) => Padding(
     padding: const EdgeInsets.only(bottom: 16),
     child: TextField(
@@ -61,7 +77,16 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
       autocorrect: false,
       enableSuggestions: !secret,
       keyboardType: mail ? TextInputType.emailAddress : TextInputType.text,
-      decoration: InputDecoration(labelText: t(key)),
+      decoration: InputDecoration(labelText: t(label ?? key)),
+      onChanged: mail
+          ? (_) => setState(() {
+              code.clear();
+              timer?.cancel();
+              cooldown = 0;
+              error = null;
+              notice = null;
+            })
+          : null,
       onSubmitted: (_) {
         if (!sending && mode == 'login') unawaited(submit());
       },
@@ -69,7 +94,10 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
   );
 
   Future<void> sendCode() async {
-    if (requesting || cooldown > 0) return;
+    final address = email.text.trim();
+    if (requesting || cooldown > 0 || !_needsEmailCode || address.isEmpty) {
+      return;
+    }
     setState(() {
       requesting = true;
       error = null;
@@ -77,10 +105,10 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
     });
     try {
       final result = await widget.repo.requestEmailCode(
-        email.text.trim(),
+        address,
         purpose: mode == 'register' ? 'register' : 'reset_password',
       );
-      if (!mounted) return;
+      if (!mounted || address != email.text.trim()) return;
       setState(() {
         notice = result['demo_code'] is String
             ? '${t('demoEmailCode')}: ${result['demo_code']}'
@@ -97,7 +125,15 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
         if (cooldown <= 0) tick.cancel();
       });
     } catch (e) {
-      if (mounted) setState(() => error = t(e.toString()));
+      if (mounted && address == email.text.trim()) {
+        setState(() {
+          error = t(
+            e is ApiFailure && e.code == 'email_unavailable'
+                ? 'email_unavailable'
+                : e.toString(),
+          );
+        });
+      }
     } finally {
       if (mounted) setState(() => requesting = false);
     }
@@ -121,9 +157,10 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
           asAdmin: widget.admin,
         );
       } else {
-        if (password.text.length < 8) throw Exception(t('passwordRules'));
-        if (password.text != confirm.text) {
-          throw Exception(t('passwordMismatch'));
+        widget.repo.validateAccountPassword(password.text, confirm.text);
+        if (_needsEmailCode &&
+            (email.text.trim().isEmpty || code.text.trim().isEmpty)) {
+          throw ApiFailure('required');
         }
         if (mode == 'register') {
           await widget.repo.register(
@@ -153,7 +190,13 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
       }
       if (mounted && widget.repo.user != null) Navigator.pop(context);
     } catch (e) {
-      if (mounted) setState(() => error = t(e.toString()));
+      if (mounted) {
+        setState(() {
+          error = e is ApiFailure && e.message == 'passwordRules'
+              ? _passwordRules
+              : t(e.toString());
+        });
+      }
     } finally {
       if (mounted) setState(() => sending = false);
     }
@@ -181,6 +224,7 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
                             mode = tab;
                             error = null;
                             notice = null;
+                            code.clear();
                             password.clear();
                             confirm.clear();
                           }),
@@ -217,14 +261,25 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
             if (mode == 'login')
               field('loginAccount', account)
             else ...[
-              field('email', email, mail: true),
+              field(
+                'email',
+                email,
+                mail: true,
+                label: mode == 'register' ? 'optionalEmail' : null,
+              ),
               if (_needsEmailCode) ...[
                 OutlinedButton(
-                  onPressed: requesting || sending || cooldown > 0
+                  onPressed:
+                      requesting ||
+                          sending ||
+                          cooldown > 0 ||
+                          email.text.trim().isEmpty
                       ? null
                       : sendCode,
                   child: Text(
-                    cooldown > 0 ? '${t('sendCode')} ($cooldown)' : t('sendCode'),
+                    cooldown > 0
+                        ? '${t('sendCode')} ($cooldown)'
+                        : t('sendCode'),
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -235,7 +290,7 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
             field('password', password, secret: true),
             if (mode != 'login') ...[
               field('confirmPassword', confirm, secret: true),
-              Text(t('passwordRules')),
+              Text(_passwordRules),
             ],
             if (mode == 'login')
               DemoLoginCredentials(

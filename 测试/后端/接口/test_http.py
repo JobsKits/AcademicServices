@@ -4,18 +4,21 @@ import concurrent.futures
 import base64
 import contextlib
 import datetime as dt
+import http.client
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 import uuid
@@ -34,9 +37,17 @@ class HTTPRegression(unittest.TestCase):
         subprocess.run([go, 'build', '-trimpath', '-o', str(cls.binary), './cmd/server'], cwd=ROOT/'代码/项目代码/后端/后端代码', check=True)
         with contextlib.closing(socket.socket()) as sock:
             sock.bind(('127.0.0.1',0)); cls.port = sock.getsockname()[1]
-        cls.base = f'http://127.0.0.1:{cls.port}/api/v1'
+        certs = cls.runtime / 'tls'
+        subprocess.run([str(cls.binary), '-prepare-debug-tls', str(certs), '-lan-ip', '10.0.2.2'], check=True)
+        cls.ca = certs / 'root-ca.pem'
+        cls.tls = ssl.create_default_context(cafile=str(cls.ca))
+        cls.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=cls.tls),
+        )
+        cls.base = f'https://127.0.0.1:{cls.port}/api/v1'
         cls.log = (cls.runtime/'server.log').open('wb')
         cls.env = {**os.environ, 'APP_ENV':'test', 'LISTEN_ADDR':f'127.0.0.1:{cls.port}', 'DATA_DIR':str(cls.runtime/'data'), 'DATABASE_URL':'', 'CORS_ORIGINS':'', 'ADMIN_PASSWORD':'demo-admin-change-me', 'DEMO_CUSTOMER_PASSWORD':'demo-customer', 'PAYMENT_MODE':'mock'}
+        cls.env.update(LOCAL_TLS_CERT=str(certs / 'server.pem'), LOCAL_TLS_KEY=str(certs / 'server.key'))
         cls.start()
     @classmethod
     def start(cls):
@@ -44,7 +55,7 @@ class HTTPRegression(unittest.TestCase):
         for _ in range(100):
             if cls.proc.poll() is not None: raise RuntimeError('server failed to start; '+(cls.runtime/'server.log').read_text())
             try:
-                urllib.request.urlopen(cls.base+'/health',timeout=.2).close(); break
+                cls.opener.open(cls.base+'/health',timeout=.2).close(); break
             except (OSError,urllib.error.URLError): time.sleep(.05)
         else: raise RuntimeError('server readiness timeout')
     @classmethod
@@ -67,7 +78,7 @@ class HTTPRegression(unittest.TestCase):
         if raw: headers['Content-Type']='multipart/form-data; boundary=zhixu-test-boundary'
         request=urllib.request.Request(self.base+path,data=data,headers=headers,method=method)
         try:
-            with urllib.request.urlopen(request,timeout=8) as r: code,payload=r.status,r.read()
+            with self.opener.open(request,timeout=8) as r: code,payload=r.status,r.read()
         except urllib.error.HTTPError as e:
             with e: code,payload=e.code,e.read()
         allowed=(200,201) if expected==200 and (path=='/cases' or raw) else (expected,)
@@ -87,6 +98,17 @@ class HTTPRegression(unittest.TestCase):
     def upload(self,c):
         body=(f'--zhixu-test-boundary\r\nContent-Disposition: form-data; name="expected_version"\r\n\r\n{c["version"]}\r\n--zhixu-test-boundary\r\nContent-Disposition: form-data; name="file"; filename="material.txt"\r\nContent-Type: text/plain\r\n\r\nprivate document\r\n--zhixu-test-boundary--\r\n').encode()
         return self.req('/cases/'+c['id']+'/attachments',self.customer,body,raw=True)['case']
+
+    # 核验证书覆盖调试地址，旧 HTTP 只能收到 TLS 门禁响应。
+    def test_00_https_accepts_trusted_clients_and_rejects_plaintext(self):
+        with socket.create_connection(('127.0.0.1', self.port), timeout=3) as connection:
+            with self.tls.wrap_socket(connection, server_hostname='10.0.2.2') as secure:
+                self.assertIn(('IP Address', '10.0.2.2'), secure.getpeercert()['subjectAltName'])
+        with contextlib.closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)) as plaintext:
+            plaintext.request('GET', '/healthz')
+            response = plaintext.getresponse()
+            self.assertEqual(response.status, 400)
+            self.assertIn(b'HTTPS server', response.read())
     def test_01_three_services_and_empty_lists(self):
         r=self.req('/services'); self.assertEqual([s['id'] for s in r['services']],['graduation','journal','editing'])
         self.assertIsInstance(self.req('/workspace',self.customer)['cases'],list)
@@ -109,7 +131,7 @@ class HTTPRegression(unittest.TestCase):
         def send(_):
             data=json.dumps(body).encode();req=urllib.request.Request(self.base+'/cases/'+c['id']+'/actions',data=data,headers={'Content-Type':'application/json','Authorization':'Bearer '+self.customer,'Idempotency-Key':str(uuid.uuid4())})
             try:
-                with urllib.request.urlopen(req,timeout=10) as r:return r.status
+                with self.opener.open(req,timeout=10) as r:return r.status
             except urllib.error.HTTPError as e:
                 with e:return e.code
         with concurrent.futures.ThreadPoolExecutor(2) as pool:codes=list(pool.map(send,range(2)))
@@ -230,7 +252,7 @@ class HTTPRegression(unittest.TestCase):
             request = urllib.request.Request(self.base + '/shop-orders/' + order['id'] + '/actions', data=json.dumps(body).encode(), headers={
                 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.customer, 'Idempotency-Key': str(uuid.uuid4())})
             try:
-                with urllib.request.urlopen(request, timeout=8) as response:
+                with self.opener.open(request, timeout=8) as response:
                     return response.status
             except urllib.error.HTTPError as error:
                 with error:
@@ -255,6 +277,8 @@ class HTTPRegression(unittest.TestCase):
     def test_25_python_shop_repository_real_service_contract(self):
         source = ROOT / '代码/项目代码/前端/PC端/Python/Zhixu/src'
         sys.path.insert(0, str(source))
+        trust = mock.patch.dict(os.environ, {'SSL_CERT_FILE': str(self.ca), 'NO_PROXY': '127.0.0.1'})
+        trust.start()
         try:
             from zhixu.shop_repository import ShopRepository
             repo = ShopRepository(SimpleNamespace(values={'api': self.base, 'timeout': 3.0}))
@@ -274,6 +298,7 @@ class HTTPRegression(unittest.TestCase):
             self.assertEqual((completed['status'], completed['owner_id'], repo.source), ('completed', 'customer', 'live'))
             self.assertEqual(repo.pending, {})
         finally:
+            trust.stop()
             sys.path.remove(str(source))
     def test_26_shop_restart_preserves_payment_review_and_receipt(self):
         order = self.shop_new('journal-mentoring')

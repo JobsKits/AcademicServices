@@ -84,6 +84,47 @@ struct APIError: LocalizedError {
 
 enum NativeAPI {
 
+    static let localEndpoint = "https://127.0.0.1:8080/api/v1"
+    static let redirectPolicy = NoRedirect()
+
+    final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(_ session: URLSession,
+                        task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    static func isLoopback(_ host: String) -> Bool {
+        if ["localhost", "::1", "[::1]"].contains(host.lowercased()) {
+            return true
+        }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.first == "127" && parts.allSatisfy { part in
+            guard let number = Int(part), String(number) == part else {
+                return false
+            }
+            return (0...255).contains(number)
+        }
+    }
+
+    static func endpoint(_ address: String, migrateLoopback: Bool = false) -> String? {
+        guard var parts = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil else {
+            return nil
+        }
+        if migrateLoopback && parts.scheme?.lowercased() == "http" && isLoopback(host) {
+            parts.scheme = "https"
+        }
+        guard parts.scheme?.lowercased() == "https", let url = parts.url else {
+            return nil
+        }
+        return url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
     // Transport and JSON validation stay outside view code.
     static func request(base: String,
                         token: String,
@@ -91,8 +132,9 @@ enum NativeAPI {
                         path: String,
                         body: [String: Any]? = nil,
                         key: String? = nil,
-                        method: String? = nil) async throws -> [String: Any] {
-        guard let url = URL(string: base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + path) else {
+                        method: String? = nil,
+                        session: URLSession = .shared) async throws -> [String: Any] {
+        guard let endpoint = endpoint(base), let url = URL(string: endpoint + path) else {
             throw APIError(status: 422, message: "Invalid API URL")
         }
         var request = URLRequest(url: url)
@@ -108,7 +150,7 @@ enum NativeAPI {
         if let body {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: redirectPolicy)
         guard let response = response as? HTTPURLResponse else {
             throw APIError(status: 0, message: "Invalid response")
         }

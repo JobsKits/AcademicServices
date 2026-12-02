@@ -563,7 +563,7 @@
 <h3 id="macos-lan-debug-heading">8.1、<span id="macos-lan-debug">各平台本地部署、真机调试与阶段用时</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
 <ul>
 <li>MacOS、Windows、Ubuntu、Debian、RockyLinux、AlibabaCloudLinux、Alpine、FreeBSD 的现有部署入口提供「本地部署」。本地默认「仅本机／模拟器」并只监听回环，终端给出本机可复制地址，不生成终端二维码、扫码网页或扫码菜单。选择「同一 Wi-Fi 真机调试（局域网）」后，确认本轮分配给部署主机的私网 IPv4、端口和访问范围。两种方式均不启动隧道，不开放路由器或系统防火墙，也不把调试地址写入服务器默认配置。已有临时公网穿透须另选并确认。关窗或中断按原部署会话收尾。</li>
-<li>局域网模式仅用于可信局域网与合成资料。终端在本轮服务健康后突出显示完整的用户端 HTTP 地址、API 地址及与实际手机地址一致的二维码。默认端口为 <code>8080</code>，用户端为 <code>http://&lt;部署主机私网IPv4&gt;:8080/client/</code>，Flutter 真机使用 <code>--dart-define=API_BASE_URL=http://&lt;部署主机私网IPv4&gt;:8080/api/v1</code>，端口自定义时统一取本轮实际值。例如主机地址为 <code>192.168.1.15</code> 时，Safari 打开 <code>http://192.168.1.15:8080/client/</code>，Flutter 使用 <code>http://192.168.1.15:8080/api/v1</code>。手机与部署主机接入同一网络，系统询问本地网络权限时允许本次调试。</li>
+<li>本地仅本机／模拟器、局域网、临时公网穿透及 MacOS／Windows 联合调试均使用 HTTPS。临时穿透同时验证本机 HTTPS 源站。局域网仅用于可信网络与合成资料，终端在严格校验通过后公布用户端、管理端、API 地址及匹配的二维码。默认单项目端口为 <code>8080</code>，例如手机 Safari 打开 <code>https://192.168.1.15:8080/client/</code>，Flutter 使用 <code>--dart-define=API_BASE_URL=https://192.168.1.15:8080/api/v1</code>，地址与端口随本轮配置。首次在浏览器或调试设备上明确信任学术服务调试 CA，后续同一部署原点复用有效 CA。正式服务使用公信 HTTPS 入口，反向代理经项目公开 CA 校验证书后通过 HTTPS 访问源站。<a href="../../部署/README.md#server-https">服务器 HTTPS</a></li>
 <li>版本解析器、后端与本轮需要的二维码工具构建期间，终端周期显示实际阶段及已用时间，阶段结束给出用时和真实执行结果。需要后台显示时，计时归本次命令，随成功、失败、取消或信号停止。保留原退出码、日志和中断清理，不使用持续刷屏的伪百分比。</li>
 <li>验收覆盖私网地址检查、取消、默认本机无二维码、局域网模式不启动隧道、实际地址 <code>/healthz</code> 与买方页面正常、成功／失败／中断用时和监听回收。真机使用终端显示的地址，分别验证用户页面及实际登录。各系统的语法、隔离回归与真机结果分别登记。</li>
 </ul>

@@ -45,7 +45,7 @@ test('购买需求只带文本，不能覆盖商品id价版本；未接单付前
 test('接单标记、服务中、交付、终态及服务器editable=false均锁定需求',async()=>{let requests=0;const {a}=harness(()=>requests++);a.user=customer;for(const order of [fixture({accepted_at:'2026-11-05T10:00:00Z'}),fixture({fulfillment_status:'in_progress'}),fixture({fulfillment_status:'delivered'}),fixture({status:'pending_review'}),fixture({status:'completed'}),fixture({editable:false})]){assert.equal(editableOrder(order),false);await assert.rejects(a.action(order,'edit',{requirements:'改'}),/orderLocked/);}assert.equal(requests,0);});
 test('离线未接单需求可编辑，版本增加且商品金额快照不变',async()=>{const {a}=harness(o=>o.fail());a.user={id:'demo',role:'customer'};let {order}=await a.create(seeds[0],{requirements:'初始',contact:'mail',delivery_requirements:'PDF'});({order}=await a.action(order,'edit',{requirements:'修订',contact:'new',delivery_requirements:'ZIP'}));assert.equal(order.requirements,'修订');assert.equal(order.contact,'new');assert.equal(order.amount_minor,49800);assert.equal(order.product_snapshot.price_minor,49800);assert.equal(order.version,2);({order}=await a.action(order,'pay',{channel:'wechat'}));assert.equal(order.editable,true);assert.equal(order.seller_status,'pending_delivery');({order}=await a.action(order,'edit',{requirements:'付款后修订',contact:'new',delivery_requirements:'ZIP'}));assert.equal(order.requirements,'付款后修订');});
 test('需求编辑页面锁定时不提交，服务端409保留错误且不假报成功',async()=>{let writes=0;const page=pageHarness('Order',{action:async()=>{writes++;const e=Error('orderLocked');e.status=409;throw e;}});page.data.order=fixture({accepted_at:'accepted'});page.edit();await page.saveRequirements();assert.equal(writes,0);page.data.order=fixture();page.edit();page.data.requirements='本地修订';await page.saveRequirements();assert.equal(writes,1);assert.equal(page.data.editing,true);assert.equal(page.data.order.requirements,'');assert.equal(page.data.error,page.data.t.orderLocked);});
-test('外链只允许HTTP(S)，点击提示小程序域名限制并可复制，不伪装任意浏览器',()=>{for(const url of ['javascript:alert(1)','file:///x','https://user:pass@example.org/a'])assert.equal(validLink(url),false);assert.equal(validLink('https://example.org/course?q=1'),true);const copied=[];const page=pageHarness('Shop',{}, {showModal(o){assert.match(o.content,/小程序/);o.success({cancel:true});},setClipboardData(o){copied.push(o.data);o.success();},showToast(){}});page.data.banners=[{...bannerSeeds[0],target_url:'https://example.org/course'}];page.banner({currentTarget:{dataset:{id:bannerSeeds[0].id}}});assert.deepEqual(copied,['https://example.org/course']);const web=pageHarness('Web',{});web.onLoad({url:encodeURIComponent('http://example.org')});assert.equal(web.data.showWeb,false);assert.equal(web.data.url,'http://example.org');});
+test('外链只允许HTTPS，点击提示小程序域名限制并可复制，不伪装任意浏览器',()=>{for(const url of ['javascript:alert(1)','file:///x','http://example.org/course','https://user:pass@example.org/a'])assert.equal(validLink(url),false);assert.equal(validLink('https://example.org/course?q=1'),true);const copied=[];const page=pageHarness('Shop',{}, {showModal(o){assert.match(o.content,/小程序/);o.success({cancel:true});},setClipboardData(o){copied.push(o.data);o.success();},showToast(){}});page.data.banners=[{...bannerSeeds[0],target_url:'https://example.org/course'}];page.banner({currentTarget:{dataset:{id:bannerSeeds[0].id}}});assert.deepEqual(copied,['https://example.org/course']);const web=pageHarness('Web',{});web.onLoad({url:encodeURIComponent('http://example.org')});assert.equal(web.data.showWeb,false);assert.equal(web.data.url,'');});
 test('需求长度超限和NUL拒绝，未写API',async()=>{let requests=0;const {a}=harness(()=>requests++);a.user=customer;await assert.rejects(a.create(seeds[0],{contact:'x'.repeat(201)}),/required/);await assert.rejects(a.action(fixture(),'edit',{requirements:'bad\0text'}),/required/);assert.equal(requests,0);});
 
 test('原生轮播0/1项不自动，单图是静态分支无伪分页；多图才循环',()=>{const {playback}=require(path.join(base,'Utils/carousel'));const wx={getStorageSync:()=>''};const state={visible:true,foreground:true,inViewport:true,userPaused:false,gesturePaused:false};for(const count of [0,1])assert.equal(playback(wx,{...state,count}).carouselPlaying,false);assert.equal(playback(wx,{...state,count:3}).carouselPlaying,true);const markup=fs.readFileSync(path.join(base,'Pages/Shop/index.wxml'),'utf8');assert.match(markup,/wx:if="{{banners.length===1}}" class="banner-static"/);assert.match(markup,/swiper wx:elif="{{banners.length>1}}"/);assert.match(markup,/autoplay="{{carouselPlaying}}" circular="{{true}}" indicator-dots="{{false}}"/);});
@@ -85,10 +85,41 @@ test('邮箱Demo注册、用户名及邮箱登录、改名上传、找回密码�
 });
 test('正式邮件服务失败不变Demo成功、验证码用途错误和重放均拒绝',async()=>{
  const {a}=harness(o=>o.fail());await assert.rejects(a.requestEmailCode('real@example.test','register'));assert.equal(a.emailCodes.size,0);
+ const reachable=harness(o=>o.success({statusCode:503,data:{error:{code:'email_unavailable',message:'SMTP unavailable'}}})).a;
+ reachable.config={demo_mode:true,demo_credentials:[]};
+ await assert.rejects(reachable.requestEmailCode('real@example.test','register'),e=>e.code==='email_unavailable');
+ assert.equal(reachable.emailCodes.size,0);
  a.config={demo_mode:true,demo_credentials:[]};const code=await a.requestEmailCode('demo@example.test','register');
  await assert.rejects(a.resetPassword({email:'demo@example.test',code:code.demo_code,password:'password-new',confirmPassword:'password-new'}),/invalidCode/);
  await a.register({email:'demo@example.test',code:code.demo_code,username:'test-user',password:'password-original',confirmPassword:'password-original'});
  await assert.rejects(a.register({email:'demo@example.test',code:code.demo_code,username:'test-user2',password:'password-original',confirmPassword:'password-original'}),/invalidCode/);
+});
+test('小程序只在调试模式允许四字符注册和重置密码',async()=>{
+ let config={demo_mode:true,demo_credentials:[]};
+ const writes=[];
+ const {a}=harness(request=>{
+  const endpoint=new URL(request.url).pathname.split('/').pop();
+  if(endpoint==='shop-config')return request.success({statusCode:200,data:config});
+  if(endpoint==='login')return request.success({statusCode:200,data:{user:{...customer,username:'river'},token:'test-token'}});
+  writes.push([endpoint,request.data.password]);
+  request.success({statusCode:200,data:{}});
+ });
+ const four='字😊ab',short='字😊a';
+ const register=password=>a.register({username:'river',password,confirmPassword:password});
+ const reset=password=>a.resetPassword({email:'river@example.test',code:'123456',password,confirmPassword:password});
+ const page=pageHarness('Login',a);
+ await page.onShow();
+ assert.equal(page.data.debugMode,false);
+ await assert.rejects(register(four),/passwordTooShort/);
+ await assert.rejects(reset(four),/passwordTooShort/);
+ assert.deepEqual(writes,[]);
+ config={demo_mode:false,debug_mode:true};
+ await page.onShow();
+ assert.equal(page.data.debugMode,true);
+ await assert.rejects(register(short),/passwordTooShort/);
+ await register(four);
+ await reset(four);
+ assert.deepEqual(writes,[['register',four],['reset-password',four]]);
 });
 test('迟到注册和重置不跨服务器登录或注销新会话，验证码不写新上下文',async()=>{
  for(const method of ['register','reset','code']){
@@ -115,6 +146,27 @@ test('登录注册忘记密码共同可达，邮箱重置成功回登录并保�
  await page.submit();assert.equal(registered.username,'泉羽用户');assert.equal(backs,1);
  page.mode({currentTarget:{dataset:{mode:'reset'}}});page.setData({password:'password-new',confirmPassword:'password-new',code:'654321'});await page.submit();assert.equal(reset.email,'chen@example.test');assert.equal(page.data.authMode,'login');assert.equal(page.data.account,'chen@example.test');assert.equal(page.data.notice,page.data.t.passwordReset);
  const markup=fs.readFileSync(path.join(base,'Pages/Login/index.wxml'),'utf8');for(const mode of ['login','register','reset'])assert.match(markup,new RegExp('data-mode="'+mode+'"'));assert.match(markup,/auth-submit/);assert.doesNotMatch(markup,/bindtap="settings"/);
+});
+test('选填邮箱清空时提交用户名，填写邮箱时按后台策略要求验证码',async()=>{
+ const requests=[];const api={register:async value=>requests.push(value)};
+ const page=pageHarness('Login',api,{showToast(){},navigateBack(){}});
+ page.mode({currentTarget:{dataset:{mode:'register'}}});
+ const input=value=>page.input({currentTarget:{dataset:{field:'email'}},detail:{value}});
+ const draft={username:'river',password:'password-one',confirmPassword:'password-one'};
+ page.setData(draft);input('river@example.test');
+ assert.equal(page.data.emailProvided,true);await page.submit();assert.equal(requests.length,0);
+ page.setData({code:'123456'});input('  ');
+ assert.equal(page.data.emailProvided,false);assert.equal(page.data.code,'');
+ await page.submit();assert.deepEqual({...requests[0]},{...draft,email:'',code:''});
+ api.shopConfig=async()=>({demo_mode:false,registration_email_verification_required:false});
+ await page.onShow();page.setData(draft);input('river@example.test');
+ await page.submit();assert.deepEqual({...requests[1]},{...draft,email:'river@example.test',code:''});
+ const markup=fs.readFileSync(path.join(base,'Pages/Login/index.wxml'),'utf8');
+ assert.match(markup,/t.optionalEmail/);assert.match(markup,/emailProvided && verifyRegistrationEmail/);
+ const offline=harness(o=>o.fail()).a;offline.config={demo_mode:true,demo_credentials:[]};
+ await offline.register(draft);assert.equal(offline.user.username,'river');assert.equal(offline.user.email,undefined);
+ await offline.register({...draft,username:'another-river'});
+ await offline.login('river',draft.password,true);assert.equal(offline.user.username,'river');
 });
 test('正式设置隐藏连接控制且不能写配置，Demo才开放，资料改名即时刷新',async()=>{
  let configured=0,saved;const api={user:{...customer,username:'customer'},base:'https://example.test/api/v1',timeoutMs:2200,shopConfig:async()=>({demo_mode:false}),configure:()=>configured++,updateProfile:async name=>{saved=name;api.user={...api.user,name,username:name};}};
