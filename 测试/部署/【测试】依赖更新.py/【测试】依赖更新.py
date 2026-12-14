@@ -19,7 +19,8 @@ ROOT = next(p for p in Path(__file__).resolve().parents if (p / '代码').is_dir
 PLATFORMS = ('MacOS','Ubuntu','Debian','RockyLinux','AlibabaCloudLinux','Alpine','FreeBSD')
 
 def entry(platform):
-    name = '【MacOS】部署.command' if platform == 'MacOS' else '【FreeBSD】部署.sh' if platform == 'FreeBSD' else '【Linux】部署.sh'
+    suffix = 'command' if platform == 'MacOS' else 'sh'
+    name = f'【{platform}】部署.{suffix}'
     return ROOT / '部署' / platform / name / name
 
 class DependencyUpdateTests(unittest.TestCase):
@@ -50,7 +51,9 @@ if scenario=='retry':sys.exit(75)
 if scenario=='invalid':sys.exit(2)
 version={'go':'1.27.4','fzf':'0.75.0','cloudflared':'2026.11.0'}[name]
 kind='unsupported' if scenario=='unsupported' else 'tar.gz'
-print('\\t'.join([name,args[args.index('--os')+1],args[args.index('--arch')+1],version,'fixture.tar.gz',os.environ['ASSET_SHA'],'https://github.com/junegunn/fzf/releases/download/v0.75.0/fixture.tar.gz',kind]))
+asset_url=('https://github.com/cloudflare/cloudflared/releases/download/2026.11.0/fixture.tar.gz' if name=='cloudflared'
+           else 'https://github.com/junegunn/fzf/releases/download/v0.75.0/fixture.tar.gz')
+print('\\t'.join([name,args[args.index('--os')+1],args[args.index('--arch')+1],version,'fixture.tar.gz',os.environ['ASSET_SHA'],asset_url,kind]))
 ''')
         self.old = self.tool('fzf', self.fzf('0.74.5'))
         new = self.tool('fzf-new', self.fzf('0.75.0'))
@@ -87,7 +90,7 @@ download_dependency() {{ cp "$FIXTURE_ARCHIVE" "$2"; }}
         return p
     def run_native(self,body,*,platform='MacOS',changes=None):
         shell='zsh' if platform=='MacOS' else 'sh' if platform in ('Alpine','FreeBSD') else 'bash'
-        return subprocess.run([shell,str(self.script(body,platform))],cwd='/',env={**self.env,**(changes or {})},capture_output=True,text=True,timeout=15)
+        return subprocess.run([shell,str(self.script(body,platform))],cwd='/',env={**self.env,**(changes or {})},capture_output=True,text=True,errors='replace',timeout=15)
     def assert_ok(self,result): self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_01_all_native_metadata_flags_and_no_cloud_in_server(self):
@@ -96,12 +99,10 @@ download_dependency() {{ cp "$FIXTURE_ARCHIVE" "$2"; }}
                 previous=self.project;self.project=self.work/platform;self.project.mkdir();(self.project/'go.mod').write_text('module fixture\ngo 1.27.3\n')
                 self.base=self.base.replace(str(previous),str(self.project))
                 # 独立子进程复用同一空缓存，无真实下载；严格CLI拒绝非Go的minimum-go。
-                result=self.run_native('resolve_latest_dependency go\nresolve_latest_dependency fzf\nresolve_latest_dependency cloudflared\nselect_archive() { :; }\nprepare_dependency_resolver() { :; }\nensure_latest_dependency() { printf "CHECK:%s:%s\\n" "$DEPLOY_MODE" "$1"; }\nDEPLOY_MODE=server\nprepare_latest_dependencies\nDEPLOY_MODE=local\nprepare_latest_dependencies',platform=platform)
+                result=self.run_native('resolve_latest_dependency go\nresolve_latest_dependency fzf\nresolve_latest_dependency cloudflared\nselect_archive() { :; }\nprepare_dependency_resolver() { :; }\nensure_latest_dependency() { printf "CHECK:%s:%s\\n" "$DEPLOY_MODE" "$1"; CLOUDFLARED_EXE=fixture; }\nDEPLOY_MODE=server\nprepare_latest_dependencies\nDEPLOY_MODE=local\nprepare_latest_dependencies\nprintf "CONFIRMED\\n"\nprepare_tunnel_dependency',platform=platform)
                 self.assert_ok(result)
                 self.assertIn('CHECK:server:go',result.stdout);self.assertIn('CHECK:server:fzf',result.stdout);self.assertNotIn('CHECK:server:cloudflared',result.stdout)
-                self.assertIn('CHECK:local:cloudflared',result.stdout)
-        source=entry('MacOS').read_text()
-        self.assertIn('if [ "$DEPLOY_MODE" = local ]; then ensure_latest_dependency cloudflared; fi',source)
+                self.assertIn('CONFIRMED\nCHECK:local:cloudflared',result.stdout)
         pwsh=shutil.which('pwsh')
         if pwsh:
             fixture=self.work/'metadata-contract.ps1'
@@ -119,14 +120,77 @@ function Prepare-DependencyResolver { }
 function Ensure-LatestDependency($Name) { Write-Host "CHECK:${DeployMode}:$Name"; return 'fixture' }
 $DeployMode='server';Prepare-LatestDependencies
 $DeployMode='local';Prepare-LatestDependencies
+Write-Host CONFIRMED
+Prepare-TunnelDependency
 """)
             result=subprocess.run([pwsh,'-NoLogo','-NoProfile','-File',str(fixture),str(ROOT/'部署/Windows/【Windows】部署.ps1/【Windows】部署.ps1'),str(self.project),str(ROOT/'部署'),str(self.cli)],env=self.env,cwd='/',capture_output=True,text=True,timeout=20)
             self.assert_ok(result)
             self.assertIn('CHECK:server:go',result.stdout);self.assertIn('CHECK:server:fzf',result.stdout);self.assertNotIn('CHECK:server:cloudflared',result.stdout)
-            self.assertIn('CHECK:local:cloudflared',result.stdout)
+            self.assertIn('CONFIRMED\nCHECK:local:cloudflared',result.stdout)
+
+    def test_freebsd_signed_native_package_install_and_cache_integrity(self):
+        native = self.tool('cloudflared-native', "import sys\nif '--version' in sys.argv: print('cloudflared version 2026.10.7_1')\nelse: print('--url --config --no-autoupdate --origin-ca-pool --origin-server-name')\n")
+        package = self.work / 'fixture.pkg'
+        with tarfile.open(package, 'w:gz') as archive:
+            archive.add(native, arcname='usr/local/bin/cloudflared')
+        pkg = self.tool('trusted-pkg', f'''import pathlib, shutil, sys
+args = sys.argv[1:]
+repos = pathlib.Path(args[args.index('-R')+1])
+config = (repos / 'FreeBSD-ports.conf').read_text()
+assert 'signature_type: "fingerprints"' in config and 'pkg+https://pkg.FreeBSD.org/' in config
+assert 'REPO_AUTOUPDATE=false' in args
+if 'update' in args: assert args[-2:] == ['-r', 'FreeBSD-ports']
+elif 'rquery' in args: print('2026.10.7_1 net/cloudflared')
+elif 'fetch' in args:
+    dest = pathlib.Path(args[args.index('-o',args.index('fetch'))+1])
+    shutil.copy2({str(package)!r}, dest / 'cloudflared-2026.10.7_1.pkg')
+elif 'query' in args: print('cloudflared 2026.10.7_1 net/cloudflared')
+else: sys.exit(2)
+''')
+        trust = self.work / 'trusted'
+        trust.mkdir()
+        self.tool('sha256', "import hashlib, pathlib, sys\nassert sys.argv[1] == '-q'\nprint(hashlib.sha256(pathlib.Path(sys.argv[2]).read_bytes()).hexdigest())\n")
+        definition = entry('FreeBSD').read_text().split('ensure_freebsd_tunnel_dependency() {',1)[1].split('\n}\n# 下载、校验',1)[0]
+        definition = definition.replace('/usr/local/sbin/pkg',self.quote(pkg)).replace('/usr/share/keys/pkg/trusted',self.quote(trust))
+        result = self.run_native('''ensure_freebsd_tunnel_dependency() {'''+definition+'''
+}
+ensure_freebsd_tunnel_dependency 2026.12.0 || exit 1
+test -x "$CLOUDFLARED_EXE" || exit 2
+test -s "$CLOUDFLARED_EXE.sha256" || exit 3
+ensure_freebsd_tunnel_dependency 2026.12.0 || exit 4
+printf '\\n# changed\\n' >> "$CLOUDFLARED_EXE"
+if (ensure_freebsd_tunnel_dependency 2026.12.0); then exit 5; fi
+''',platform='FreeBSD')
+        self.assert_ok(result)
+        self.assertIn('复用已复检的 FreeBSD 软件包',result.stderr)
+
+    def test_cloudflared_upgrade_before_tunnel_and_healthy_fallback(self):
+        flags = '--url --config --no-autoupdate --origin-ca-pool --origin-server-name'
+        for version, name in [('2026.10.0','cloudflared'),('2026.11.0','cloudflared-latest')]:
+            self.tool(name,f"import sys\nprint('cloudflared version {version}' if '--version' in sys.argv else {flags!r})\n")
+        archive_path = self.work / 'cloudflared.tar.gz'
+        with tarfile.open(archive_path,'w:gz') as archive:
+            archive.add(self.tools/'cloudflared-latest',arcname='cloudflared')
+        changes = {'FIXTURE_ARCHIVE':str(archive_path),'ASSET_SHA':hashlib.sha256(archive_path.read_bytes()).hexdigest()}
+        result = self.run_native('''offer_dependency_tool_update() { return 0; }
+prepare_tunnel_dependency
+test -x "$CLOUDFLARED_EXE" || exit 1
+"$CLOUDFLARED_EXE" --version
+lc_cache_seal
+''',changes=changes)
+        self.assert_ok(result)
+        self.assertIn('采用版本｜cloudflared 2026.11.0',result.stdout)
+        self.assertIn('2026.10.0',(self.tools/'cloudflared').read_text())
+        result = self.run_native('''prepare_tunnel_dependency
+test -x "$CLOUDFLARED_EXE" || exit 1
+"$CLOUDFLARED_EXE" --version
+''',changes={**changes,'SCENARIO':'invalid'})
+        self.assert_ok(result)
+        self.assertIn('复用已通过能力体检的版本',result.stdout)
 
     def test_02_old_path_cannot_bypass_latest_and_owned_new_version_is_reversible(self):
-        result=self.run_native('''ensure_latest_dependency fzf
+        result=self.run_native('''offer_dependency_tool_update() { return 0; }
+ensure_latest_dependency fzf
 printf '%s\\n' "$FZF_EXE"
 [ "$FZF_EXE" != "'''+str(self.old)+'''" ]
 "$FZF_EXE" --version
@@ -134,9 +198,26 @@ lc_cache_seal
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 lc_find_fzf
 [ "$LC_FZF" = "$FZF_EXE" ]
+sealed_fzf="$FZF_EXE"
+choose_deployment_mode() {
+  [ "$1" = 1 ] && [ "$2" = tunnel ] && [ "$FZF_EXE" = "$sealed_fzf" ] || return 98
+  printf 'selected verified cached fzf before handoff\n'
+  return 130
+}
+FZF_EXE=''
+selection_status=0
+preselect_existing_mode tunnel || selection_status=$?
+[ "$selection_status" = 130 ] || exit 94
+cp "$sealed_fzf" "$SERVER_ROOT/verified-fzf"
+printf '\n# changed fixture\n' >> "$sealed_fzf"
+selection_status=0
+preselect_existing_mode tunnel || selection_status=$?
+[ "$selection_status" = 1 ] || exit 95
+cat "$SERVER_ROOT/verified-fzf" > "$sealed_fzf"
 lc_restore_cache
 [ ! -d "$DEPENDENCY_CACHE_ROOT/.tools" ]''')
         self.assert_ok(result);self.assertIn('0.75.0',result.stdout)
+        self.assertEqual(result.stdout.count('selected verified cached fzf before handoff'), 1)
         self.assertIn('0.74.5',self.old.read_text())
 
     def test_03_explicit_old_path_fails_without_install_or_overwrite(self):
@@ -150,7 +231,7 @@ lc_restore_cache
             with self.subTest(changes=changes):
                 previous=self.project;self.project=self.work/('case-'+str(len(list(self.work.glob('case-*')))));self.project.mkdir();(self.project/'go.mod').write_text('module fixture\ngo 1.27.3\n')
                 self.base=self.base.replace(str(previous),str(self.project))
-                result=self.run_native('ensure_latest_dependency fzf\nprintf unexpected',changes=changes)
+                result=self.run_native('offer_dependency_tool_update() { return 0; }\nensure_latest_dependency fzf\nprintf unexpected',changes=changes)
                 self.assertNotEqual(result.returncode,0);self.assertNotIn('unexpected',result.stdout)
                 self.assertNotIn('采用版本｜fzf 0.74.5',result.stdout)
 
@@ -162,6 +243,87 @@ lc_restore_cache
         result=self.run_native('ensure_latest_dependency fzf',changes={'SCENARIO':'unsupported','FZF_BIN':str(self.tools/'fzf-new')})
         self.assert_ok(result)
 
+    def run_pty(self, body, answer):
+        import errno
+        import pty
+        import select
+
+        primary, secondary = pty.openpty()
+        process = None
+        try:
+            process = subprocess.Popen(
+                ['zsh', str(self.script(body))], cwd='/', env=self.env,
+                stdin=secondary, stdout=secondary, stderr=secondary,
+            )
+            os.close(secondary)
+            secondary = None
+            os.write(primary, answer)
+            deadline = time.monotonic() + 20
+            output = bytearray()
+            while time.monotonic() < deadline:
+                if not select.select([primary], [], [], 0.2)[0]:
+                    continue
+                try:
+                    chunk = os.read(primary, 65536)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+                if not chunk:
+                    break
+                output.extend(chunk)
+            self.assertEqual(process.wait(timeout=3), 0, output.decode(errors='replace'))
+            return output.decode(errors='replace')
+        finally:
+            if process and process.poll() is None:
+                process.kill()
+                process.wait()
+            if secondary is not None:
+                os.close(secondary)
+            os.close(primary)
+
+    def test_macos_eligible_tools_offer_upgrade_and_can_keep_healthy_versions(self):
+        self.tool('go', "print('go version go1.27.3 darwin/arm64')\n")
+        flags = '--url --config --no-autoupdate --origin-ca-pool --origin-server-name'
+        self.tool('cloudflared', f"import sys\nprint('cloudflared version 2026.10.0' if '--version' in sys.argv else {flags!r})\n")
+        output = self.run_pty('''ensure_latest_dependency go
+prepare_tunnel_dependency
+ensure_latest_dependency fzf
+"$GO_EXE" version
+"$CLOUDFLARED_EXE" --version
+"$FZF_EXE" --version
+lc_cache_seal''', b'keep\nkeep\nkeep\n')
+        for tool in ('go', 'cloudflared', 'fzf'):
+            self.assertIn(f'直接回车更新 {tool}', output)
+            self.assertIn(f'保留已通过能力检查的版本｜{tool}', output)
+        self.assertIn('go1.27.3', output)
+        self.assertIn('cloudflared version 2026.10.0', output)
+
+        output = self.run_pty('ensure_latest_dependency fzf\n"$FZF_EXE" --version', b'\n')
+        self.assertIn('直接回车更新 fzf', output)
+        self.assertIn('0.75.0 fixture', output)
+        self.assertIn('0.74.5', self.old.read_text())
+
+    def test_macos_business_locks_require_separate_confirmation(self):
+        resolver = self.tool('business-update', '''import os,sys
+with open(os.environ['ARGUMENT_LOG'], 'a') as log:
+    log.write(repr(sys.argv[1:]) + '\\n')
+''')
+        body = f'''DEPENDENCY_RESOLVER={self.quote(resolver)}
+GO_EXE=fixture-go
+offer_backend_dependency_update "$SERVER_ROOT" "$DEPENDENCY_RUN_DIR/backend.mod" "$DEPENDENCY_RUN_DIR/backend.mod.report"
+lc_cache_seal
+'''
+        output = self.run_pty(body, b'keep\n')
+        self.assertIn('直接回车更新后端依赖', output)
+        self.assertIn('已跳过后端依赖更新', output)
+        self.assertFalse((self.work/'arguments').exists())
+        output = self.run_pty(body, b'\n')
+        self.assertIn('后端依赖更新及回归通过', output)
+        call = (self.work/'arguments').read_text()
+        for argument in ('--apply-module-update', '--tests-dir', 'backend.mod.report'):
+            self.assertIn(argument, call)
+
     def test_06_existing_cache_and_later_modified_files_are_preserved(self):
         result=self.run_native('''mkdir -p "$DEPENDENCY_CACHE_ROOT/.tools/existing"
 printf original > "$DEPENDENCY_CACHE_ROOT/.tools/existing/tool"
@@ -169,6 +331,7 @@ printf original > "$DEPENDENCY_CACHE_ROOT/.tools/existing/tool"
 rm -f "$LC_STATE/cache-origin/root" "$LC_STATE/cache-origin/before.tsv"
 LC_CACHE_ACTIVE=0
 lc_cache_begin
+offer_dependency_tool_update() { return 0; }
 ensure_latest_dependency fzf
 lc_cache_seal
 lc_restore_cache
@@ -177,7 +340,8 @@ lc_restore_cache
         # 恢复后的同一收据可重试；另用独立项目防止重写首个原点。
         self.project=self.work/'other-project';self.project.mkdir();(self.project/'go.mod').write_text('module fixture\ngo 1.27.3\n')
         self.base=self.base.replace(str(self.work/'project'),str(self.project))
-        result=self.run_native('''ensure_latest_dependency fzf
+        result=self.run_native('''offer_dependency_tool_update() { return 0; }
+ensure_latest_dependency fzf
 lc_cache_seal
 printf '\\nexternally changed\\n' >> "$FZF_EXE"
 if lc_restore_cache; then exit 91; fi

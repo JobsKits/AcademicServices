@@ -199,7 +199,14 @@ var errBannersAlreadyConfigured = errors.New("banners already configured")
 const AggregateDDL = `CREATE TABLE IF NOT EXISTS academic_runtime_state (id SMALLINT PRIMARY KEY CHECK(id=1), schema_version INTEGER NOT NULL, payload JSONB NOT NULL CHECK(jsonb_typeof(payload)='object'), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());`
 
 func OpenPGStore(ctx context.Context, url string) (*PGStore, error) {
-	pool, e := pgxpool.New(ctx, url)
+	config, e := pgxpool.ParseConfig(url)
+	if e != nil {
+		return nil, errors.New("PostgreSQL 连接串无效")
+	}
+	if e = requireVerifiedPostgresTransport(&config.ConnConfig.Config); e != nil {
+		return nil, e
+	}
+	pool, e := pgxpool.NewWithConfig(ctx, config)
 	if e != nil {
 		return nil, e
 	}

@@ -26,7 +26,8 @@ SMTP = {
 
 
 def entry(platform: str) -> Path:
-    name = {"MacOS": "【MacOS】部署.command", "Windows": "【Windows】部署.ps1", "FreeBSD": "【FreeBSD】部署.sh"}.get(platform, "【Linux】部署.sh")
+    suffix = {"MacOS": "command", "Windows": "ps1"}.get(platform, "sh")
+    name = f"【{platform}】部署.{suffix}"
     return ROOT / "部署" / platform / name / name
 
 
@@ -50,7 +51,7 @@ class ShopDeploymentTests(unittest.TestCase):
         config.parent.mkdir(parents=True)
         config.write_text(f"APP_ENV=production\nLISTEN_ADDR={listen}\n"
                           "ADMIN_PASSWORD=fixture-admin-only\nDEMO_CUSTOMER_PASSWORD=fixture-customer-only\n"
-                          "DATABASE_URL=\nCORS_ORIGINS=https://fixture.invalid\n")
+                          "DATABASE_URL=postgres://fixture@database.invalid/academic\nCORS_ORIGINS=https://fixture.invalid\n")
         paths = {
             "client": code / "前端/PC端/Web",
             "admin": code / "前端/后台管理端/Flutter/Dist/ShopAdmin",
@@ -69,12 +70,13 @@ class ShopDeploymentTests(unittest.TestCase):
                  smtp: bool, listen: str = "127.0.0.1:18080", public: str = "",
                  expected_error: str = ""):
         with tempfile.TemporaryDirectory(prefix="商城部署 只读配置 ") as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             code, server, paths = self.fixture(root, client, admin, listen)
             env = {key: value for key, value in os.environ.items() if not key.upper().startswith("SMTP_")}
-            env.update(DEMO_MODE="1" if mode == "server" else "0", PAYMENT_MODE="real", PUBLIC_BASE_URL=public)
+            env.update(DEMO_MODE="1" if mode == "server" else "0", PAYMENT_MODE="real", PUBLIC_BASE_URL=public,
+                       ACADEMIC_DEBUG_DATABASE_URL="postgres://fixture@debug-database.invalid/academic_debug")
             for key, value in SMTP.items():
-                env[f"EXPECTED_{key}"] = value if smtp else ""
+                env[f"EXPECTED_{key}"] = value if smtp and mode != "local" else ""
             if smtp:
                 env["SMTP_HOST"] = "inherited.example.test"
                 with (server / ".runtime/config.env").open("a") as config:
@@ -89,17 +91,23 @@ $ErrorActionPreference = 'Stop'
 $tokens=$null; $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in @('Select-StaticRoots','Configure-Server','Initialize-ServerBuildEnvironment','Prepare-SelectedMode','Prepare-ServerAccess','Test-JointDebugMode')) {
+foreach ($name in @('Assert-PlainPath','Read-DeploymentConfigEntries','Select-StaticRoots','Configure-Server','Initialize-ServerBuildEnvironment','Prepare-SelectedMode','Prepare-ServerAccess','Test-JointDebugMode','Read-AcademicPostgresUrl','Set-IsolatedAcademicPostgres','New-JointDebugPassword')) {
     $definition=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
     if (-not $definition) { throw "Missing function: $name" }
     Invoke-Expression $definition.Extent.Text
 }
 function Ensure-LocalTool { 'fixture-cloudflared-never-executed' }
+function Prepare-TunnelDependency {}
 function Write-TerminalLifetimeNotice {}
 function Read-JobsEnterChoiceHost { '' }
 $CodeRoot=$Code; $ServerRoot=$Server; $DeployMode=$Mode; $DependencyCacheRoot=Join-Path ([IO.Path]::GetDirectoryName($Code)) 'fixture-cache'
 Configure-Server
 Prepare-SelectedMode
+$expectedStorage = if ($Mode -eq 'local') { 'isolated' } else { 'persistent' }
+$expectedDatabase = if ($Mode -eq 'local') { 'postgres://fixture@debug-database.invalid/academic_debug' } else { 'postgres://fixture@database.invalid/academic' }
+if ($env:ACADEMIC_DEPLOYMENT_STORAGE -cne $expectedStorage -or $env:DATABASE_URL -cne $expectedDatabase) {
+    throw 'PostgreSQL deployment configuration mismatch.'
+}
 foreach ($key in @('SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','SMTP_FROM','SMTP_TLS_MODE')) {
     $actual = [Environment]::GetEnvironmentVariable($key,'Process')
     $expected = [Environment]::GetEnvironmentVariable("EXPECTED_$key",'Process')
@@ -115,7 +123,8 @@ foreach ($key in @('SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','SMTP
                 executable = shutil.which("zsh" if platform == "MacOS" else "sh" if platform in {"Alpine", "FreeBSD"} else "bash")
                 self.assertIsNotNone(executable)
                 source = entry(platform).read_text()
-                names = ["select_static_roots", "configure_server", "prepare_selected_mode", "prepare_server_access"]
+                names = ["select_static_roots", "configure_server", "prepare_selected_mode", "prepare_server_access",
+                         "read_academic_postgres_url", "configure_isolated_postgres"]
                 if platform == "MacOS":
                     names += ["prepare_password_policy", "ensure_configured_passwords", "read_password", "save_configured_passwords", "configure_deployment_environment"]
                 script = root / "配置夹具.sh"
@@ -123,11 +132,19 @@ foreach ($key in @('SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','SMTP
 log() { printf '%s\\n' "$1"; }
 fail() { printf '%s\\n' "$1" >&2; exit 91; }
 ensure_local_tool() { :; }
+prepare_tunnel_dependency() { :; }
 log_terminal_lifetime_notice() { :; }
 jobs_prompt_output() { "$@"; }
-CODE_ROOT="$1"; SERVER_ROOT="$2"; DEPLOY_MODE="$3"; DEPENDENCY_CACHE_ROOT="$CODE_ROOT/../fixture-cache"
+CODE_ROOT="$1"; SERVER_ROOT="$2"; DEPLOY_MODE="$3"; DEPENDENCY_CACHE_ROOT="$CODE_ROOT/../fixture-cache"; SESSION_DIR="$SERVER_ROOT/.runtime"
 configure_server
 prepare_selected_mode
+if [ "$DEPLOY_MODE" = local ]; then
+    [ "$ACADEMIC_DEPLOYMENT_STORAGE" = isolated ] &&
+    [ "$DATABASE_URL" = 'postgres://fixture@debug-database.invalid/academic_debug' ] || fail '调试数据库配置异常。'
+else
+    [ "$ACADEMIC_DEPLOYMENT_STORAGE" = persistent ] &&
+    [ "$DATABASE_URL" = 'postgres://fixture@database.invalid/academic' ] || fail '业务数据库配置异常。'
+fi
 [ "${SMTP_HOST:-}" = "$EXPECTED_SMTP_HOST" ] &&
 [ "${SMTP_PORT:-}" = "$EXPECTED_SMTP_PORT" ] &&
 [ "${SMTP_USERNAME:-}" = "$EXPECTED_SMTP_USERNAME" ] &&
@@ -173,27 +190,53 @@ param($Source, $Mode, $Inherited)
 $ErrorActionPreference='Stop'
 $t=$null; $e=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($Source,[ref]$t,[ref]$e)
-foreach ($name in @('Prepare-SelectedMode','Prepare-ServerAccess','Test-JointDebugMode','Main')) {
+foreach ($name in @('Prepare-SelectedMode','Prepare-ServerAccess','Test-JointDebugMode','Read-AcademicPostgresUrl','Set-IsolatedAcademicPostgres','New-JointDebugPassword','Main')) {
     $definition=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
     Invoke-Expression $definition.Extent.Text
 }
 foreach ($name in @('Show-Intro','Test-Source','Start-Origin','Initialize-Runtime','Ensure-Go','Build-AccessQr',
                    'Start-Server','Start-LocalTunnel','Stop-OwnedProcesses','Expire-AccessQr','Stop-Transcript',
-                   'Complete-Origin','Exit-OriginLock','Write-TerminalLifetimeNotice','Clear-AcademicSession',
-                   'Prepare-LatestDependencies','Show-BusinessDependencyUpdates','Initialize-DebugTls','Clear-DebugTls')) {
+                   'Complete-Origin','Read-Origin','Exit-OriginLock','Write-TerminalLifetimeNotice','Clear-AcademicSession',
+                   'Request-AcademicSessionHandoff','Register-AcademicSession',
+                   'Prepare-LatestDependencies','Show-BusinessDependencyUpdates','Initialize-DebugTls','Clear-DebugTls','Prepare-TunnelDependency')) {
     Set-Item -Path "Function:$name" -Value { }
 }
 function Enter-OriginLock { 'fixture-lock' }
 function Ensure-LocalTool { 'fixture-cloudflared' }
-function Read-JobsEnterChoiceHost { '' }
+function Read-JobsEnterChoiceHost { throw 'unexpected deployment prompt' }
 function Select-DeploymentMode { $script:DeployMode=$Mode }
-function Configure-Server { $env:LISTEN_ADDR='127.0.0.1:18080'; $env:SMTP_PASSWORD='deployment-fixture-password' }
-function Build-Server { if ($Mode -eq 'local') { throw 'fixture-build-failure' } }
+function Configure-Server {
+    $env:LISTEN_ADDR='127.0.0.1:18080'; $env:SMTP_PASSWORD='deployment-fixture-password'
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $ServerRoot '.runtime')
+    [IO.File]::WriteAllText((Join-Path $ServerRoot '.runtime/config.env'),'DATABASE_URL=fixture-persistent-academic')
+}
+function Complete-Origin([string]$Root,[string]$Database) {
+    if ($Mode -eq 'local' -and $Database -cne 'external') { throw 'debug database changed the deployment origin classification' }
+}
+function Build-Server {
+    if ($Mode -ne 'local') { return }
+    if ($Inherited -eq '1') {
+        if ($env:DATABASE_URL -cne 'postgres://fixture@debug-database.invalid/academic_debug' -or
+            $env:ACADEMIC_DEPLOYMENT_STORAGE -cne 'isolated' -or $env:ACADEMIC_DEBUG_POSTGRES_ROOT) {
+            throw 'standalone tunnel did not select the explicit debug database'
+        }
+    } elseif ($env:DATABASE_URL -or $env:ACADEMIC_DEPLOYMENT_STORAGE -cne 'registered-isolated' -or
+        $env:ACADEMIC_DEBUG_POSTGRES_ROOT -cne $ServerRoot) {
+        throw 'standalone tunnel did not select the registered Academic database'
+    }
+    throw 'fixture-build-failure'
+}
 $Standalone=$true; $DeployRoot=$PSScriptRoot
 $ServerRoot=Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString()); $Check=$false; $Plan=$false
-if ($Inherited -eq '1') { $env:DEMO_MODE='inherited-demo'; $env:PAYMENT_MODE='inherited-payment'; $env:SMTP_PASSWORD='inherited-fixture-password' }
-else { Remove-Item Env:DEMO_MODE,Env:PAYMENT_MODE,Env:SMTP_PASSWORD -ErrorAction SilentlyContinue }
-$keys = @('DEMO_MODE','PAYMENT_MODE','SMTP_PASSWORD')
+if ($Inherited -eq '1') {
+    $env:DEMO_MODE='inherited-demo'; $env:PAYMENT_MODE='inherited-payment'; $env:SMTP_PASSWORD='inherited-fixture-password'
+    $env:ACADEMIC_DEBUG_DATABASE_URL='postgres://fixture@debug-database.invalid/academic_debug'
+    $env:ACADEMIC_DEBUG_POSTGRES_ROOT='fixture-inherited-root'
+} else {
+    Remove-Item Env:DEMO_MODE,Env:PAYMENT_MODE,Env:SMTP_PASSWORD,Env:ACADEMIC_DEBUG_DATABASE_URL,Env:ACADEMIC_DEBUG_POSTGRES_ROOT -ErrorAction SilentlyContinue
+}
+$env:DATABASE_URL='postgres://fixture@unrelated-database.invalid/unrelated'
+$keys = @('DEMO_MODE','PAYMENT_MODE','SMTP_PASSWORD','DATABASE_URL','ACADEMIC_DEPLOYMENT_STORAGE','ACADEMIC_DEBUG_POSTGRES_ROOT')
 $before=@{}; foreach ($key in $keys) { $before[$key]=[Environment]::GetEnvironmentVariable($key,'Process') }
 try {
     try { Main } catch { if ($_.Exception.Message -ne 'fixture-build-failure') { throw } }

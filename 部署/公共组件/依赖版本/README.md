@@ -6,7 +6,7 @@
 
 ---
 
-复用部署已准备的健康 [**Go**](https://go.dev/) 工具链编译，仅使用标准库，最低 Go 1.24.0。组件查询版本元数据并输出受校验的目标资产，也可对临时模块副本生成只读更新报告；下载、摘要复核、安装切换、归属清单及服务生命周期仍由各系统原生部署入口负责。测试源码独立放在[外置测试目录](../../../测试/部署/依赖版本/README.md)，部署不依赖该目录。
+复用部署已准备的健康 [**Go**](https://go.dev/) 工具链编译，仅使用标准库，最低 Go 1.24.0。组件查询版本元数据并输出受校验的目标资产，为临时模块副本生成只读报告，并在 MacOS 部署确认后验证及发布后端候选锁。中间件的下载、校验与安装切换由各系统原生部署入口负责。测试源码独立放在[外置测试目录](../../../测试/部署/依赖版本/README.md)，部署不依赖该目录。
 
 ## 一、<span id="version-cli">构建与调用</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
@@ -60,7 +60,7 @@ tool<TAB>os<TAB>arch<TAB>version<TAB>filename<TAB>sha256<TAB>url<TAB>kind
 
 安装版达到目标时输出 `1`、退出0；较旧时输出 `0`、退出1；非法版本退出2且 stdout 为空。仅接受两／三段非负数字版本，可带一个 `go` 或 `v` 前缀；按数值比较，拒绝预发布、后缀和整段命令输出。原生入口先提取真实工具版本，使用条件语句捕获结果，避免严格错误模式把“较旧”误当整次部署失败。
 
-业务库版本与 SDK／工具版本分层管理。本组件不修改 `go.mod/go.sum`、Flutter或其他客户端锁；业务依赖先在临时 modfile／sum 副本中检查，经过独立回归后更新源码基线，部署使用已确认的版本合同。
+业务库版本与 SDK／工具版本分层管理。只读报告针对当前模块路径。MacOS 正常部署确认后可对后端发布已回归的候选 `go.mod` 和 `go.sum`。客户端依赖由各工程维护。
 
 ## 四、<span id="module-report">业务Go依赖的限时只读报告</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
@@ -81,5 +81,11 @@ tool<TAB>os<TAB>arch<TAB>version<TAB>filename<TAB>sha256<TAB>url<TAB>kind
 - 退出2：参数／路径／副本或源码不变性校验失败，原生入口停止核对，不能当成一般网络失败略过。该子模式不返回75。
 
 SDK及其子树只属于本次检查：Unix使用独占进程组；Windows先挂起创建、绑定独占Job后恢复线程，并设置关Job时回收。超时、SIGINT／TERM取消及正常结束均清理本次检查子树，避免后台查询残留；不按名称或端口停止其他Go进程。
+
+## 五、<span id="module-update">经确认应用后端候选</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+
+MacOS 入口在用户确认后用 `--apply-module-update` 传入相同的 `--go-bin`、`--module-dir`、`--modfile`，以及 `--update-report` 指向刚生成的 TSV。候选在模块外用 `go get -modfile` 解析确切版本，逐项核对解析结果后运行 `go test -count=1 -mod=readonly`。完整工程可通过 `--tests-dir` 映射外置后端测试。候选子进程只接收 Go 工具链、系统运行、缓存与联网所需的环境变量。后端回归使用测试自己的配置，隔离本轮部署的监听地址、TLS、数据库、SMTP 和账号凭据。
+
+退出 0 表示候选已验证并持久发布。退出 3 时沿用原锁。退出 2 表示参数、原锁一致性或发布异常，需停止部署核对。退出 130 表示已取消。发布使用后端目录内的 `.academic-module-update` 排除并发写入，中断导致事务未收尾时保留保护目录和恢复材料，下一轮会提示核对。
 
 <a id="🔚" href="#前言" style="font-size:17px; color:green; font-weight:bold;">我是有底线的➤点我回到首页</a>

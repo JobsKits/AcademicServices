@@ -5,7 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:jobsim_host_chat/jobsim_host_chat.dart';
+import 'package:jobsim_host_chat/jobsim_direct_chat.dart';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -194,12 +194,14 @@ class ShopApp extends StatefulWidget {
     this.adminMode = false,
     this.repository,
     this.initialLocation,
+    this.adminPrefill,
     this.chatOpeningMode = JobsIMOpeningMode.samePage,
     this.onChatNavigate,
   });
   final bool adminMode;
   final ShopRepository? repository;
   final String? initialLocation;
+  final Future<({String account, String password})?>? adminPrefill;
   final JobsIMOpeningMode chatOpeningMode;
   final Future<void> Function(BuildContext, JobsIMChatTarget)? onChatNavigate;
   @override
@@ -219,6 +221,7 @@ class _ShopAppState extends State<ShopApp> {
       mode: mode,
       onPreferences: _preferences,
       navigation: navigation,
+      adminPrefill: widget.adminPrefill,
       chatOpeningMode: widget.chatOpeningMode,
       onChatNavigate: widget.onChatNavigate,
     ),
@@ -314,12 +317,14 @@ class ShopWorkspace extends StatefulWidget {
     required this.mode,
     required this.onPreferences,
     required this.navigation,
+    this.adminPrefill,
     this.chatOpeningMode = JobsIMOpeningMode.samePage,
     this.onChatNavigate,
   });
   final ShopRepository repo;
   final ShopNavigation navigation;
   final bool adminMode;
+  final Future<({String account, String password})?>? adminPrefill;
   final String language;
   final ThemeMode mode;
   final Future<void> Function(String, ThemeMode) onPreferences;
@@ -475,6 +480,11 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     savedOrderFilter = filter;
     widget.navigation.addListener(_routeChanged);
     if (widget.adminMode) unawaited(_enterAdmin());
+    if (widget.adminMode && widget.adminPrefill != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_prefillAdminLogin());
+      });
+    }
     if (!widget.adminMode && page != 0 && repo.user == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_loginForPrivateRoute());
@@ -679,7 +689,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
             child: ListenableBuilder(
               listenable: repo,
               builder: (context, _) => session == repo.chatSession
-                  ? JobsIMChatPanel(target: target)
+                  ? JobsIMDirectChatPanel(target: target)
                   : Center(child: Text(t('signInFirst'))),
             ),
           ),
@@ -2188,7 +2198,14 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
   }
 
   bool loginOpen = false;
-  Future<void> _login() async {
+  Future<void> _prefillAdminLogin() async {
+    final prefill = await widget.adminPrefill;
+    if (mounted && prefill != null && !repo.admin) {
+      await _login(prefill: prefill);
+    }
+  }
+
+  Future<void> _login({({String account, String password})? prefill}) async {
     if (loginOpen) return;
     loginOpen = true;
     try {
@@ -2196,8 +2213,12 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
       if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (_) =>
-            ShopAuthDialog(repo: repo, t: t, admin: widget.adminMode),
+        builder: (_) => ShopAuthDialog(
+          repo: repo,
+          t: t,
+          admin: widget.adminMode,
+          prefill: prefill,
+        ),
       );
       if (repo.user != null) await repo.refresh();
     } finally {

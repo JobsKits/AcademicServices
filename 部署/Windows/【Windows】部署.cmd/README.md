@@ -1,5 +1,21 @@
 # Windows 部署入口
 
+## <span id="deployment-flow">部署转发流程</span>
+
+[运行脚本](./【Windows】部署.cmd) · [PowerShell 部署流程](../【Windows】部署.ps1/README.md#deployment-flow)
+
+```mermaid
+flowchart TD
+    start["【Windows】部署.cmd"] --> find["从 CMD 所在目录定位相邻的【Windows】部署.ps1 包"]
+    find --> forward["向包内同名 PowerShell 脚本转发全部参数"]
+    forward --> run{"启动与执行的退出码"}
+    run -->|非零，包括启动失败| pause["暂停，保留终端信息供核对"]
+    pause --> finish["返回原退出码"]
+    run -->|零| finish
+```
+
+## 运行说明
+
 部署与反部署的生命周期核心分别内嵌在本平台两份脚本中，覆盖原点、操作锁、进程身份、数据备份和资源恢复；两份脚本可分别执行，无须加载外部生命周期函数库。确认顺序、状态协议、数据策略及恢复边界见[原点与恢复协议](../../README.md#lifecycle-protocol)。
 
 本包 CMD 是部署启动器，调用同级 [PowerShell 部署实现](../【Windows】部署.ps1/【Windows】部署.ps1)；完整部署需同时保留这两个脚本包。
@@ -20,7 +36,7 @@
 .\【Windows】部署.cmd
 ```
 
-阅读自述回车，fzf选“本地部署＋内网穿透”或“服务器部署”；取消/空/非法结果不启动业务。健康现有工具复用；缺少时按锁清单下载原生资产并校验SHA256，不改全局PATH/执行策略/防火墙/自启。首次两个密码不同且至少12位，数据库留空为本机文件存储。
+阅读自述回车后，默认选择 JobsIMKits 和接入模式。传入 `-Standalone` 可单独部署本地或服务器环境；取消/空/非法结果不启动业务。健康现有工具复用；缺少时按锁清单下载原生资产并校验SHA256，不改全局PATH/执行策略/防火墙/自启。首次两个密码不同且至少12位，持久部署使用[独立业务库](../../README.md#postgres19-cutover)。
 
 本地部署的回环和选定私有 IP 使用 HTTPS，自动公网穿透严格校验 HTTPS 源站。首次打开浏览器前核对并信任终端所示的公开 CA。[证书信任步骤](../../README.md#debug-https)
 

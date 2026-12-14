@@ -20,6 +20,8 @@ import (
 )
 
 const (
+	debugServerName          = "Academic Services Debug Server"
+	debugRootName            = "Academic Services Debug Root"
 	debugServerLifetime      = 24 * time.Hour
 	deploymentOriginLifetime = 90 * 24 * time.Hour
 )
@@ -31,7 +33,8 @@ func prepareDebugTLS(directory, address, rootDirectory string, deploymentOrigin 
 	if rootDirectory != "" && (!filepath.IsAbs(rootDirectory) || filepath.Clean(rootDirectory) == filepath.Clean(directory)) {
 		return errors.New("调试CA须使用独立的绝对目录")
 	}
-	addresses := []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
+	loopback := []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
+	addresses := loopback
 	lifetime := debugServerLifetime
 	if deploymentOrigin {
 		lifetime = deploymentOriginLifetime
@@ -61,7 +64,7 @@ func prepareDebugTLS(directory, address, rootDirectory string, deploymentOrigin 
 		expires = root.NotAfter
 	}
 	server := x509.Certificate{
-		SerialNumber: serverSerial, Subject: pkix.Name{CommonName: "Academic Services Debug Server"},
+		SerialNumber: serverSerial, Subject: pkix.Name{CommonName: debugServerName},
 		DNSNames: []string{"localhost"}, IPAddresses: addresses,
 		NotBefore: now.Add(-time.Minute), NotAfter: expires, BasicConstraintsValid: true,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
@@ -74,12 +77,57 @@ func prepareDebugTLS(directory, address, rootDirectory string, deploymentOrigin 
 	if err != nil {
 		return err
 	}
-	return writeDebugCertificateDirectory(directory, []debugCertificateFile{
+	files := []debugCertificateFile{
 		{"root-ca.cer", root.Raw},
 		{"root-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})},
 		{"server.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverDER})},
 		{"server.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})},
-	})
+	}
+	if address != "" {
+		// 浏览器可把调试 CA 的信任限制在回环地址，第二张叶证书不能携带私网 SAN。
+		server.SerialNumber, err = debugCertificateSerial()
+		if err != nil {
+			return err
+		}
+		server.IPAddresses = loopback
+		der, err := x509.CreateCertificate(rand.Reader, &server, root, &serverKey.PublicKey, rootKey)
+		if err != nil {
+			return err
+		}
+		files = append(files, debugCertificateFile{"loopback.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})})
+	}
+	return writeDebugCertificateDirectory(directory, files)
+}
+
+// 保留旧版和外部证书的单监听行为。只有同一会话密钥的专用证书才能启用回环入口。
+func loadLoopbackTLS(certPath, keyPath string, server *x509.Certificate) (*tls.Certificate, error) {
+	directory := filepath.Dir(certPath)
+	if server == nil || server.Subject.CommonName != debugServerName || server.Issuer.CommonName != debugRootName ||
+		filepath.Base(certPath) != "server.pem" || filepath.Clean(keyPath) != filepath.Join(directory, "server.key") {
+		return nil, nil
+	}
+	path := filepath.Join(directory, "loopback.pem")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("本机浏览器证书必须是普通文件")
+	}
+	pair, err := tls.LoadX509KeyPair(path, keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("无法装载本机浏览器证书：%w", err)
+	}
+	leaf := pair.Leaf
+	if leaf == nil || leaf.Subject.CommonName != debugServerName || leaf.Issuer.CommonName != debugRootName ||
+		len(leaf.DNSNames) != 1 || leaf.DNSNames[0] != "localhost" || len(leaf.IPAddresses) != 2 ||
+		leaf.VerifyHostname("127.0.0.1") != nil || leaf.VerifyHostname("::1") != nil {
+		return nil, errors.New("本机浏览器证书须仅包含 localhost、127.0.0.1 和 ::1")
+	}
+	return &pair, nil
 }
 
 func debugRoot(directory string, now time.Time) (*x509.Certificate, *ecdsa.PrivateKey, error) {
@@ -101,7 +149,7 @@ func debugRoot(directory string, now time.Time) (*x509.Certificate, *ecdsa.Priva
 		return nil, nil, err
 	}
 	root := x509.Certificate{
-		SerialNumber: serial, Subject: pkix.Name{CommonName: "Academic Services Debug Root"},
+		SerialNumber: serial, Subject: pkix.Name{CommonName: debugRootName},
 		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(lifetime),
 		BasicConstraintsValid: true, IsCA: true, MaxPathLenZero: true,
 		KeyUsage:                    x509.KeyUsageCertSign | x509.KeyUsageCRLSign,

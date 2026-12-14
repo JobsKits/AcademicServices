@@ -28,34 +28,41 @@ import (
 )
 
 type Config struct {
-	Environment      string
-	Listen           string
-	DataDir          string
-	DatabaseURL      string
-	AdminStaticDir   string
-	ClientStaticDir  string
-	Origins          []string
-	AdminPassword    string
-	CustomerPassword string
-	PaymentMode      string
-	ShopPaymentQR    string
-	JobsIMBaseURL    string
-	JobsIMHostToken  string
-	JobsIMDebugRoots *x509.CertPool
-	DemoMode         bool
-	LANDebugHTTPS    bool
-	LocalTLSCert     string
-	LocalTLSKey      string
-	SMTPHost         string
-	SMTPPort         string
-	SMTPUsername     string
-	SMTPPassword     string
-	SMTPFrom         string
-	SMTPTLSMode      string
+	Environment          string
+	Listen               string
+	DataDir              string
+	DatabaseURL          string
+	DeploymentStorage    string
+	DebugPostgresRoot    string
+	DebugAdminPrefillKey string
+	AdminStaticDir       string
+	ClientStaticDir      string
+	Origins              []string
+	AdminPassword        string
+	CustomerPassword     string
+	PaymentMode          string
+	ShopPaymentQR        string
+	JobsIMBaseURL        string
+	JobsIMHostToken      string
+	JobsIMDebugRoots     *x509.CertPool
+	JobsIMWidget         []byte
+	DemoMode             bool
+	LANDebugHTTPS        bool
+	LocalTLSCert         string
+	LocalTLSKey          string
+	SMTPHost             string
+	SMTPPort             string
+	SMTPUsername         string
+	SMTPPassword         string
+	SMTPFrom             string
+	SMTPTLSMode          string
 }
 
 func LoadConfig() (Config, error) {
 	c := Config{Environment: env("APP_ENV", "development"), Listen: env("LISTEN_ADDR", "127.0.0.1:8080"), DataDir: env("DATA_DIR", "./data"), DatabaseURL: os.Getenv("DATABASE_URL"), AdminStaticDir: env("ADMIN_STATIC_DIR", "./admin-web"), ClientStaticDir: env("CLIENT_STATIC_DIR", defaultClientStaticDir()), AdminPassword: env("ADMIN_PASSWORD", "demo-admin-change-me"), CustomerPassword: env("DEMO_CUSTOMER_PASSWORD", "demo-customer")}
+	c.DeploymentStorage = os.Getenv("ACADEMIC_DEPLOYMENT_STORAGE")
+	c.DebugPostgresRoot = os.Getenv("ACADEMIC_DEBUG_POSTGRES_ROOT")
+	c.DebugAdminPrefillKey = os.Getenv("ACADEMIC_DEBUG_ADMIN_PREFILL_KEY")
 	defaultPaymentMode := "mock"
 	if c.Environment == "production" || c.Environment == "debug" {
 		defaultPaymentMode = "manual"
@@ -76,6 +83,15 @@ func LoadConfig() (Config, error) {
 	c.JobsIMBaseURL, c.JobsIMHostToken = os.Getenv("JOBS_IM_BASE_URL"), os.Getenv("JOBS_IM_HOST_CHAT_TOKEN")
 	if err := validateJobsIMConfig(c.Environment, c.JobsIMBaseURL, c.JobsIMHostToken); err != nil {
 		return c, err
+	}
+	widgetPath := os.Getenv("JOBS_IM_WIDGET_FILE")
+	widgetHash := os.Getenv("JOBS_IM_WIDGET_SHA256")
+	if widgetPath != "" || widgetHash != "" {
+		var err error
+		c.JobsIMWidget, err = loadJobsIMWidget(widgetPath, widgetHash)
+		if err != nil {
+			return c, err
+		}
 	}
 	if path := os.Getenv("JOBS_IM_CA_FILE"); path != "" {
 		var err error
@@ -137,8 +153,15 @@ func LoadConfig() (Config, error) {
 		}
 	}
 	if c.Environment == "debug" {
-		if c.DemoMode || c.PaymentMode != "manual" || c.DatabaseURL != "" || !filepath.IsAbs(c.DataDir) || c.ShopPaymentQR != "" {
-			return c, errors.New("debug requires a dedicated absolute DATA_DIR, manual payment and no production database or payment QR")
+		if c.DemoMode || c.PaymentMode != "manual" || !filepath.IsAbs(c.DataDir) || c.ShopPaymentQR != "" {
+			return c, errors.New("debug requires a dedicated absolute DATA_DIR, manual payment and the synthetic payment QR")
+		}
+		if c.DeploymentStorage == "registered-isolated" {
+			if !filepath.IsAbs(c.DebugPostgresRoot) {
+				return c, errors.New("debug requires the absolute Academic deployment root for registered PostgreSQL")
+			}
+		} else if c.DeploymentStorage != "isolated" || strings.TrimSpace(c.DatabaseURL) == "" {
+			return c, errors.New("debug requires registered Academic PostgreSQL or a dedicated debug DATABASE_URL")
 		}
 		if !isLoopbackHost(host) && !c.LANDebugHTTPS {
 			return c, errors.New("debug listener must be loopback or an explicitly selected private IPv4 address")
@@ -261,6 +284,7 @@ type API struct {
 	rates        map[string]loginRate
 	static       http.Handler
 	clientStatic http.Handler
+	adminPrefill *deploymentAdminPrefill
 	emailCodes   map[string]emailChallenge
 	emailRates   map[string]loginRate
 	sendEmail    func(context.Context, string, string, string) error
@@ -283,6 +307,7 @@ func NewAPI(engine *Engine, c Config) *API {
 		engine.JobsIM = nil
 		if validateJobsIMConfig(c.Environment, c.JobsIMBaseURL, c.JobsIMHostToken) == nil {
 			engine.JobsIM = newJobsIMBridge(c.JobsIMBaseURL, c.JobsIMHostToken)
+			engine.JobsIM.widgetSource = c.JobsIMWidget
 		}
 		if engine.JobsIM != nil && c.JobsIMDebugRoots != nil {
 			engine.JobsIM.trustDebugCA(c.JobsIMDebugRoots)
@@ -290,6 +315,7 @@ func NewAPI(engine *Engine, c Config) *API {
 	}
 	a := &API{engine: engine, config: c, credentials: map[string]credential{}, sessions: map[string]session{}, rates: map[string]loginRate{}, emailCodes: map[string]emailChallenge{}, emailRates: map[string]loginRate{}}
 	a.sendEmail = a.deliverEmail
+	a.adminPrefill = newDeploymentAdminPrefill(c)
 	a.addUser("admin", c.AdminPassword, User{ID: "admin", Name: "运营管理员", Role: "admin"})
 	a.addUser("customer", c.CustomerPassword, User{ID: "customer", Name: "客户", Role: "customer"})
 	if c.Environment != "production" {
@@ -560,6 +586,10 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/api/v1/auth/login" && r.Method == "POST" {
 		a.login(w, r)
+		return
+	}
+	if r.URL.Path == debugAdminPrefillRoute || r.URL.Path == debugAdminPrefillRoute+"/issue" {
+		a.serveDebugAdminPrefill(w, r)
 		return
 	}
 	if a.publicAuth(w, r) {

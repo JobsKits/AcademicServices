@@ -1,5 +1,54 @@
 # FreeBSD 部署入口
 
+## <span id="deployment-flow">部署流程</span>
+
+[运行脚本](./【FreeBSD】部署.sh) · [配对反部署流程](../【FreeBSD】反部署.sh/README.md#undeployment-flow) · [系统部署说明](../README.md#deployment-flow)
+
+```mermaid
+flowchart TD
+    start["【FreeBSD】部署.sh"] --> args{"运行方式"}
+    args -->|--check 或 --plan| preview["只读检查或显示计划后退出"]
+    args -->|交互部署| consent{"阅读自述后回车？"}
+    consent -->|否| stop["取消或报告失败，结束本轮"]
+    consent -->|是| source{"FreeBSD 系统和源码匹配？"}
+    source -->|否| stop
+    source -->|是| mode{"已有部署记录？"}
+    mode -->|是| choose["先选择本地或服务器及访问范围"]
+    choose -->|取消| stop
+    choose -->|确认| reset
+    mode -->|否| reset
+    reset{"是否申请数据库归零？"}
+    reset -->|直接回车，保留数据| origin
+    reset -->|输入内容后回车| shutdown{"确认先停止受管会话？"}
+    shutdown -->|取消| stop
+    shutdown -->|回车| origin
+    origin["核验并交接旧会话，保存部署原点"] --> policy{"已申请归零？"}
+    policy -->|是| clear["按共用菜单核对数据、备份和归零操作"]
+    clear -->|失败或取消| stop
+    clear -->|完成或无可处理数据| config
+    policy -->|否| config
+    config["首次部署选择本地或服务器"] --> setup["检查工具和账户，临时公网需确认公开"]
+    setup -->|失败或取消| stop
+    setup -->|通过| build["构建后端并签发 HTTPS 证书"]
+    build --> launch
+    launch["启动学术后端，核验 PostgreSQL 19.x 与 HTTPS"] --> healthy{"服务健康？"}
+    healthy -->|否| stop
+    healthy -->|是| access{"访问方式"}
+    access -->|本机、局域网或服务器| ready["显示已验证的访问地址"]
+    access -->|临时公网| connect["启动 HTTP/2 隧道"]
+    connect --> tunnel{"默认倒计时 60 秒，超时复检一次<br/>公网 HTTPS、健康接口及页面通过？"}
+    tunnel -->|是| ready
+    tunnel -->|复检失败或连接器退出| choice{"fzf 选择下一步"}
+    choice -->|继续等待，限原连接器仍在运行| tunnel
+    choice -->|重新 Tunnel 穿透| connect
+    choice -->|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
+    choice -->|Ctrl+C| stop
+    fallback --> ready
+    ready --> run["前台运行，退出时回收本轮进程并保留记录"]
+```
+
+## 运行说明
+
 邮箱可以留空注册。使用邮箱验证码时，在后端的私有 `.runtime/config.env` 中配置可用的 SMTP 发件服务，或从启动进程传入。首次创建的配置已列出注释模板。 [配置与收件验收](../../README.md#email-verification)
 
 服务器与线上模式在原回环端口提供 HTTPS。公网反向代理使用终端打印的 HTTPS 源站地址和公开 CA，在证书和健康检查通过后提供对外地址。[服务器 HTTPS](../../README.md#server-https)
@@ -36,11 +85,13 @@ sh './【FreeBSD】部署.sh' --plan
 sh './【FreeBSD】部署.sh'
 ```
 
-阅读自述回车后，fzf选“本地部署＋内网穿透”或“服务器部署”；取消/空选/错误不启动业务。静态锁仅准备引导工具，模式确认后每次检查官方最新稳定Go／fzf，本地模式另查cloudflared；达到版本且健康才复用，新资产核验SHA256及执行健康后放项目外版本缓存，不覆盖全局环境。本地模式先配置不同的非默认密码，默认文件存储、127.0.0.1:8080，确认公网后由脚本先验本次后端健康，再建免费Cloudflare Quick随机HTTPS；无需账号或域名。服务器模式只运行后端，不建隧道。
+按流程确认后，用 fzf 选择本机、局域网、临时公网或服务器部署；取消/空选/错误不启动业务。静态锁仅准备引导工具，模式确认后每次检查官方最新稳定Go／fzf，本地模式另查cloudflared；达到版本且健康才复用，新资产核验SHA256及执行健康后放项目外版本缓存，不覆盖全局环境。持久部署使用[独立业务库](../../README.md#postgres19-cutover)。选择临时公网并确认后，先核验本次后端健康，再建立 Cloudflare Quick 随机 HTTPS 入口；无需账号或域名。服务器模式只运行后端，不建隧道。
 
-本地部署的回环和选定私有 IP 使用 HTTPS，自动公网穿透严格校验 HTTPS 源站。首次打开浏览器前核对并信任终端所示的公开 CA。[证书信任步骤](../../README.md#debug-https)
+同网调试时，电脑浏览器使用终端单列的 `127.0.0.1` 用户端和已构建的管理端链接。手机使用同端口的局域网地址或二维码。首次访问本地 HTTPS 前，请在相应设备上核对并信任终端所示的公开 CA。[证书信任步骤](../../README.md#debug-https)
 
-Ctrl+C回收本次后端和隧道，数据保留；不会按进程名/端口停止其它服务。Quick无SLA，大陆网络需实测，地址会变，200在途且不支持SSE。45秒无地址会停止并提示排查。FreeBSD/ARM64和Alpine的原生工具/ABI限制按平台说明核对，不下载错架构。
+自动穿透使用 `--protocol http2` 并校验 HTTPS 源站。公网校验通过后，浏览器和二维码优先使用临时域名。每轮默认倒计时 60 秒，超时后复检原隧道一次。仍未通过时，在 `fzf` 选择「继续等待」「重新 Tunnel 穿透」或「退回本机部署」。连接器已退出时不提供「继续等待」。按 `Esc`、`←` 或菜单不可用时退回本机 HTTPS，按 `Ctrl+C` 停止本轮后端和隧道。
+
+停止时保留数据，不按进程名或端口停止其它服务。Quick 无 SLA，大陆网络需实测，地址会变，最多支持 200 个在途请求且不支持 SSE。FreeBSD/ARM64和Alpine的原生工具/ABI限制按平台说明核对，不下载错架构。
 
 双项目端口为学术8080、维修8098，各用独立HTTPS整站同源入口；保留公网Host，不重写localhost。必须用手机移动网络验health、真实登录/写入刷新重读/私有文件权限，演示页面不代表服务连通。详细cpolar备选、固定地址、日志、停止与备份见[本平台说明](../README.md#local-tunnel)。
 

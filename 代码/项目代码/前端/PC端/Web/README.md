@@ -10,6 +10,8 @@
 
 标准HTML／CSS／JavaScript买方商城，桌面商品网格、手机竖屏和触屏表单，320px起可用；商品／订单／个人中心有独立hash路径。与MacOS／Windows原生桌面为各自独立界面。
 
+<span id="databases">[数据库与版本](./databases.html)</span> 在商城页脚打开，公开地址为 `/client/databases.html`。保留商城原标签页的登录状态。报告读取本地主题、语言和[已有翻译](./Assets/shop_strings.json)，离线打开 HTML 可直接阅读中文。更新存储时同步[版本依据](../../../../../需求/数据库设计/数据库设计.md#client-storage)和[报告测试](../../../../../测试/前端/PC端/Web/README.md#run)。
+
 ## 一、<span id="run">打开与离线预览</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
 正常部署直接访问Go服务 `/client/`，API同源 `/api/v1`；八平台部署脚本默认选择本目录，原管理后台保持独立 `/admin/`。无需Node／Flutter构建。`index.html`为入口，`shop.css`负责布局与主题，`shop.js`负责账户、商品／订单和数据仓库，`Assets/`为十语言、种子商品、原创品牌／运营图与许可字体。

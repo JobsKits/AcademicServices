@@ -106,7 +106,8 @@ func TestSMTPConfigurationDefaultsAndValidation(t *testing.T) {
 func TestJointDebugSMTPRequiresExplicitOptIn(t *testing.T) {
 	for name, value := range map[string]string{
 		"APP_ENV": "debug", "DEMO_MODE": "0", "PAYMENT_MODE": "manual",
-		"DATABASE_URL": "", "DATA_DIR": t.TempDir(), "SHOP_PAYMENT_QR": "",
+		"DATABASE_URL": "postgres://127.0.0.1/academic_debug_fixture", "ACADEMIC_DEPLOYMENT_STORAGE": "isolated",
+		"DATA_DIR": t.TempDir(), "SHOP_PAYMENT_QR": "",
 		"LISTEN_ADDR": "127.0.0.1:8080", "LOCAL_TLS_CERT": "fixture-cert", "LOCAL_TLS_KEY": "fixture-key",
 		"LAN_DEBUG_HTTP": "0", "LAN_DEBUG_HTTPS": "0", "CORS_ORIGINS": "",
 		"JOBS_IM_BASE_URL": "https://127.0.0.1:8787", "JOBS_IM_HOST_CHAT_TOKEN": strings.Repeat("a", 32), "JOBS_IM_CA_FILE": "",

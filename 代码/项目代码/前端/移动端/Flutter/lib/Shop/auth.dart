@@ -14,11 +14,13 @@ class ShopAuthDialog extends StatefulWidget {
     required this.t,
     this.admin = false,
     this.initialMode = 'login',
+    this.prefill,
   });
   final ShopRepository repo;
   final String Function(String) t;
   final bool admin;
   final String initialMode;
+  final ({String account, String password})? prefill;
   @override
   State<ShopAuthDialog> createState() => _ShopAuthDialogState();
 }
@@ -47,6 +49,10 @@ class _ShopAuthDialogState extends State<ShopAuthDialog> {
   @override
   void initState() {
     super.initState();
+    if (widget.prefill case final prefill? when widget.admin && mode == 'login') {
+      account.text = prefill.account;
+      password.text = prefill.password;
+    }
     widget.repo.addListener(_configurationChanged);
   }
 

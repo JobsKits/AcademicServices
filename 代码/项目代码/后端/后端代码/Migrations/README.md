@@ -12,7 +12,7 @@
 
 ## 一、<span id="runtime">商城运行表</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-[001_runtime.sql](./001_runtime.sql) 是可选 [**PostgreSQL**](https://www.postgresql.org/) 存储实际使用的表。Go服务在配置DATABASE_URL时创建并初始化单行聚合，事务内锁行并一起更新商品、订单、支付、评价、幂等收据和审计。默认文件模式不需要数据库，使用相同数据结构。
+[001_runtime.sql](./001_runtime.sql) 是 [**PostgreSQL**](https://www.postgresql.org/) 19.x 部署实际使用的业务表。Go服务在配置DATABASE_URL时创建并初始化单行聚合，事务内锁行并一起更新商品、订单、支付、评价、幂等收据和审计。旧文件快照可迁移到 PostgreSQL 19.x。运行程序同时管理用于绑定迁移目标的 `academic_storage_origin`。切换步骤见[部署说明](../../../../../部署/README.md#postgres19-cutover)。
 
 轮播配置、买方购买需求与商户接单时刻同样存于聚合payload，不新增关系表或复制演示凭据。Demo开关和实际登录凭据仅从进程配置读取，正式公开配置不返回密码；默认三条轮播以稳定seed ID及version=1写入初始聚合payload，后台可直接编辑；启动时空banners字典补齐并持久化，非空配置（包括全下架）不改写。三张PNG随二进制内嵌，不依赖运行目录。
 

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -113,11 +114,17 @@ func writeOutput(dir, name string, data []byte) error {
 }
 
 // ANSI fixes the foreground/background; narrow and plain terminals use the local page.
-func terminalCard(out io.Writer, c card, width int, ansi bool) {
-	fmt.Fprintf(out, "\n%s\n%s\n", c.Label, c.URL)
+func terminalCard(out io.Writer, c card, width int, ansi, accessCards bool) {
 	_, noColor := os.LookupEnv("NO_COLOR")
+	if accessCards && ansi && !noColor {
+		fmt.Fprintf(out, "\n\x1b[1;33m%s\x1b[0m\n\x1b[32;4m%s\x1b[0m\n", c.Label, c.URL)
+	} else {
+		fmt.Fprintf(out, "\n%s\n%s\n", c.Label, c.URL)
+	}
 	if !ansi || noColor || width < len(c.Bitmap)+2 {
-		fmt.Fprintln(out, "终端未显示方块码，请打开下方本地二维码页面。")
+		if !accessCards {
+			fmt.Fprintln(out, "终端未显示方块码，请打开下方本地二维码页面。")
+		}
 		return
 	}
 	for y := 0; y < len(c.Bitmap); y += 2 {
@@ -140,6 +147,16 @@ func terminalCard(out io.Writer, c card, width int, ansi bool) {
 	}
 }
 
+var nonHanPath = regexp.MustCompile(`[^\p{Han}]+`)
+
+// 本地页面链接保留汉字，其余部分按 URL 路径转义，避免空格截断链接或控制字符进入终端。
+func localPageLink(abs string) string {
+	localPath := "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")
+	return "file://" + nonHanPath.ReplaceAllStringFunc(localPath, func(part string) string {
+		return (&url.URL{Path: part}).EscapedPath()
+	})
+}
+
 func run(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("deployqr", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -148,6 +165,7 @@ func run(args []string, out io.Writer) error {
 	title := fs.String("title", "部署访问入口", "页面标题")
 	width := fs.Int("terminal-width", 0, "终端列数；0仅生成文件")
 	ansi := fs.Bool("ansi", false, "终端允许黑白ANSI二维码")
+	accessCards := fs.Bool("access-cards", false, "以精简的标题、地址和二维码展示访问入口")
 	expire := fs.Bool("expire", false, "将本次页面标记失效")
 	fs.Var(&values, "entry", "入口标题|完整URL，可重复")
 	if err := fs.Parse(args); err != nil {
@@ -211,10 +229,24 @@ func run(args []string, out io.Writer) error {
 	}
 	if !*expire {
 		for _, c := range cards {
-			terminalCard(out, c, *width, *ansi)
+			terminalCard(out, c, *width, *ansi, *accessCards)
 		}
-		abs, _ := filepath.Abs(filepath.Join(*dir, "index.html"))
-		fmt.Fprintf(out, "\n本地二维码页面（浏览器打开）：\n%s\n", abs)
+		abs, err := filepath.Abs(filepath.Join(*dir, "index.html"))
+		if err != nil {
+			return err
+		}
+		if *accessCards {
+			// Apple Terminal recognizes a visible URL and opens it with Command–double-click.
+			link := localPageLink(abs)
+			fmt.Fprintln(out, "\n本地二维码页面（⌘+双击链接打开）：")
+			if _, noColor := os.LookupEnv("NO_COLOR"); *ansi && !noColor {
+				fmt.Fprintf(out, "\x1b[32;4m%s\x1b[0m\n", link)
+			} else {
+				fmt.Fprintln(out, link)
+			}
+		} else {
+			fmt.Fprintf(out, "\n本地二维码页面（浏览器打开）：\n%s\n", abs)
+		}
 	}
 	return nil
 }

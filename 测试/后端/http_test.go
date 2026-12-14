@@ -245,6 +245,92 @@ func TestHTTPOriginReverseProxyAndPreflight(t *testing.T) {
 	}
 }
 
+func TestHTTPDebugAdminPrefillAuthorizationAndSingleUse(t *testing.T) {
+	const origin = "https://127.0.0.1:8180"
+	const otherOrigin = "https://localhost:8180"
+	const password = "fixture-admin-debug-only"
+	const issuePath = "/api/v1/deployment/admin-prefill/issue"
+	const redeemPath = "/api/v1/deployment/admin-prefill"
+	key := strings.Repeat("a1", 32)
+	config := Config{Environment: "debug", AdminPassword: password, DebugAdminPrefillKey: key, Origins: []string{otherOrigin}}
+	api := NewAPI(NewEngine(NewMemoryStore()), config)
+	type prefillRequest struct {
+		method, site, route, browserOrigin, authorization, requestedOrigin string
+	}
+	perform := func(api *API, call prefillRequest) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(call.method, call.site+call.route, nil)
+		r.Header.Set("Origin", call.browserOrigin)
+		r.Header.Set("Authorization", call.authorization)
+		r.Header.Set("X-Academic-Admin-Origin", call.requestedOrigin)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w
+	}
+	issue := prefillRequest{method: http.MethodPost, site: origin, route: issuePath, authorization: "Bearer " + key, requestedOrigin: origin}
+	for _, tc := range []struct {
+		name, authorization, browserOrigin, requestedOrigin string
+	}{
+		{"missing bearer", "", "", origin},
+		{"wrong key", "Bearer " + strings.Repeat("b2", 32), "", origin},
+		{"browser cannot issue", issue.authorization, origin, origin},
+		{"target must use HTTPS", issue.authorization, "", "http://127.0.0.1:8180"},
+	} {
+		call := issue
+		call.authorization, call.browserOrigin, call.requestedOrigin = tc.authorization, tc.browserOrigin, tc.requestedOrigin
+		if w := perform(api, call); w.Code != http.StatusNotFound {
+			t.Fatalf("%s: issuance returned %d", tc.name, w.Code)
+		}
+	}
+	mint := func() string {
+		t.Helper()
+		w := perform(api, issue)
+		var result map[string]string
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil ||
+			!validPrefillSecret(result["ticket"]) || len(result) != 1 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("issuance failed to return only a private ticket: HTTP %d", w.Code)
+		}
+		return result["ticket"]
+	}
+	ticket := mint()
+	redeem := prefillRequest{method: http.MethodPost, site: origin, route: redeemPath, browserOrigin: origin, authorization: "Bearer " + ticket}
+	for _, tc := range []struct {
+		name, method, site, browserOrigin, authorization string
+	}{
+		{"missing Origin", http.MethodPost, origin, "", redeem.authorization},
+		{"missing bearer", http.MethodPost, origin, origin, ""},
+		{"wrong method", http.MethodGet, origin, origin, redeem.authorization},
+		{"CORS alone does not grant access", http.MethodPost, origin, otherOrigin, redeem.authorization},
+		{"ticket bound to original host", http.MethodPost, otherOrigin, otherOrigin, redeem.authorization},
+	} {
+		call := redeem
+		call.method, call.site, call.browserOrigin, call.authorization = tc.method, tc.site, tc.browserOrigin, tc.authorization
+		if w := perform(api, call); w.Code != http.StatusNotFound {
+			t.Fatalf("%s: redemption returned %d", tc.name, w.Code)
+		}
+	}
+	var credentials map[string]string
+	if w := perform(api, redeem); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &credentials) != nil ||
+		credentials["account"] != "admin" || credentials["password"] != password || len(credentials) != 2 ||
+		w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("valid admin redemption returned invalid credentials or caching policy: HTTP %d", w.Code)
+	}
+	if w := perform(api, redeem); w.Code != http.StatusNotFound {
+		t.Fatalf("a redeemed ticket was reusable: HTTP %d", w.Code)
+	}
+	redeem.authorization = "Bearer " + mint()
+	api.adminPrefill.expires = time.Now().Add(-time.Second)
+	if w := perform(api, redeem); w.Code != http.StatusNotFound {
+		t.Fatalf("an expired ticket was accepted: HTTP %d", w.Code)
+	}
+	config.Environment = "production"
+	production := NewAPI(NewEngine(NewMemoryStore()), config)
+	for _, call := range []prefillRequest{issue, redeem} {
+		if w := perform(production, call); w.Code != http.StatusNotFound {
+			t.Fatalf("prefill is accessible in production: HTTP %d", w.Code)
+		}
+	}
+}
+
 func TestDeployedAPIRejectsPlaintextEvenWithForwardedHTTPS(t *testing.T) {
 	for _, mode := range []string{"development", "debug", "production"} {
 		t.Run(mode, func(t *testing.T) {

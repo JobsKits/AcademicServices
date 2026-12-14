@@ -1,5 +1,6 @@
 #!/bin/sh
 # 脚本自述：
+# - 临时隧道默认倒计时 60 秒，超时复检后可续等、重建或回退；同网调试另提供本机浏览器链接。
 # - 可选 SMTP 从私有 .runtime/config.env 或启动环境读取，不作为无邮箱注册的前置条件。
 # - 在当前后端目录配置、准备Go、编译和运行知序服务；不改全局PATH或防火墙。
 # - 首次保存管理员/客户密码；数据、日志和SDK留在后端代码目录，Ctrl+C停止服务。
@@ -528,6 +529,7 @@ DEBUG_TLS_DIRECTORY=""
 DEBUG_TLS_TEMP=""
 OWN_SERVER_PID=""
 OWN_TUNNEL_PID=""
+TUNNEL_TIMER_PID=""
 BROWSER_SELECTOR_PID=''
 BROWSER_SELECTOR_DIR=''
 BROWSER_SELECTOR_MODE=''
@@ -895,12 +897,18 @@ lc_generated_manifest_changes() {
       member=substr(path,length(moved_qr)+2)
       return member ~ /^(0[12]\.(png|svg)|display\.log|index\.html)$/
     }
-    function difference(path, module_lock_delta, migrated_delta) {
+    # 已登记的私有配置允许操作人改值；权限及文件类型仍必须一致。
+    function private_config(row, fields) {
+      split(row,fields,"\t")
+      return fields[1]=="F" && length(fields[2])==64 && fields[2] ~ /^[0-9a-f]+$/ && fields[3]=="600"
+    }
+    function difference(path, module_lock_delta, migrated_delta, config_delta) {
       if (previous[path]==current[path]) return
       migrated_delta=migrated_runtime(path,previous[path],current[path])
+      config_delta = path==".runtime/config.env" && private_config(previous[path]) && private_config(current[path])
       module_lock_delta = (previous[path]=="" && ((2,path) in module_locks) && substr(current[path],1,1)==module_locks[2,path]) ||
         (current[path]=="" && ((1,path) in module_locks) && substr(previous[path],1,1)==module_locks[1,path])
-      if (!module_lock_delta && !migrated_delta &&
+      if (!module_lock_delta && !migrated_delta && !config_delta &&
           (!generated(path,previous[path]) || !generated(path,current[path]))) {
         if (++invalid<=10) print "保留未授权变化：" path > "/dev/stderr"
         return
@@ -1006,6 +1014,15 @@ lc_redeploy_generated_resources() {
       [ ! -L "$SERVER_ROOT/$lc_parent" ] || return 1
       case "$lc_parent" in */*) lc_parent="${lc_parent%/*}";; *) break;; esac
     done
+    if [ "$lc_rel" = .runtime/config.env ]; then
+      if [ ! -O "$SERVER_ROOT/$lc_rel" ] || ! LC_ALL=C awk '
+        /^($|#)/ { next }
+        !/^(APP_ENV|LISTEN_ADDR|ADMIN_PASSWORD|DEMO_CUSTOMER_PASSWORD|DATABASE_URL|CORS_ORIGINS|GOPROXY|PUBLIC_BASE_URL|JOBS_IM_BASE_URL|JOBS_IM_HOST_CHAT_TOKEN|SHOP_PAYMENT_QR|SMTP_HOST|SMTP_PORT|SMTP_USERNAME|SMTP_PASSWORD|SMTP_FROM|SMTP_TLS_MODE)=/ { exit 1 }
+      ' "$SERVER_ROOT/$lc_rel"; then
+        lc_message '部署配置的归属或格式异常，保留文件并停止。'
+        return 1
+      fi
+    fi
     if [ "$lc_kind" = D ]; then
       [ -d "$SERVER_ROOT/$lc_rel" ] && [ "$(lc_mode "$SERVER_ROOT/$lc_rel")" = "$lc_perm" ] || return 1
       mkdir -p "$lc_archive/files/$lc_rel" || return 1
@@ -1027,6 +1044,13 @@ lc_redeploy_generated_resources() {
   cmp -s "$LC_STATE/after.tsv" "$lc_archive/previous-after.tsv" && \
     cmp -s "$LC_STATE/redeploy-check.tsv" "$lc_archive/current.tsv" || return 1
   printf 'verified\n' > "$lc_archive/verified" || return 1
+  if [ -f "$lc_archive/files/.runtime/config.env" ]; then
+    # 新的后态可以记录当前配置，但不能把操作人的变更变成可撤回的产物。
+    if [ ! -e "$LC_STATE/operator-config" ] && [ ! -L "$LC_STATE/operator-config" ]; then
+      (set -C; printf '%s\n' "$lc_archive" > "$LC_STATE/operator-config") || return 1
+    fi
+    lc_message '已私密备份修改后的部署配置，并保留当前配置。'
+  fi
   if [ -n "$lc_recovered" ] && [ -s "$lc_recovered" ]; then
     # 只补记已备份的旧会话文件，避免本轮在新封存前取消时丢失旧回执资格。
     cp -p "$lc_recovered" "$lc_archive/recovered.tsv" || return 1
@@ -1114,9 +1138,9 @@ lc_finalize_resources() {
     lc_qr_rel="${QR_OUTPUT:-}"
     lc_qr_rel="${lc_qr_rel#"$SERVER_ROOT/"}"
     lc_manifest "$SERVER_ROOT" "$LC_STATE/finalize.tsv" runtime-selected \
-      "$lc_log_rel" "$lc_log_rel.server.log" "$lc_log_rel.tunnel.log" \
+      "$lc_log_rel" "$lc_log_rel.server.log" "$lc_log_rel.tunnel.log" "$lc_log_rel.jobsim.log" \
       "$lc_quick_rel" "$lc_qr_rel" || return 1
-    awk -F '\t' -v log_path="$lc_log_rel" -v quick="$lc_quick_rel" -v qr="$lc_qr_rel" 'function owned() { return $4==log_path || $4==log_path ".server.log" || $4==log_path ".tunnel.log" || (quick!="" && $4==quick) || (qr!="" && ($4==qr || index($4,qr "/")==1)) } FILENAME==ARGV[1] { if (owned()) next; print; next } owned() {print}' "$LC_STATE/after.tsv" "$LC_STATE/finalize.tsv" | LC_ALL=C sort > "$LC_STATE/after.tsv.next" || return 1
+    awk -F '\t' -v log_path="$lc_log_rel" -v quick="$lc_quick_rel" -v qr="$lc_qr_rel" 'function owned() { return $4==log_path || $4==log_path ".server.log" || $4==log_path ".tunnel.log" || $4==log_path ".jobsim.log" || (quick!="" && $4==quick) || (qr!="" && ($4==qr || index($4,qr "/")==1)) } FILENAME==ARGV[1] { if (owned()) next; print; next } owned() {print}' "$LC_STATE/after.tsv" "$LC_STATE/finalize.tsv" | LC_ALL=C sort > "$LC_STATE/after.tsv.next" || return 1
     mv "$LC_STATE/after.tsv.next" "$LC_STATE/after.tsv" || return 1
   fi
   return 0
@@ -1154,28 +1178,38 @@ lc_pick() {
 # 复用本系统已有健康选择器，反部署不下载工具。
 lc_find_fzf() {
   if [ -n "${ZSH_VERSION:-}" ]; then setopt local_options no_nomatch; fi
-  LC_FZF="${FZF_BIN:-}"
-  if [ -z "$LC_FZF" ]; then LC_FZF="$(command -v fzf 2>/dev/null || true)"; fi
-  if [ -z "$LC_FZF" ]; then
-    for lc_candidate in "$SERVER_ROOT"/.tools/deploy-fzf-*/fzf; do
-      [ -x "$lc_candidate" ] || continue
-      [ -z "$LC_FZF" ] || { lc_error '找到多份fzf，请用FZF_BIN指定本系统健康工具。'; return 1; }
-      LC_FZF="$lc_candidate"
-    done
+  LC_FZF=''
+  if [ "${1:-}" != --sealed-only ]; then
+    LC_FZF="${FZF_BIN:-}"
+    if [ -z "$LC_FZF" ]; then LC_FZF="$(command -v fzf 2>/dev/null || true)"; fi
+    if [ -z "$LC_FZF" ]; then
+      for lc_candidate in "$SERVER_ROOT"/.tools/deploy-fzf-*/fzf; do
+        [ -x "$lc_candidate" ] || continue
+        [ -z "$LC_FZF" ] || { lc_error '找到多份fzf，请用FZF_BIN指定本系统健康工具。'; return 1; }
+        LC_FZF="$lc_candidate"
+      done
+    fi
   fi
   if [ -z "$LC_FZF" ] && [ -f "$LC_STATE/cache-origin/root" ] && [ -f "$LC_STATE/cache-origin/after.tsv" ]; then
+    [ ! -L "$LC_STATE/cache-origin" ] && [ ! -L "$LC_STATE/cache-origin/root" ] &&
+      [ ! -L "$LC_STATE/cache-origin/after.tsv" ] || return 1
     lc_cache_root || return 1
+    [ ! -L "$LC_CACHE_ROOT/.tools" ] && [ ! -L "$LC_CACHE_ROOT/.tools/fzf" ] || return 1
     [ "$(cat "$LC_STATE/cache-origin/root")" = "$LC_CACHE_ROOT" ] || return 1
     local lc_relative lc_expected
     for lc_candidate in "$LC_CACHE_ROOT"/.tools/fzf/*/*/fzf; do
       [ -f "$lc_candidate" ] && [ -x "$lc_candidate" ] && [ ! -L "$lc_candidate" ] || continue
+      [ ! -L "${lc_candidate%/*}" ] && [ ! -L "$(dirname -- "${lc_candidate%/*}")" ] || continue
       lc_relative="${lc_candidate#"$LC_CACHE_ROOT"/}"
       lc_expected="$(awk -F "$LC_TAB" -v path="$lc_relative" '$1=="F" && $4==path {print $2}' "$LC_STATE/cache-origin/after.tsv")"
       [ -n "$lc_expected" ] && [ "$(lc_hash "$lc_candidate")" = "$lc_expected" ] || continue
       if FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$lc_candidate" --help 2>/dev/null | grep -- '--accept-nth' >/dev/null; then LC_FZF="$lc_candidate"; break; fi
     done
   fi
-  [ -n "$LC_FZF" ] && [ -x "$LC_FZF" ] || { lc_error '缺少健康fzf；未安装工具或删除数据。'; return 1; }
+  if [ -z "$LC_FZF" ] || [ ! -x "$LC_FZF" ]; then
+    if [ "${1:-}" != --sealed-only ]; then lc_error '缺少健康fzf；未安装工具或删除数据。'; fi
+    return 1
+  fi
   FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$LC_FZF" --help 2>/dev/null | grep -- '--accept-nth' >/dev/null || { lc_error 'fzf不支持当前选择协议。'; return 1; }
 }
 # 以持久事务阶段保护备份、移动、复核与可重试清源。
@@ -1265,6 +1299,11 @@ lc_backup_and_clear_data() {
 # 按前后摘要逐项恢复，保留共享或后续变更。
 lc_restore_resources() {
   local lc_kind lc_digest lc_perm lc_rel lc_current lc_before lc_bkind lc_bdigest lc_bperm lc_brel lc_conflicts=0
+  local lc_keep_config=0
+  if [ -e "$LC_STATE/operator-config" ] || [ -L "$LC_STATE/operator-config" ]; then
+    lc_keep_config=1
+    lc_message '保留操作人修改的部署配置：.runtime/config.env'
+  fi
   lc_manifest "$SERVER_ROOT" "$LC_STATE/current.tsv" '.runtime .tools' || return 1
   while IFS="$LC_TAB" read -r lc_kind lc_digest lc_perm lc_rel; do
     if ! awk -F '\t' -v p="$lc_rel" '$4==p {found=1} END {exit !found}' "$LC_STATE/after.tsv"; then
@@ -1274,6 +1313,7 @@ lc_restore_resources() {
   # 部署删除过的原对象也有恢复依据；当前仍缺失时恢复，后来新建的同名对象保留。
   while IFS="$LC_TAB" read -r lc_kind lc_digest lc_perm lc_rel; do
     lc_safe_relative "$lc_rel" || return 1
+    if [ "$lc_keep_config" = 1 ] && [ "$lc_rel" = .runtime/config.env ]; then continue; fi
     if ! awk -F '\t' -v p="$lc_rel" '$4==p {found=1} END {exit !found}' "$LC_STATE/after.tsv"; then
       if [ -e "$SERVER_ROOT/$lc_rel" ] || [ -L "$SERVER_ROOT/$lc_rel" ]; then
         lc_current=''
@@ -1294,6 +1334,7 @@ lc_restore_resources() {
   done < "$LC_STATE/before.tsv"
   while IFS="$LC_TAB" read -r lc_kind lc_digest lc_perm lc_rel; do
     lc_safe_relative "$lc_rel" || return 1
+    if [ "$lc_keep_config" = 1 ] && [ "$lc_rel" = .runtime/config.env ]; then continue; fi
     [ "$lc_kind" = F ] || continue
     lc_before="$(awk -F '\t' -v p="$lc_rel" '$4==p {print}' "$LC_STATE/before.tsv")"
     lc_current=''
@@ -1373,6 +1414,7 @@ lc_undeploy_main() {
   lc_message "准确数据范围：$SERVER_ROOT/data；配置：$SERVER_ROOT/.runtime/config.env"
   if [ -f "$LC_STATE/cache-origin/root" ]; then lc_message "外置专属依赖范围：$(cat "$LC_STATE/cache-origin/root")/.tools 与 .runtime；仅按子收据精确恢复。"; fi
   lc_message '仅回收清单归属资源，原有与共享环境保留。'
+  lc_message '将核验并停止本项目仍在运行的受管部署会话，等待退出后再执行已选操作。'
   lc_confirm="$(printf 'cancel\t取消（默认）\napply\t确认反部署\n' | lc_pick '危险操作确认 > ')" || return 130
   [ "$lc_confirm" = apply ] || return 130
   jobs_prompt_output printf '按一次空格后回车复核授权；其它输入取消：' >&2
@@ -1498,7 +1540,7 @@ show_script_intro_and_wait() {
   if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[1;31m'; fi
   printf '\n知序服务｜FreeBSD 部署\n'
   if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0;34m'; fi
-  printf '%s\n' '1、配置本工程账户和监听地址，必要时下载官方Go SDK并校验SHA256。' '2、回车后用fzf选择本地部署或服务器部署；本地默认仅本机／模拟器，可另选局域网或临时公网穿透。' '默认回环和局域网不启动隧道。临时公网穿透为Demo，服务器部署只运行后端。' '静态锁仅Bootstrap；选模式后查询官方最新Go/fzf，临时公网穿透另查cloudflared，验证后采用项目外版本缓存；不改全局PATH、系统服务或防火墙。' '3、后端 .deployment-state 保存原点清单与恢复副本；.tools、.runtime、data 保存本工程资源。' '4、Go模块默认使用goproxy.cn镜像，失败回退官方源；可用GOPROXY覆盖，仅当前进程生效。'
+  printf '%s\n' '1、配置本工程账户和监听地址，必要时下载官方Go SDK并校验SHA256。' '2、回车后用fzf选择本地部署或服务器部署；本地可选 Cloudflare Tunnel、本机／模拟器或同一 Wi-Fi。' 'Cloudflare Tunnel 另行确认公开，生成浏览器信任的 HTTPS，使用独立演示数据。隧道默认倒计时 60 秒，重试后可续等、重新穿透或退回本机。回环、局域网和服务器不启动隧道。' '静态锁仅Bootstrap；选模式后查询官方最新Go/fzf，临时公网穿透另查cloudflared，验证后采用项目外版本缓存；不改全局PATH、系统服务或防火墙。' '3、后端 .deployment-state 保存原点清单与恢复副本；.tools、.runtime、data 保存本工程资源。' '4、Go模块默认使用goproxy.cn镜像，失败回退官方源；可用GOPROXY覆盖，仅当前进程生效。'
   printf '%s\n' '邮箱可选。可在后端 .runtime/config.env 或启动环境配置 SMTP 发验证码。'
   printf '%s\n' '页面就绪后可用 fzf 打开前端用户页或后端管理页；默认不打开。'
   printf '源码：%s\n日志：%s\n' "$SERVER_ROOT" "$LOG_FILE"
@@ -1672,6 +1714,25 @@ select_static_roots() {
   log "管理端静态目录｜$ADMIN_STATIC_DIR"
 }
 # 初次配置写一次，其后只读复用，禁止执行配置文本。
+# 隐藏输入连接串，仅用于本轮明确选择的数据源。
+read_academic_postgres_url() {
+  local prompt="$1"
+  jobs_prompt_output printf '%s' "$prompt"
+  stty -echo
+  IFS= read -r ACADEMIC_POSTGRES_INPUT || { stty echo; return 1; }
+  stty echo
+  printf '\n'
+  [ -n "$ACADEMIC_POSTGRES_INPUT" ] || fail 'PostgreSQL 19.x 连接串不能为空。'
+}
+# 调试默认由后端核验本项目已登记的数据库，也接受预设的专用调试连接。
+configure_isolated_postgres() {
+  unset DATABASE_URL ACADEMIC_DEBUG_POSTGRES_ROOT
+  if [ -n "${ACADEMIC_DEBUG_DATABASE_URL:-}" ]; then
+    export DATABASE_URL="$ACADEMIC_DEBUG_DATABASE_URL" ACADEMIC_DEPLOYMENT_STORAGE=isolated
+  else
+    export ACADEMIC_DEBUG_POSTGRES_ROOT="$SERVER_ROOT" ACADEMIC_DEPLOYMENT_STORAGE=registered-isolated
+  fi
+}
 configure_server() {
   config_file="$SERVER_ROOT/.runtime/config.env"
   [ ! -L "$config_file" ] || fail "拒绝读取或写入符号链接配置。"
@@ -1687,11 +1748,12 @@ configure_server() {
     config_admin="$CONFIG_PASSWORD"
     read_password '设置客户customer密码（至少12字符，不能与管理员相同）：'
     [ "$CONFIG_PASSWORD" != "$config_admin" ] || fail '两个账户必须使用不同密码。'
-    jobs_prompt_output printf '%s' 'PostgreSQL连接串（直接回车使用单实例本地文件存储；输入隐藏）：'
-    stty -echo
-    IFS= read -r config_database || { stty echo; exit 1; }
-    stty echo
-    printf '\n'
+    config_database=''
+    if [ "$DEPLOY_MODE" != local ]; then
+      local ACADEMIC_POSTGRES_INPUT=''
+      read_academic_postgres_url '业务 PostgreSQL 19.x 连接串（输入隐藏）：' || exit 1
+      config_database="$ACADEMIC_POSTGRES_INPUT"
+    fi
     {
       printf 'APP_ENV=production\nLISTEN_ADDR=%s\nADMIN_PASSWORD=%s\nDEMO_CUSTOMER_PASSWORD=%s\nDATABASE_URL=%s\nCORS_ORIGINS=\n' "$config_listen" "$config_admin" "$CONFIG_PASSWORD" "$config_database"
       printf '%s\n' '# Optional email verification' '#SMTP_HOST=' '#SMTP_PORT=' '#SMTP_USERNAME=' '#SMTP_PASSWORD=' '#SMTP_FROM=' '#SMTP_TLS_MODE=starttls'
@@ -1700,6 +1762,7 @@ configure_server() {
     unset config_admin CONFIG_PASSWORD config_database
   fi
   [ ! -L "$config_file" ] || fail '拒绝读取符号链接配置。'
+  unset DATABASE_URL ACADEMIC_DEPLOYMENT_STORAGE ACADEMIC_DEBUG_POSTGRES_ROOT
   while IFS= read -r config_line || [ -n "$config_line" ]; do
     case "$config_line" in ''|'#'*) continue ;; esac
     config_key="${config_line%%=*}"
@@ -1711,6 +1774,10 @@ configure_server() {
     esac
   done < "$config_file"
   export DATA_DIR="$SERVER_ROOT/data"
+  if [ "$DEPLOY_MODE" != local ]; then
+    [ -n "${DATABASE_URL:-}" ] || fail "请在 $config_file 中设置业务 PostgreSQL 19.x 的 DATABASE_URL，旧数据保持原样。"
+    export ACADEMIC_DEPLOYMENT_STORAGE=persistent
+  fi
   select_static_roots
   export GOPROXY="${GOPROXY:-https://goproxy.cn|https://proxy.golang.org|direct}"
   export GOTELEMETRY=off
@@ -1792,8 +1859,8 @@ accept_local_tool() {
     FZF_EXE="$2"
   else
     "$2" --version >/dev/null 2>&1 || return 1
-    candidate_tool_help="$("$2" tunnel --help 2>/dev/null)" || return 1
-    for required_flag in --url --config --no-autoupdate --origin-ca-pool; do
+    candidate_tool_help="$("$2" tunnel --protocol http2 --help 2>/dev/null)" || return 1
+    for required_flag in --url --config --no-autoupdate --origin-ca-pool --origin-server-name; do
       printf '%s\n' "$candidate_tool_help" | grep -- "$required_flag" >/dev/null || return 1
     done
     CLOUDFLARED_EXE="$2"
@@ -1890,46 +1957,92 @@ preselect_existing_mode() {
       resolved="$(readlink "$candidate")"
       case "$resolved" in /*) ;; *) resolved="$(dirname -- "$candidate")/$resolved";; esac
     fi
-    if accept_local_tool fzf "$resolved"; then choose_deployment_mode; return $?; fi
+    if accept_local_tool fzf "$resolved"; then choose_deployment_mode 1 "${1:-mode}"; return $?; fi
   done
+  if lc_find_fzf --sealed-only && accept_local_tool fzf "$LC_FZF"; then
+    choose_deployment_mode 1 "${1:-mode}"
+    return $?
+  fi
   printf '%s\n' '启动未完成：已有部署但未找到可用fzf；请恢复原工具或通过FZF_BIN指定，旧实例保留。' >&2
   return 1
 }
 # 共用 fzf 选择协议，由调用者处理各阶段的取消。
 select_deployment_item() {
-  local prompt="$1" header="$2"
-  shift 2
-  printf '%s\n' "$@" | (run_deployment_selector "$prompt" "$header")
+  local prompt="$1" header="$2" allow_back="$3"
+  shift 3
+  printf '%s\n' "$@" | (run_deployment_selector "$prompt" "$header" "$allow_back")
 }
 # 从管道或候选文件读取同一套 fzf 选项。
 run_deployment_selector() {
-  local prompt="$1" header="$2"
-  FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= exec "$FZF_EXE" --height=45% --layout=reverse --border --no-multi --delimiter="$(printf '\t')" --with-nth=2 --accept-nth=1 --prompt="$prompt > " --header="$header"
+  local prompt="$1" header="$2" allow_back="${3:-0}"
+  set -- --height=45% --layout=reverse --border --no-multi --delimiter="$(printf '\t')" --with-nth=2 --accept-nth=1 --prompt="$prompt > " --bind='up:up,down:down,esc:abort,ctrl-c:abort'
+  if [ "$allow_back" = runtime ]; then
+    set -- "$@" --no-sort --bind='up:up,down:down,esc:abort,left:abort,ctrl-c:print(__academic_interrupt)+accept'
+  fi
+  if [ "$allow_back" = 1 ]; then
+    set -- "$@" --expect=left,shift-left,alt-left,ctrl-left,ctrl-shift-left,alt-shift-left,ctrl-alt-left,ctrl-alt-shift-left
+    header="$header；← 回到上一页配置"
+  fi
+  FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= exec "$FZF_EXE" "$@" --header="$header"
 }
 choose_deployment_option() {
-  local selector_code
-  if selected_mode="$(select_deployment_item "$@")"; then selector_code=0; else selector_code=$?; fi
+  local selector_code=0 newline='
+'
+  selected_mode="$(select_deployment_item "$@")" || selector_code=$?
+  if [ "$3" = 1 ]; then
+    local key="${selected_mode%%"$newline"*}"
+    case "$selector_code:$key" in
+      0:left|1:left|0:*-left|1:*-left)
+        academic_config_discard_pending < /dev/tty || return $?
+        return 10
+        ;;
+    esac
+    selected_mode="${selected_mode#"$newline"}"
+  fi
   case "$selector_code" in
-    0) ;;
-    1|130) printf '%s\n' '已取消选择；未停止旧实例、准备Go、修改配置或启动后端。'; return 130 ;;
-    *) printf 'fzf选择器失败（%s），未停止旧实例或启动业务。\n' "$selector_code" >&2; return 1 ;;
+    0) [ -n "$selected_mode" ] || return 130 ;;
+    1|130) printf '%s\n' '已取消选择；未继续业务。'; return 130 ;;
+    *) printf 'fzf选择器失败（%s），未启动业务。\n' "$selector_code" >&2; return 1 ;;
   esac
 }
 choose_deployment_mode() {
-  local selected_mode
-  choose_deployment_option 部署方式 '选定访问范围后启动；Esc保留旧实例' "local$(printf '\t')本地部署" "server$(printf '\t')服务器部署（仅运行后端）" || return $?
-  case "$selected_mode" in
-    server) DEPLOY_MODE=server; return 0 ;;
-    local) ;;
-    *) printf '%s\n' '选择结果为空或无法识别，未停止旧实例或启动业务。' >&2; return 1 ;;
-  esac
-  choose_deployment_option '本地访问范围' '默认仅本机／模拟器，Wi-Fi真机无需隧道；Esc保留旧实例' "private$(printf '\t')仅本机／模拟器（默认）" "lan$(printf '\t')同一 Wi-Fi 真机调试（局域网）" "quick$(printf '\t')临时公网穿透（另行确认公开）" || return $?
-  case "$selected_mode" in
-    private) DEPLOY_MODE=private ;;
-    lan) DEPLOY_MODE=lan; confirm_lan_access || return $? ;;
-    quick) DEPLOY_MODE=local ;;
-    *) printf '%s\n' '选择结果为空或无法识别，未停止旧实例或启动业务。' >&2; return 1 ;;
-  esac
+  local selected_mode page="${2:-mode}" status tab allow_back="${1:-0}"
+  tab="$(printf '\t')"
+  while :; do
+    status=0
+    case "$page" in
+      mode)
+        choose_deployment_option 部署方式 '选定访问范围后启动；Esc保留旧实例' "$allow_back" "local${tab}本地部署" "server${tab}服务器部署（仅运行后端）" || return $?
+        case "$selected_mode" in
+          server) DEPLOY_MODE=server; DEPLOY_CONFIG_PREVIOUS=mode; return 0 ;;
+          local) page=scope ;;
+          *) return 1 ;;
+        esac
+        ;;
+      scope)
+        choose_deployment_option '本地访问范围' '浏览器可使用可信公网 HTTPS；公开前再次确认' 1 "quick${tab}Cloudflare Tunnel（临时公网）" "private${tab}仅本机／模拟器" "lan${tab}同一 Wi-Fi 真机调试（局域网）" || status=$?
+        case "$status" in
+          10) page=mode; continue ;;
+          0) ;;
+          *) return "$status" ;;
+        esac
+        case "$selected_mode" in
+          private) DEPLOY_MODE=private; DEPLOY_CONFIG_PREVIOUS=scope; return 0 ;;
+          quick) DEPLOY_MODE=local; DEPLOY_CONFIG_PREVIOUS=scope; return 0 ;;
+          lan) DEPLOY_MODE=lan; page=lan ;;
+          *) return 1 ;;
+        esac
+        ;;
+      lan)
+        confirm_lan_access || status=$?
+        case "$status" in
+          10) page=scope ;;
+          0) DEPLOY_CONFIG_PREVIOUS=lan; return 0 ;;
+          *) return "$status" ;;
+        esac
+        ;;
+    esac
+  done
 }
 # 仅列出本机接口分配的 RFC1918 IPv4。
 assigned_private_ipv4() {
@@ -1967,17 +2080,33 @@ confirm_lan_access() {
   LAN_PORT="$(awk -v port="$LAN_PORT" 'BEGIN { printf "%d", port }')"
   addresses="$(assigned_private_ipv4)"
   [ -n "$addresses" ] || { printf '%s\n' '局域网调试未启动：找不到接口已分配的私网 IPv4。' >&2; return 1; }
+  while :; do
   if [ "$(printf '%s\n' "$addresses" | wc -l | tr -d ' ')" -gt 1 ]; then
-    LAN_ADDRESS="$(printf '%s\n' "$addresses" | FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$FZF_EXE" --no-multi --prompt='选择和手机同网的 IPv4 > ')" || return 130
+    local selection result=0 newline='
+'
+    selection="$(printf '%s\n' "$addresses" | FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$FZF_EXE" --no-multi --expect=left,shift-left,alt-left,ctrl-left,ctrl-shift-left,alt-shift-left,ctrl-alt-left,ctrl-alt-shift-left --bind='up:up,down:down,esc:abort,ctrl-c:abort' --prompt='选择和手机同网的 IPv4 > ' --header='← 回到上一页配置；Esc 取消。')" || result=$?
+    local key="${selection%%"$newline"*}"
+    case "$result:$key" in
+      0:left|1:left|0:*-left|1:*-left)
+        academic_config_discard_pending < /dev/tty || return $?
+        return 10
+        ;;
+    esac
+    case "$result" in 0) ;; 1|130) return 130 ;; *) return "$result" ;; esac
+    LAN_ADDRESS="${selection#"$newline"}"
     printf '%s\n' "$addresses" | grep -Fx -- "$LAN_ADDRESS" >/dev/null || return 1
   else
     LAN_ADDRESS="$addresses"
   fi
-  printf '\n本轮仅在私网地址 %s:%s 提供 HTTPS 调试入口；请使用可信网络和合成资料。\n' "$LAN_ADDRESS" "$LAN_PORT"
+  printf '\n本轮在私网地址 %s:%s 和同端口的 127.0.0.1 提供 HTTPS 调试入口；请使用可信网络和合成资料。\n' "$LAN_ADDRESS" "$LAN_PORT"
   printf '\033[1;31m%s\033[0m\n' '关闭此运行终端，服务将结束' | jobs_prompt_filter original
-  jobs_prompt_output printf '%s' '确认本次仅局域网访问，直接回车继续；其它输入取消：'
-  IFS= read -r answer || return 130
+  local confirm_status=0
+  answer="$(academic_config_read '确认本次仅局域网访问，直接回车继续；其它输入取消：')" || confirm_status=$?
+  if [ "$confirm_status" = 10 ] && [ "$(printf '%s\n' "$addresses" | wc -l | tr -d ' ')" -gt 1 ]; then continue; fi
+  [ "$confirm_status" = 0 ] || return "$confirm_status"
   [ -z "$answer" ] || return 130
+  return 0
+  done
 }
 # 只读打印部署模式与工具供应链计划。
 show_plan() {
@@ -1985,7 +2114,7 @@ show_plan() {
   check_platform
   printf '%s\n' '计划：自述回车 → 健康fzf/缺失时本地下载 → 模式选择 → Go/配置/编译。'
   printf '%s\n' '本地模式（DEMO_MODE=1、PAYMENT_MODE=mock，登录页公开测试账号密码）：密码至少12字符；强制本次进程production、loopback和同源；健康后建立免费随机HTTPS；Ctrl+C回收本次两个子进程。'
-  printf '%s\n' '局域网调试：本轮仅绑定 Mac 的 Wi-Fi 私网 IPv4，密码至少12字符、模拟支付、不启动隧道。健康后输出手机页面和 API 地址，关窗回收服务。'
+  printf '%s\n' '局域网调试：本轮绑定私网 IPv4 和 127.0.0.1，密码至少12字符、模拟支付、不启动隧道。健康后输出手机页面和 API 地址，关窗回收服务。'
   printf '%s\n' '默认回环仅显示本机和模拟器地址，不生成二维码。'
   printf '%s\n' '服务器模式（DEMO_MODE=0，不公开凭据）：密码至少12字符，已有短密码会重问并更新；默认回环 HTTPS，可配置正式 HTTPS 反向代理，不启动隧道或开放防火墙。'
   printf '%s\n' '静态锁部署/deploy-tools.lock.tsv仅作Bootstrap；正常选模式后查官方最新稳定Go/fzf，内网穿透模式另查cloudflared。已有工具须版本达标且健康，下载验摘要后采用项目外版本缓存。'
@@ -2048,14 +2177,23 @@ prepare_selected_mode() {
     log_terminal_lifetime_notice
     return 0
   fi
-  ensure_local_tool cloudflared
-  printf '%s\n' '当前为Demo：登录页公开本次管理员和客户测试账号密码，可复制；支付为模拟成功。仅使用专用演示账户和合成数据。'
-  printf '\n本地模式将创建可公网访问的临时HTTPS入口；使用刚配置的非默认密码，仅安排指定测试者和合成数据。\n'
+  printf '%s\n' '本轮公网 Demo 使用独立合成数据，登录页可复制演示账号，支付为模拟成功。'
+  printf '\n本地模式将创建可公网访问的临时 HTTPS 入口。浏览器可直接访问，Demo 只使用本轮临时账号与合成数据。\n'
   printf '%s\n' '不改系统代理/全局PATH/防火墙/电源/自启；网址会变，关闭本窗口或Ctrl+C撤回本次入口。'
   log_terminal_lifetime_notice
   jobs_prompt_output printf '%s' '确认发布本次临时入口，直接回车继续；其它输入取消：'
   IFS= read -r tunnel_answer || exit 130
   [ -z "$tunnel_answer" ] || exit 130
+  # 公开演示仅使用本轮数据，避开已有文件库、数据库和邮件配置。
+  unset DATABASE_URL SHOP_PAYMENT_QR SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD SMTP_FROM SMTP_TLS_MODE
+  unset JOBS_IM_BASE_URL JOBS_IM_HOST_CHAT_TOKEN JOBS_IM_CA_FILE
+  configure_isolated_postgres || return $?
+  mkdir -m 700 "$SESSION_DIR/tunnel-demo" || fail '无法创建本轮演示数据目录。'
+  DATA_DIR="$SESSION_DIR/tunnel-demo"
+  DEMO_CUSTOMER_PASSWORD="$(LC_ALL=C od -An -N18 -tx1 /dev/urandom | tr -d ' \n')" || fail '无法生成本轮演示账户密码。'
+  [ "${#DEMO_CUSTOMER_PASSWORD}" = 36 ] || fail '本轮演示账户密码生成不完整。'
+  export DATA_DIR DEMO_CUSTOMER_PASSWORD
+  prepare_tunnel_dependency
 }
 # 为各模式签发 HTTPS 源站证书，公开根证书保留在原点清单管理的运行目录。
 prepare_debug_tls() {
@@ -2077,6 +2215,7 @@ prepare_debug_tls() {
 }
 # 只停止本次直接启动的进程，绝不按名字或端口杀其它服务。
 cleanup_owned_processes() {
+  stop_tunnel_countdown
   cleanup_deployment_browser
   stop_dependency_children
   trap '' INT TERM HUP
@@ -2107,7 +2246,7 @@ cleanup_owned_processes() {
   OWN_SERVER_PID=''
   if [ -n "$DEBUG_TLS_TEMP" ] && [ -d "$DEBUG_TLS_TEMP" ] && [ ! -L "$DEBUG_TLS_TEMP" ]; then
     if [ -d "$DEBUG_TLS_DIRECTORY" ] && [ ! -L "$DEBUG_TLS_DIRECTORY" ]; then
-      rm -f -- "$DEBUG_TLS_DIRECTORY/server.key" "$DEBUG_TLS_DIRECTORY/server.pem" \
+      rm -f -- "$DEBUG_TLS_DIRECTORY/server.key" "$DEBUG_TLS_DIRECTORY/server.pem" "$DEBUG_TLS_DIRECTORY/loopback.pem" \
         "$DEBUG_TLS_DIRECTORY/root-ca.pem" "$DEBUG_TLS_DIRECTORY/root-ca.cer"
       rmdir -- "$DEBUG_TLS_DIRECTORY" 2>/dev/null || true
     fi
@@ -2127,7 +2266,7 @@ start_isolated_quick_child() {
   for tunnel_env_key in $(env | sed -n 's/^\(TUNNEL_[A-Za-z0-9_]*\)=.*/\1/p'); do
     unset "$tunnel_env_key" || exit 1
   done
-  exec "$CLOUDFLARED_EXE" tunnel --config "$quick_config" --no-autoupdate --url "$LOCAL_URL" --origin-ca-pool "$DEBUG_CA_DIR/root-ca.pem"
+  exec "$CLOUDFLARED_EXE" tunnel --config "$quick_config" --no-autoupdate --protocol http2 --url "$LOCAL_URL" --origin-ca-pool "$DEBUG_CA_DIR/root-ca.pem" --origin-server-name localhost
 }
 # 启动归属本轮的后端，先验证本轮的监听。
 start_local_backend() {
@@ -2154,22 +2293,44 @@ start_local_backend() {
   [ "$health_attempt" -lt 30 ] || fail "后端健康检查超时；见 $local_server_log"
   rm -f -- "$LOCAL_TLS_KEY" || fail '无法清理本轮临时 TLS 私钥。'
   log_success "本机后端健康｜${LOCAL_URL}｜本次PID $OWN_SERVER_PID"
-  log "首次在浏览器或手机使用前请信任本部署专用根证书｜$DEBUG_TLS_DIRECTORY/root-ca.cer"
+  if [ "${1:-}" != tunnel ]; then log_local_debug_trust; fi
+}
+log_local_debug_trust() {
+  log "直接访问本地 HTTPS 时，请信任本部署专用根证书｜$DEBUG_TLS_DIRECTORY/root-ca.cer"
   log "根证书 SHA-256｜$(lc_hash "$DEBUG_TLS_DIRECTORY/root-ca.cer")"
+}
+# 本机浏览器使用仅含回环 SAN 的证书。手机二维码和 API 继续指向同网 IP。
+show_loopback_browser_access() {
+  local tls_dir="$1" route response
+  browser_url="https://127.0.0.1:${LOCAL_URL##*:}"
+  [ -f "$tls_dir/loopback.pem" ] && [ ! -L "$tls_dir/loopback.pem" ] || fail '缺少本轮浏览器回环证书，请重新构建后端。'
+  set -- /healthz /client/
+  if [ -f "${ADMIN_STATIC_DIR:-}/index.html" ]; then set -- "$@" /admin/; fi
+  for route do
+    response="$(curl --disable --noproxy '*' --proto '=https' --cacert "$tls_dir/root-ca.pem" --silent \
+      --max-time 4 --output /dev/null --write-out '%{http_code}' "$browser_url$route")" || response=''
+    [ "$response" = 200 ] || fail "本机浏览器入口验证失败｜$route，请检查回环端口与调试证书。"
+  done
+  kill -0 "$OWN_SERVER_PID" 2>/dev/null || fail '本轮后端已停止，未公布浏览器入口。'
+  log_access_url '本机浏览器｜用户端' "$browser_url/client/"
+  if [ -f "${ADMIN_STATIC_DIR:-}/index.html" ]; then log_admin_url '本机浏览器｜管理端' "$browser_url/admin/"; fi
+  log '电脑请打开上方回环链接。手机使用同网 IP 前，须在手机上核对并信任调试 CA。'
 }
 # Wi-Fi入口使用同一后端生命周期，不尝试发现或启动隧道。
 run_lan_debug() {
+  local browser_url
   start_local_backend
   if ! curl --disable --noproxy '*' --fail --silent --max-time 4 --cacert "$DEBUG_CA_DIR/root-ca.pem" "$LOCAL_URL/client/" > /dev/null; then
     fail "用户端页面无法访问，未公布手机调试地址；见 $local_server_log"
   fi
-  log '同一 Wi-Fi 真机调试｜手机和 Mac 连接同一 Wi-Fi，使用下方本轮实际地址。'
+  show_loopback_browser_access "$DEBUG_TLS_DIRECTORY"
+  log '同一 Wi-Fi 真机调试｜手机和部署主机连接同一 Wi-Fi，使用下方本轮实际地址。'
   log_access_url '手机浏览器｜用户端（复制下方整行）' "$LOCAL_URL/client/"
   log_admin_url '同一 Wi-Fi｜管理端' "$LOCAL_URL/admin/"
   log_access_url 'Flutter 真机｜API_BASE_URL（复制下方整行）' "$LOCAL_URL/api/v1"
   if command -v qr_display >/dev/null 2>&1; then qr_display "$LOCAL_URL" '知序｜同一 Wi-Fi 真机调试'; fi
   log_terminal_lifetime_notice
-  offer_deployment_browser "$LOCAL_URL" "$DEBUG_TLS_DIRECTORY/root-ca.cer"
+  offer_deployment_browser "$browser_url" "$DEBUG_TLS_DIRECTORY/root-ca.cer"
   local server_result=0
   wait "$OWN_SERVER_PID" || server_result=$?
   OWN_SERVER_PID=''
@@ -2177,7 +2338,7 @@ run_lan_debug() {
 }
 # 默认回环入口面向本机和模拟器，展示可复制地址。
 run_private_debug() {
-  start_local_backend
+  if [ "${1:-}" != ready ]; then start_local_backend; fi
   log_access_url '仅本机／模拟器｜用户端（复制下方整行）' "$LOCAL_URL/client/"
   log_admin_url '仅本机／模拟器｜管理端' "$LOCAL_URL/admin/"
   log_access_url '仅本机／模拟器｜API_BASE_URL（复制下方整行）' "$LOCAL_URL/api/v1"
@@ -2335,46 +2496,185 @@ offer_deployment_browser() {
   done
   cleanup_deployment_browser
 }
-# 已验证本轮后端后再建立临时隧道。
-run_local_with_tunnel() {
-  start_local_backend
-  local_tunnel_log="$LOG_FILE.tunnel.log"
-  quick_config="$(mktemp "$SERVER_ROOT/.runtime/logs/quick-config.XXXXXX")" || fail '无法建立本次空隧道配置。'
-  printf '{}\n' > "$quick_config"
-  record_session_runtime || fail '无法登记隧道运行配置。'
-  /bin/sh "$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")" --session-child "$SESSION_DIR" tunnel > "$local_tunnel_log" 2>&1 &
-  OWN_TUNNEL_PID=$!
-  wait_session_child tunnel "$OWN_TUNNEL_PID" || fail '无法登记隧道进程身份。'
-  local browser_offered=0
-  public_url=''
-  tunnel_wait=0
-  tunnel_timeout="${TUNNEL_START_TIMEOUT:-45}"
-  case "$tunnel_timeout" in ''|*[!0-9]*) fail 'TUNNEL_START_TIMEOUT必须为1至300秒。' ;; esac
-  [ "$tunnel_timeout" -gt 0 ] && [ "$tunnel_timeout" -le 300 ] || fail 'TUNNEL_START_TIMEOUT必须为1至300秒。'
-  log "临时隧道日志｜${local_tunnel_log}｜正在等待随机HTTPS地址；Ctrl+C停止。"
-  while kill -0 "$OWN_SERVER_PID" 2>/dev/null && kill -0 "$OWN_TUNNEL_PID" 2>/dev/null; do
-    latest_public_url="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$local_tunnel_log" | tail -n 1 || true)"
-    if [ -n "$latest_public_url" ] && [ "$latest_public_url" != "$public_url" ]; then
-      public_url="$latest_public_url"
-      if [ -n "$public_url" ]; then
-        log_access_url '公网临时地址｜用户端（复制下方整行）' "$public_url/client/"
-        log_admin_url '公网临时地址｜管理端（复制下方整行）' "$public_url/admin/"
-        if command -v qr_display >/dev/null 2>&1; then qr_display "$public_url" '知序｜公网临时访问入口'; fi
-        log_terminal_lifetime_notice
-        log '地址已生成不等于公网验收；请用手机移动网络验证真实登录/写入/重读和文件权限。'
-        if [ "$browser_offered" = 0 ]; then
-          browser_offered=1
-          offer_deployment_browser "$public_url"
-        fi
-      fi
+# 日志按轮次保留，重建时绝不复用旧域名。
+read_tunnel_candidate() {
+  awk '/^=== Academic Quick Tunnel ===$/ { url=""; next }
+    match($0, /https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/) {
+      if (substr($0,RSTART+RLENGTH,1) ~ /^([[:space:]\/]|$)/) url=substr($0,RSTART,RLENGTH)
+    }
+    END { if (url != "") print url }' "$1"
+}
+# 公网只接受系统信任和真实 200，保留失败路由及状态以便定位。
+check_tunnel_browser_routes() {
+  local base="$1" deadline="${2:-}" route result_code curl_code limit
+  set -- /healthz /client/
+  if [ -n "${ADMIN_STATIC_DIR:-}" ] && [ -f "$ADMIN_STATIC_DIR/index.html" ]; then set -- "$@" /admin/; fi
+  for route do
+    limit=3
+    if [ -n "$deadline" ]; then
+      kill -0 "$TUNNEL_TIMER_PID" 2>/dev/null || return 1
+      limit=$((deadline - $(date +%s)))
+      if [ "$limit" -gt 3 ]; then limit=3; elif [ "$limit" -lt 1 ]; then limit=1; fi
     fi
-    if [ -z "$public_url" ]; then
-      tunnel_wait=$((tunnel_wait + 1))
-      [ "$tunnel_wait" -lt "$tunnel_timeout" ] || fail "隧道地址等待超时；检查网络/Cloudflare可达性，或按平台README改用cpolar；见 $local_tunnel_log"
+    curl_code=0
+    result_code="$(env -u CURL_CA_BUNDLE -u SSL_CERT_FILE -u SSL_CERT_DIR curl --disable --proto '=https' \
+      --fail --silent --output /dev/null --max-time "$limit" --write-out '%{http_code}' "$base$route")" || curl_code=$?
+    if [ -n "$deadline" ] && ! kill -0 "$TUNNEL_TIMER_PID" 2>/dev/null; then return 1; fi
+    if [ "$curl_code" != 0 ] || [ "$result_code" != 200 ]; then
+      tunnel_failure="$route，curl $curl_code，HTTP ${result_code:-000}"
+      return 1
+    fi
+  done
+  return 0
+}
+# 计时独立于 HTTPS 请求，慢响应期间也逐秒刷新。日志只记录每轮开始和结果。
+tunnel_countdown() {
+  local remaining="$1"
+  while [ "$remaining" -gt 0 ] && kill -0 "$$" 2>/dev/null; do
+    if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then
+      printf '\r等待 Cloudflare Tunnel 就绪，剩余 %3d 秒' "$remaining"
     fi
     sleep 1
+    remaining=$((remaining - 1))
   done
-  fail "本次后端或隧道已退出，将回收另一子进程；后端日志 ${local_server_log}；隧道日志 $local_tunnel_log"
+}
+stop_tunnel_countdown() {
+  [ -n "${TUNNEL_TIMER_PID:-}" ] || return 0
+  kill -TERM "$TUNNEL_TIMER_PID" 2>/dev/null || true
+  wait "$TUNNEL_TIMER_PID" 2>/dev/null || true
+  TUNNEL_TIMER_PID=''
+  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then printf '\n'; fi
+}
+# 先检查服务归属，防止把已结束的会话交给浏览器或重新公开。
+tunnel_services_alive() {
+  kill -0 "$OWN_SERVER_PID" 2>/dev/null &&
+    { [ -z "${OWN_JOBSIM_PID:-}" ] || kill -0 "$OWN_JOBSIM_PID" 2>/dev/null; }
+}
+tunnel_candidate_ready() {
+  candidate="$(read_tunnel_candidate "$local_tunnel_log")" || return 1
+  if [ -z "$candidate" ]; then tunnel_failure='尚未收到临时域名'; return 1; fi
+  [ "$candidate" != "$public_url" ] && check_tunnel_browser_routes "$candidate" "${1:-}" &&
+    [ "$candidate" = "$(read_tunnel_candidate "$local_tunnel_log")" ] &&
+    tunnel_services_alive && kill -0 "$OWN_TUNNEL_PID" 2>/dev/null
+}
+wait_for_tunnel_url() {
+  local deadline tunnel_failure='尚未收到临时域名'
+  kill -0 "$OWN_TUNNEL_PID" 2>/dev/null || return 1
+  log "Tunnel 体检｜等待 Cloudflare 返回域名并验证公网 HTTPS，倒计时 $tunnel_timeout 秒。"
+  deadline=$(( $(date +%s) + tunnel_timeout ))
+  tunnel_countdown "$tunnel_timeout" &
+  TUNNEL_TIMER_PID=$!
+  while tunnel_services_alive && kill -0 "$OWN_TUNNEL_PID" 2>/dev/null && kill -0 "$TUNNEL_TIMER_PID" 2>/dev/null; do
+    if tunnel_candidate_ready "$deadline"; then stop_tunnel_countdown; return 0; fi
+    kill -0 "$TUNNEL_TIMER_PID" 2>/dev/null || break
+    sleep 1
+  done
+  stop_tunnel_countdown
+  tunnel_services_alive && kill -0 "$OWN_TUNNEL_PID" 2>/dev/null || return 1
+  log 'Tunnel 公网 HTTPS 健康检查超时。倒计时 0 秒，正在重试当前隧道。'
+  if tunnel_candidate_ready; then return 0; fi
+  log "Tunnel 重试未通过｜$tunnel_failure"
+  return 1
+}
+# 运行中的隧道可以续等。连接器已退出时仅允许回退或重新申请。
+choose_tunnel_recovery() {
+  local tab label='退回本机部署' choice selector_code=0 can_wait=0
+  tunnel_action=local
+  [ -t 0 ] && [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -x "${FZF_EXE:-}" ] || return 0
+  tab="$(printf '\t')"
+  if kill -0 "$OWN_TUNNEL_PID" 2>/dev/null; then
+    can_wait=1
+    log '当前隧道仍在运行，外部可能已可访问。重建或回退会停止当前隧道。'
+    set -- "wait${tab}继续等待（$tunnel_timeout 秒）" "retry${tab}重新 Tunnel 穿透" "local${tab}$label"
+  else
+    set -- "local${tab}$label" "retry${tab}重新 Tunnel 穿透"
+  fi
+  BROWSER_SELECTOR_MODE="$(stty -g 2>/dev/null </dev/tty)" || return 0
+  BROWSER_SELECTOR_DIR="$(mktemp -d "${TMPDIR:-/tmp}/academic-tunnel.XXXXXXXX")" || return 0
+  printf '%s\n' "$@" > "$BROWSER_SELECTOR_DIR/items" || { cleanup_deployment_browser; return 0; }
+  (
+    clear_deployment_browser_environment
+    run_deployment_selector 'Tunnel 未就绪' "↑/↓ 选择，回车确认，Esc／← $label，Ctrl+C 停止服务" runtime
+  ) < "$BROWSER_SELECTOR_DIR/items" > "$BROWSER_SELECTOR_DIR/result" &
+  BROWSER_SELECTOR_PID=$!
+  while kill -0 "$BROWSER_SELECTOR_PID" 2>/dev/null; do
+    if ! tunnel_services_alive; then cleanup_deployment_browser; return 0; fi
+    if [ "$can_wait" = 1 ] && ! kill -0 "$OWN_TUNNEL_PID" 2>/dev/null; then
+      cleanup_deployment_browser
+      tunnel_action=wait
+      return 0
+    fi
+    sleep 0.2
+  done
+  wait "$BROWSER_SELECTOR_PID" || selector_code=$?
+  BROWSER_SELECTOR_PID=''
+  choice="$(head -n 1 "$BROWSER_SELECTOR_DIR/result")"
+  cleanup_deployment_browser
+  case "$selector_code:$choice" in
+    0:__academic_interrupt) handle_local_interrupt ;;
+    0:retry) tunnel_action=retry ;;
+    0:wait) tunnel_action=wait ;;
+    0:local|1:*|130:*) ;;
+    *) log "Tunnel 菜单不可用，$label。" ;;
+  esac
+}
+start_quick_tunnel() {
+  [ ! -L "$local_tunnel_log" ] || fail '拒绝写入符号链接隧道日志。'
+  printf '\n=== Academic Quick Tunnel ===\n' >> "$local_tunnel_log" || fail '无法写入本轮隧道日志。'
+  /bin/sh "$SCRIPT_DIR/$(basename -- "$SCRIPT_ENTRY")" --session-child "$SESSION_DIR" tunnel >> "$local_tunnel_log" 2>&1 &
+  OWN_TUNNEL_PID=$!
+  if ! wait_session_child tunnel "$OWN_TUNNEL_PID" && kill -0 "$OWN_TUNNEL_PID" 2>/dev/null; then
+    fail '无法核验本次隧道进程身份。'
+  fi
+}
+stop_quick_tunnel() {
+  stop_session_process "$SESSION_DIR" tunnel || fail '无法安全回收本次隧道，已停止重新穿透。'
+  wait "$OWN_TUNNEL_PID" 2>/dev/null || true
+  OWN_TUNNEL_PID=''
+}
+# 保留已验证的源站和本轮数据，重新穿透只替换连接器。
+run_local_with_tunnel() {
+  local tunnel_timeout="${TUNNEL_START_TIMEOUT:-60}" candidate public_url='' tunnel_action=retry
+  local local_tunnel_log="$LOG_FILE.tunnel.log"
+  case "$tunnel_timeout" in ''|*[!0-9]*) fail 'TUNNEL_START_TIMEOUT必须为1至300秒。' ;; esac
+  tunnel_timeout="$(printf '%s' "$tunnel_timeout" | sed 's/^0*//')"
+  [ -n "$tunnel_timeout" ] && [ "$tunnel_timeout" -gt 0 ] && [ "$tunnel_timeout" -le 300 ] || fail 'TUNNEL_START_TIMEOUT必须为1至300秒。'
+  if [ -z "$CLOUDFLARED_EXE" ]; then run_private_debug; return $?; fi
+  start_local_backend tunnel
+  quick_config="$(mktemp "$SERVER_ROOT/.runtime/logs/quick-config.XXXXXX")" || fail '无法建立本次空隧道配置。'
+  printf '{}\n' > "$quick_config" || fail '无法写入本次空隧道配置。'
+  record_session_runtime || fail '无法登记隧道运行配置。'
+  log "Tunnel 日志｜$local_tunnel_log"
+  while tunnel_services_alive; do
+    if [ "$tunnel_action" = retry ]; then start_quick_tunnel; fi
+    if wait_for_tunnel_url; then
+      while tunnel_services_alive && kill -0 "$OWN_TUNNEL_PID" 2>/dev/null; do
+        if [ "$candidate" != "$public_url" ]; then
+          public_url="$candidate"
+          log_success 'Tunnel 体检通过｜浏览器可直接访问，无需导入本机 CA。'
+          log_access_url '公网临时地址｜用户端（复制下方整行）' "$public_url/client/"
+          log_admin_url '公网临时地址｜管理端（复制下方整行）' "$public_url/admin/"
+          if command -v qr_display >/dev/null 2>&1; then qr_display "$public_url" '知序｜公网临时访问入口'; fi
+          log_terminal_lifetime_notice
+          offer_deployment_browser "$public_url"
+        fi
+        sleep 1
+        if ! tunnel_candidate_ready; then candidate="$public_url"; fi
+      done
+      if command -v qr_expire >/dev/null 2>&1; then qr_expire; fi
+      public_url=''
+    fi
+    tunnel_services_alive || break
+    if ! kill -0 "$OWN_TUNNEL_PID" 2>/dev/null; then log '本轮 Tunnel 进程已退出。'; fi
+    choose_tunnel_recovery
+    if [ "$tunnel_action" = wait ]; then continue; fi
+    stop_quick_tunnel
+    [ "$tunnel_action" = retry ] || break
+  done
+  if ! kill -0 "$OWN_SERVER_PID" 2>/dev/null; then wait "$OWN_SERVER_PID"; return $?; fi
+  log "Tunnel 入口不可用，保留本轮本机 HTTPS；隧道日志 $local_tunnel_log"
+  log_local_debug_trust
+  run_private_debug ready
 }
 # 接管窗口单独互斥，两个新入口不能同时停止或接管同一旧实例。
 acquire_restart_lock() {
@@ -2802,14 +3102,16 @@ stop_dependency_children() {
 }
 # 单次传输有界，临时网络失败持续退避；固定资源错误与摘要失败不重试。
 download_dependency() {
-  local dependency_url="$1" dependency_archive="$2" dependency_http dependency_code dependency_delay=1
+  local dependency_url="$1" dependency_archive="$2" dependency_http dependency_code dependency_delay=1 dependency_timeout=1200
+  if [ "${3:-}" = cloudflared ]; then dependency_timeout=45; fi
   while :; do
-    if run_dependency_child "$dependency_archive.http" --download curl --fail --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 1200 --continue-at - --write-out '%{http_code}' "$dependency_url" -o "$dependency_archive"; then return 0; else dependency_code=$?; fi
+    if run_dependency_child "$dependency_archive.http" --download curl --fail --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time "$dependency_timeout" --continue-at - --write-out '%{http_code}' "$dependency_url" -o "$dependency_archive"; then return 0; else dependency_code=$?; fi
     dependency_http="$(cat "$dependency_archive.http")"
     case "$dependency_code:$dependency_http" in
       6:*|7:*|18:*|28:*|35:*|52:*|56:*|22:429|22:5??) log "依赖传输暂未完成（$dependency_code / ${dependency_http}），${dependency_delay}秒后重试；Ctrl+C取消。";;
       *) fail "依赖下载失败（$dependency_code / ${dependency_http}）；原件和本轮下载保留，未继续。";;
     esac
+    if [ "${3:-}" = cloudflared ] && [ "$dependency_delay" -ge 2 ]; then fail 'Cloudflare 工具下载暂不可用。'; fi
     run_dependency_child "$LOG_FILE.dependency-wait" sleep "$dependency_delay" || exit 130
     [ "$dependency_delay" -ge 20 ] || dependency_delay=$((dependency_delay + 1))
   done
@@ -2839,6 +3141,7 @@ resolve_latest_dependency() {
   while :; do
     if run_dependency_child "$DEPENDENCY_RUN_DIR/latest.tsv" "$DEPENDENCY_RESOLVER" "$@"; then DEPENDENCY_ROW="$(cat "$DEPENDENCY_RUN_DIR/latest.tsv")"; break; else dependency_code=$?; fi
     [ "$dependency_code" = 75 ] || fail "官方 $dependency_name 版本或校验元数据无效；未采用旧锁冒充最新。"
+    if [ "$dependency_name" = cloudflared ] && [ "$dependency_delay" -ge 2 ]; then fail 'Cloudflare 官方版本查询暂不可达。'; fi
     log "官方 $dependency_name 元数据暂不可达，${dependency_delay}秒后重试；Ctrl+C取消。"
     run_dependency_child "$LOG_FILE.dependency-wait" sleep "$dependency_delay" || exit 130
     [ "$dependency_delay" -ge 20 ] || dependency_delay=$((dependency_delay + 1))
@@ -2867,6 +3170,76 @@ accept_latest_dependency() {
   case "$dependency_name" in go) GO_EXE="$dependency_candidate";; fzf) FZF_EXE="$dependency_candidate";; cloudflared) CLOUDFLARED_EXE="$dependency_candidate";; esac
   log_success "采用版本｜$dependency_name ${dependency_current}（满足官方最新稳定基线 ${dependency_latest}）"
 }
+# 受管二进制同时核对封存的文件摘要与程序版本。
+freebsd_tunnel_version_matches() {
+  "$1" --version | awk -v version="$2" '$1=="cloudflared" && $2=="version" {sub(/[_,].*/, "", $3); valid=($3==version)} END {exit !valid}'
+}
+accept_freebsd_tunnel_cache() {
+  local candidate="$1" native_version="$2" expected actual
+  [ -f "$candidate" ] && [ ! -L "$candidate" ] && [ -f "$candidate.sha256" ] && [ ! -L "$candidate.sha256" ] || return 1
+  expected="$(cat "$candidate.sha256")" && actual="$(sha256 -q "$candidate")" || return 1
+  [ "$actual" = "$expected" ] && freebsd_tunnel_version_matches "$candidate" "$native_version" &&
+    accept_local_tool cloudflared "$candidate"
+}
+# Cloudflare 无 FreeBSD 成品时，从 FreeBSD 签名软件仓准备当前 ABI 的可执行文件。
+ensure_freebsd_tunnel_dependency() {
+  local upstream="$1" stage pkg_path native native_version target archive member executable
+  pkg_path=/usr/local/sbin/pkg
+  [ -x "$pkg_path" ] && [ -d /usr/share/keys/pkg/trusted ] ||
+    fail '缺少 FreeBSD 原生 pkg 或系统仓库签名信任，已保留原有工具。'
+  stage="$(mktemp -d "$DEPENDENCY_RUN_DIR/freebsd-pkg.XXXXXX")" || fail '无法准备 FreeBSD 软件包暂存区。'
+  mkdir "$stage/repos" "$stage/db" "$stage/cache" "$stage/packages" || fail '无法准备 FreeBSD 软件包隔离目录。'
+  cat > "$stage/repos/FreeBSD-ports.conf" <<'EOF'
+FreeBSD-ports: {
+  url: "pkg+https://pkg.FreeBSD.org/${ABI}/latest",
+  mirror_type: "srv",
+  signature_type: "fingerprints",
+  fingerprints: "/usr/share/keys/pkg",
+  enabled: yes
+}
+EOF
+  : > "$stage/pkg.conf"
+  set -- env -i PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin \
+    "$pkg_path" -C "$stage/pkg.conf" -R "$stage/repos" -o "PKG_DBDIR=$stage/db" \
+    -o "PKG_CACHEDIR=$stage/cache" -o FETCH_TIMEOUT=15 -o FETCH_RETRY=1 -o REPO_AUTOUPDATE=false
+  run_dependency_child "$stage/update.log" "$@" update -r FreeBSD-ports || fail 'FreeBSD 签名软件仓目录获取或校验失败。'
+  run_dependency_child "$stage/native.tsv" "$@" rquery -U -r FreeBSD-ports '%v %o' cloudflared || fail 'FreeBSD 仓没有可用的原生 cloudflared 包。'
+  native="$(awk 'NR==1 && NF==2 && $2=="net/cloudflared" && $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+(_[0-9]+)?(,[0-9]+)?$/ {v=$1} END {if (NR!=1 || !v) exit 1; print v}' "$stage/native.tsv")" || fail 'FreeBSD 软件仓返回的 cloudflared 版本记录无效。'
+  native_version="$(printf '%s\n' "$native" | sed 's/[_,].*//')"
+  target="$DEPENDENCY_CACHE_ROOT/.tools/cloudflared/$TARGET_OS-$GO_ARCH/freebsd-$native"
+  dependency_plain_path "$target" || fail 'FreeBSD 软件包目标为链接，未使用。'
+  local note="Cloudflare 上游版本 $upstream 无原生资产。FreeBSD 签名仓版本 $native，平台 $TARGET_OS/$GO_ARCH。"
+  lc_message "$note"
+  printf '%s\n' "$note" >> "$LOG_FILE"
+  if accept_freebsd_tunnel_cache "$target/cloudflared" "$native_version"; then
+    note="复用已复检的 FreeBSD 软件包 $native。路径 $target/cloudflared"
+    lc_message --success "$note"
+    printf '%s\n' "$note" >> "$LOG_FILE"
+    return 0
+  fi
+  [ ! -e "$target" ] || fail 'FreeBSD 版本缓存存在但不健康，保留原件。'
+  note="FreeBSD Ports net/cloudflared $native → $target"
+  lc_message "$note"
+  printf '%s\n' "$note" >> "$LOG_FILE"
+  log_access_url 'FreeBSD 官方软件仓' 'https://pkg.FreeBSD.org/'
+  run_dependency_child "$stage/fetch.log" --download "$@" fetch -U -r FreeBSD-ports -o "$stage/packages" -y cloudflared || fail 'FreeBSD cloudflared 软件包下载或摘要校验失败。'
+  archive="$(find "$stage/packages" -type f -name 'cloudflared-*.pkg' -print | awk 'NR==1 {archive=$0} END {if (NR!=1) exit 1; print archive}')" || fail '没有唯一的 FreeBSD cloudflared 下载归档。'
+  run_dependency_child "$stage/manifest.tsv" "$@" query -F "$archive" '%n %v %o' || fail '不能核对 FreeBSD 软件包身份。'
+  [ "$(cat "$stage/manifest.tsv")" = "cloudflared $native net/cloudflared" ] || fail 'FreeBSD 软件包版本或归属与仓库不符。'
+  member="$(/usr/bin/tar -tf "$archive" | awk '/^(\/|\.\/)?usr\/local\/bin\/cloudflared$/ {n++; member=$0} END {if (n!=1) exit 1; print member}')" || fail '归档缺少唯一的 cloudflared 原生程序。'
+  executable="$stage/cloudflared"
+  /usr/bin/tar -xOf "$archive" "$member" > "$executable" && chmod 0700 "$executable" || fail '无法提取 FreeBSD cloudflared 程序。'
+  accept_local_tool cloudflared "$executable" || fail 'FreeBSD cloudflared 执行或能力体检失败。'
+  freebsd_tunnel_version_matches "$executable" "$native_version" || fail '原生程序版本与 FreeBSD 软件仓不符。'
+  mkdir "$stage/verified" && mv "$executable" "$stage/verified/cloudflared" &&
+    sha256 -q "$stage/verified/cloudflared" > "$stage/verified/cloudflared.sha256" || fail '无法记录已校验的 FreeBSD 原生程序。'
+  mkdir -p "$(dirname -- "$target")" && mv "$stage/verified" "$target" || fail '无法安装 FreeBSD 受管 cloudflared。'
+  accept_freebsd_tunnel_cache "$target/cloudflared" "$native_version" || fail 'FreeBSD 受管 cloudflared 安装后复检失败。'
+  lc_cache_seal || fail 'FreeBSD 受管工具恢复清单封存失败。'
+  note="采用 FreeBSD 原生版本 $native。路径 $target/cloudflared"
+  lc_message --success "$note"
+  printf '%s\n' "$note" >> "$LOG_FILE"
+}
 # 下载、校验与健康检查都在独立版本目录完成，验证前不改变选定工具。
 ensure_latest_dependency() {
   local dependency_name="$1" dependency_tool dependency_os dependency_arch dependency_version dependency_filename dependency_sha dependency_url dependency_kind dependency_override dependency_found dependency_target dependency_stage dependency_candidate
@@ -2877,12 +3250,19 @@ EOF
   [ "$dependency_tool:$dependency_os:$dependency_arch" = "$dependency_name:$TARGET_OS:$GO_ARCH" ] || fail '官方查询结果与目标平台不匹配。'
   case "$dependency_name" in go) dependency_override="${GO_BIN:-}";; fzf) dependency_override="${FZF_BIN:-}";; cloudflared) dependency_override="${CLOUDFLARED_BIN:-}";; esac
   if [ -n "$dependency_override" ]; then
-    accept_latest_dependency "$dependency_name" "$dependency_override" "$dependency_version" || fail "显式 $dependency_name 路径不健康或版本过旧；保留该文件，请更新显式配置或取消该配置后重试。"
-    return
+    if accept_latest_dependency "$dependency_name" "$dependency_override" "$dependency_version"; then return; fi
+    [ "$dependency_name" = cloudflared ] || fail "显式 $dependency_name 路径不健康或版本过旧；保留该文件，请更新显式配置或取消该配置后重试。"
   fi
-  [ "$dependency_kind" != unsupported ] || fail "官方最新 $dependency_name $dependency_version 没有 $TARGET_OS/$GO_ARCH 资产；仅允许显式已验证原生工具，不下载其它架构。"
+  if [ "$dependency_kind" = unsupported ] && [ "$dependency_name" != cloudflared ]; then
+    fail "官方最新 $dependency_name $dependency_version 没有 $TARGET_OS/$GO_ARCH 资产；可提供明确的已验证原生路径。"
+  fi
   dependency_found="$(command -v "$dependency_name" 2>/dev/null || true)"
   if accept_latest_dependency "$dependency_name" "$dependency_found" "$dependency_version"; then return; fi
+  if [ "$dependency_name:$TARGET_OS:$dependency_kind" = cloudflared:freebsd:unsupported ]; then
+    ensure_freebsd_tunnel_dependency "$dependency_version"
+    return $?
+  fi
+  [ "$dependency_kind" != unsupported ] || fail "官方最新 $dependency_name $dependency_version 没有 $TARGET_OS/$GO_ARCH 资产；请准备对应平台的原生工具。"
   dependency_target="$DEPENDENCY_CACHE_ROOT/.tools/$dependency_name/$TARGET_OS-$GO_ARCH/$dependency_version"
   if [ "$dependency_name" = go ]; then dependency_candidate="$dependency_target/bin/go"; else dependency_candidate="$dependency_target/$dependency_name"; fi
   dependency_plain_path "$dependency_target" || fail '版本缓存为链接，未继续。'
@@ -2894,7 +3274,7 @@ EOF
   mkdir -p "$DEPENDENCY_CACHE_ROOT/.tools" || fail '无法准备专属依赖缓存。'
   dependency_stage="$(mktemp -d "$DEPENDENCY_CACHE_ROOT/.tools/stage.XXXXXX")" || fail '无法建立依赖暂存目录。'
   log "来源｜$dependency_name ${dependency_version}｜$dependency_url → ${dependency_target}｜验证后切换"
-  download_dependency "$dependency_url" "$dependency_stage/$dependency_filename"
+  download_dependency "$dependency_url" "$dependency_stage/$dependency_filename" "$dependency_name"
   verify_tool_download "$dependency_stage/$dependency_filename" "$dependency_sha"
   case "$dependency_kind" in tar.gz) tar -xzf "$dependency_stage/$dependency_filename" -C "$dependency_stage" >> "$LOG_FILE" 2>&1 || fail '依赖归档解压失败。';; binary) cp "$dependency_stage/$dependency_filename" "$dependency_stage/$dependency_name";; *) fail '本平台不支持此归档格式。';; esac
   if [ "$dependency_name" = go ]; then dependency_candidate="$dependency_stage/go/bin/go"; else dependency_candidate="$dependency_stage/$dependency_name"; chmod u+x "$dependency_candidate"; fi
@@ -2905,13 +3285,54 @@ EOF
   accept_latest_dependency "$dependency_name" "$dependency_candidate" "$dependency_version" || fail '依赖发布后复检失败。'
   lc_cache_seal || fail '依赖恢复清单封存失败。'
 }
-# 选择模式后才强制检查最新，服务器模式不获取隧道版本。
+# 仅在确认 Tunnel 后检查最新版。下载或更新失败时复检原有工具。
+prepare_tunnel_dependency() {
+  local selected="$DEPENDENCY_RUN_DIR/tunnel-bin" candidate link original_code=0
+  (
+    trap - EXIT INT TERM HUP
+    ensure_latest_dependency cloudflared
+    printf '%s\n' "$CLOUDFLARED_EXE" > "$selected"
+  ) &
+  DEPENDENCY_CHILD_PID=$!
+  wait "$DEPENDENCY_CHILD_PID" || original_code=$?
+  DEPENDENCY_CHILD_PID=''
+  CLOUDFLARED_EXE=''
+  if [ "$original_code" = 0 ] && [ -s "$selected" ]; then
+    CLOUDFLARED_EXE="$(cat "$selected")"
+    return 0
+  fi
+  [ "$original_code" -lt 128 ] || return "$original_code"
+  local cached newest=''
+  for cached in "$DEPENDENCY_CACHE_ROOT/.tools/cloudflared/$TARGET_OS-$GO_ARCH"/*/cloudflared; do
+    [ -x "$cached" ] || continue
+    case "$(basename -- "$(dirname -- "$cached")")" in
+      freebsd-*)
+        local cached_version
+        cached_version="$(basename -- "$(dirname -- "$cached")" | sed 's/^freebsd-//; s/[_,].*//')"
+        accept_freebsd_tunnel_cache "$cached" "$cached_version" || continue
+        ;;
+    esac
+    newest="$cached"
+  done
+  for candidate in "${CLOUDFLARED_BIN:-}" "$(command -v cloudflared 2>/dev/null || true)" "$newest"; do
+    [ -n "$candidate" ] || continue
+    if [ -L "$candidate" ]; then
+      link="$(readlink "$candidate")" || continue
+      case "$link" in /*) candidate="$link";; *) candidate="$(dirname -- "$candidate")/$link";; esac
+    fi
+    if accept_local_tool cloudflared "$candidate"; then
+      log "Tunnel 更新未完成，复用已通过能力体检的版本｜$("$candidate" --version)"
+      return 0
+    fi
+  done
+  log 'Tunnel 工具准备失败；继续本机 HTTPS，未获得公网入口。'
+}
+# 选择模式后先检查通用部署依赖；Tunnel 工具在发布确认后单独检查。
 prepare_latest_dependencies() {
   select_archive
   prepare_dependency_resolver
   ensure_latest_dependency go
   ensure_latest_dependency fzf
-  if [ "$DEPLOY_MODE" = local ]; then ensure_latest_dependency cloudflared; fi
   DEPENDENCY_LATEST_READY=1
 }
 # 业务库只检查同模块路径的可用更新，更新需独立回归；失败不冒充已检查。
@@ -2952,23 +3373,89 @@ build_locked_module() {
   if [ -f "$dependency_source/go.sum" ]; then cmp -s "$dependency_source/go.sum" "${dependency_mod%.mod}.sum.original" || { log '源go.sum发生变化，未采用构建结果。'; return 1; }; fi
   return "$dependency_code"
 }
+# 由各系统部署入口加载，复用该系统的会话身份核验和接管锁。
+academic_reset_release_locks() {
+  local result=0
+  lc_release_lock || result=1
+  release_restart_lock || result=1
+  return "$result"
+}
+
+academic_reset_run_standalone() {
+  local reset_entry="$DEPLOY_ROOT/公共组件/数据库数据归零/启动.sh" result=0
+  printf '\n%s\n' '学术服务平台｜归零前停机确认'
+  /bin/sh "$reset_entry" --confirm-stop || return $?
+
+  umask 077
+  trap 'academic_reset_release_locks; exit 130' INT TERM HUP
+  if acquire_restart_lock && stop_previous_deployment && lc_acquire_lock; then
+    /bin/sh "$reset_entry" --standalone "$SERVER_ROOT" || result=$?
+  else
+    result=1
+  fi
+  academic_reset_release_locks || return 1
+  return "$result"
+}
+
 main() {
   case "${1:-}" in
     --session-child) [ "$#" -eq 3 ] || return 2; prepare_display_context; run_session_child "$2" "$3"; return $? ;;
     --session-guard) [ "$#" -eq 2 ] || return 2; prepare_display_context; run_session_guard "$2"; return $? ;;
   esac
+  if [ "${1:-}" = --reset-database-only ]; then
+    [ "$#" -eq 1 ] || return 2
+    prepare_display_context
+    check_platform || return $?
+    check_source
+    academic_reset_run_standalone
+    return $?
+  fi
   show_script_intro_and_wait "$@" # 先说明影响范围并等待确认。
   check_platform # 确认前不写本系统外资源。
   check_source # 检查移植目录完整性。
-  preselect_existing_mode || exit $?
+  local page=early previous=mode reset_choice
+  . "$DEPLOY_ROOT/公共组件/配置导航.sh" || return $?
   reset_entry="$DEPLOY_ROOT/公共组件/数据库数据归零/启动.sh"
   reset_requested=0
-  if /bin/sh "$reset_entry" --ask-deploy; then
-    reset_requested=1
-  else
-    reset_choice=$?
-    [ "$reset_choice" = 3 ] || return "$reset_choice"
-  fi
+  while :; do
+    reset_choice=0
+    case "$page" in
+      early)
+        DEPLOY_MODE=''
+        page=mode
+        ;;
+      mode)
+        preselect_existing_mode "${previous:-mode}" || reset_choice=$?
+        case "$reset_choice" in
+          10)
+            previous=mode
+            show_script_intro_and_wait "$@"
+            page=early
+            ;;
+          0) page=reset ;;
+          *) return "$reset_choice" ;;
+        esac
+        ;;
+      reset)
+        /bin/sh "$DEPLOY_ROOT/公共组件/数据库数据归零/启动.sh" --ask-deploy-back || reset_choice=$?
+        case "$reset_choice" in
+          0) reset_requested=1; break ;;
+          3) break ;;
+          10)
+            if [ -n "$DEPLOY_MODE" ]; then
+              previous="$DEPLOY_CONFIG_PREVIOUS"
+              page=mode
+            else
+              show_script_intro_and_wait "$@"
+              previous=mode
+              page=early
+            fi
+            ;;
+          *) return "$reset_choice" ;;
+        esac
+        ;;
+    esac
+  done
   initialize_deployment_lifecycle # 先登记原点并注册退出恢复。
   initialize_deployment_runtime # 确认后创建运行目录并接入中断清理。
   if [ -z "$DEPLOY_MODE" ]; then select_deployment_mode; else log "部署模式｜$DEPLOY_MODE"; fi

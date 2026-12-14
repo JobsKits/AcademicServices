@@ -15,18 +15,22 @@ qr_prepare() {
 }
 # 同源用户端与管理端分别编码；纯文本日志不包含ANSI。
 qr_display() {
-  [ "${QR_READY:-0}" = 1 ] || return 0
+  local qr_card_mode="${3:-}" qr_skipped=0
+  if [ "$qr_card_mode" = access-cards ]; then qr_skipped=1; fi
+  [ "${QR_READY:-0}" = 1 ] || return "$qr_skipped"
   qr_base="${1%/}"
-  case "$qr_base" in https://?*) ;; *) return 0 ;; esac
+  case "$qr_base" in https://?*) ;; *) return "$qr_skipped" ;; esac
   qr_host="${qr_base#*://}"
   qr_host="${qr_host%%/*}"
-  case "$qr_host" in 127.*|localhost|localhost:*|\[::1\]|\[::1\]:*|0.0.0.0|0.0.0.0:*) return 0 ;; esac
+  case "$qr_host" in 127.*|localhost|localhost:*|\[::1\]|\[::1\]:*|0.0.0.0|0.0.0.0:*) return "$qr_skipped" ;; esac
   qr_width=0
   set -- --output-dir "$QR_OUTPUT" --title "$2" --entry "用户端|$qr_base/client/"
   if [ -f "${ADMIN_STATIC_DIR:-}/index.html" ]; then
     set -- "$@" --entry "管理端|$qr_base/admin/"
   fi
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
+  if [ "$qr_card_mode" = access-cards ]; then set -- "$@" --access-cards; fi
+  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ] &&
+    { [ "$qr_card_mode" != access-cards ] || jobs_prompt_color_ready; }; then
     qr_width="${COLUMNS:-}"
     case "$qr_width" in ''|*[!0-9]*) qr_width="$(stty size 2>/dev/null | awk '{print $2}')" ;; esac
     case "$qr_width" in ''|*[!0-9]*) qr_width=0 ;; esac
@@ -39,6 +43,7 @@ qr_display() {
   else
     qr_expire
     log '警告：二维码未生成（请核对无凭据的完整 HTTPS 地址）；原 URL 仍可复制，服务继续运行。'
+    return "$qr_skipped"
   fi
 }
 # 仅失效本次创建的页面；已另存的图片无法撤销。

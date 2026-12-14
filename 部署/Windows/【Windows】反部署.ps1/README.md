@@ -10,11 +10,47 @@ powershell.exe -NoProfile -File '.\【Windows】反部署.ps1' -Plan
 powershell.exe -NoProfile -File '.\【Windows】反部署.ps1'
 ```
 
+## <span id="undeployment-flow">反部署流程</span>
+
+[运行脚本](./【Windows】反部署.ps1) · [配对部署流程](../【Windows】部署.ps1/README.md#deployment-flow)
+
+```mermaid
+flowchart TD
+    start["【Windows】反部署.ps1"] --> args{"运行方式"}
+    args -->|-Check 或 -Plan| preview["只读核对部署记录后退出"]
+    args -->|交互反部署| intro{"阅读自述后回车？"}
+    intro -->|取消| cancel["不停止服务，不执行反部署"]
+    intro -->|继续| origin{"核对 Windows 部署原点与进度"}
+    origin -->|无有效原点或旧数据事务未完成| hold["保留现场与恢复记录，核对后重试"]
+    origin -->|已经完成| skip["直接结束，不重复回收"]
+    origin -->|数据步骤已完成| choice
+    origin -->|首次处理| policy{"是否申请归零？"}
+    policy -->|回车，申请归零| choice
+    policy -->|输入内容后回车，保留数据| choice
+    choice{"核对影响范围，确认反部署？"}
+    choice -->|默认取消| cancel
+    choice -->|确认| verify{"最后复核"}
+    verify -->|左键返回| choice
+    verify -->|其它输入| cancel
+    verify -->|空格| lock["持锁复核原点，核验并停止已登记进程"]
+    lock -->|无法核验或占用| hold
+    lock -->|通过| data{"尚需归零？"}
+    data -->|是| reset["校验配置，按菜单核对备份与归零"]
+    reset -->|取消或失败| hold
+    reset -->|成功| restore
+    data -->|保留数据或沿用已完成步骤| restore
+    restore["按清单恢复程序、配置和专属缓存"] --> check{"复核结果"}
+    check -->|冲突或失败| hold
+    check -->|通过| done["登记完成，保留原点及审计记录"]
+```
+
+## 恢复与注意事项
+
 - 先关闭部署窗口，完整保留仓库内 `代码/` 与 `部署/` 的相对层级。`-Check`/`-Plan` 只读审阅原点，不联网、不创建日志、不停止进程、不改业务数据。没有 Windows 原点的旧部署会停止，不能借重新部署制造虚假原点。
 - 阅读自述并回车后，直接回车进入[共用数据库归零](../../README.md#database-reset)，输入任意内容后回车跳过并保留数据。反部署危险确认默认取消，选中执行后还须按空格复核。归零完成或跳过后按原点恢复资源。
 - 复用 `FZF_BIN`、当前环境或部署缓存中的健康 fzf，不为卸载联网安装。工具缺失时先提供已核验的原生可执行文件。选择器临时清空外部 fzf 选项和命令，随后恢复宿主编码和环境。
 所选的业务快照、存档与恢复方式见[数据库归零与恢复](../../README.md#database-reset)。归零或跳过结果已登记时，后续重试继续恢复资源。
-- `.runtime` 和 `.tools` 按逐项原点恢复：原有文件/权限恢复，本次新增且内容未变的产物删除，原有未改工具保留。未知或后续修改的对象、活数据锁、身份不符进程、损坏备份、变更快照都会停止并保留现场。强制停止留下的本次服务标记，只有部署封存了同一进程/时间/内容证据且 PID 明确已死时，才在复核摘要后移入原点审计；未知标记不删除。原点与操作记录保留在 `.deployment-state/windows/`，失败后用相同数据策略重试，不能删除清单掩盖差异。完整完成后 owner 与审计仍保留；若要重新部署，先将整个 `.deployment-state` 私密归档到项目外，不原地删掉恢复依据。
+- `.runtime` 和 `.tools` 按逐项原点恢复原有文件和权限，删除本次新增且内容未变的产物。原有未改工具及已归档的手工 `.runtime/config.env` 修改保留。未知或后续修改的其它对象、活数据锁、身份不符进程、损坏备份、变更快照都会停止并保留现场。强制停止留下的本次服务标记，须核对部署封存的同一进程、时间和内容证据，且 PID 明确已死，才在复核摘要后移入原点审计。原点与操作记录保留在 `.deployment-state/windows/`，失败后用相同数据策略重试。完整完成后保留 owner 与审计。全新部署前，先将整个 `.deployment-state` 私密归档到项目外。 [配置与恢复协议](../../README.md#lifecycle-protocol)
 - PostgreSQL 由共享入口按当前配置的专用业务库处理。跳过、取消或校验失败均保留业务数据。
 - 原点保存敏感原配置，备份也含账户资料；不要上传、公开或复制给无权限人员。恢复业务时先复制备份到独立位置，核对匹配配置与服务已停止，再按[部署说明](../README.md)部署，不能让两实例同时写同一数据目录。
 

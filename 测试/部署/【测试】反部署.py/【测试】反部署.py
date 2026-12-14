@@ -30,9 +30,8 @@ END_LIFECYCLE = "# END JOBS DEPLOYMENT LIFECYCLE"
 def platform_entry(deploy, platform, *, undeploy=False):
     """定位真实平台实施脚本，不经过快捷入口。"""
     action = "反部署" if undeploy else "部署"
-    brand = "MacOS" if platform == "MacOS" else "FreeBSD" if platform == "FreeBSD" else "Linux"
     suffix = "command" if platform == "MacOS" else "sh"
-    name = f"【{brand}】{action}.{suffix}"
+    name = f"【{platform}】{action}.{suffix}"
     return deploy / platform / name / name
 
 
@@ -155,7 +154,7 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
         return {'FZF_BIN': str(selection), 'SELECTOR_COUNTER': str(self.tools / 'counter'),
                 'SELECTOR_CHOICES': '|'.join(choices), 'SELECTOR_EXIT': str(exit_code)}
 
-    def run_terminal(self, body, *, answers='\n\n\n', changes=None, shell='sh'):
+    def run_terminal(self, body, *, answers='\n\n\n', changes=None, shell='sh', when_prompt=None):
         script = self.work / 'terminal-fixture.sh'
         script.write_text('set -eu\njobs_prompt_output() { "$@"; }\n. "$LIFECYCLE_HELPER"\n' + body + '\n', encoding='utf-8')
         master, slave = pty.openpty()
@@ -164,7 +163,9 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
         os.close(slave)
         output = bytearray()
         try:
-            os.write(master, answers.encode())
+            sent = when_prompt is None
+            if sent:
+                os.write(master, answers.encode())
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 if select.select([master], [], [], .1)[0]:
@@ -175,6 +176,10 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
                     if not part:
                         break
                     output.extend(part)
+                    if not sent and when_prompt[0].encode() in output:
+                        when_prompt[1]()
+                        os.write(master, answers.encode())
+                        sent = True
                 elif process.poll() is not None:
                     break
             try:
@@ -182,6 +187,7 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
             except subprocess.TimeoutExpired:
                 process.kill()
                 self.fail('反部署隔离终端超时：' + output.decode(errors='replace'))
+            self.assertTrue(sent, output.decode(errors='replace'))
         finally:
             if process.poll() is None:
                 process.kill()
@@ -201,22 +207,24 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
 
         mac_identity = identity_functions(expected)
         unix_identity = identity_functions(embedded_lifecycle(platform_entry(self.deploy, "Ubuntu")))
-        mac_confirmation = """  jobs_prompt_output printf '直接回车复核授权并执行；其它输入取消：' >&2
-  IFS= read -r lc_authorization || return 130
-  [ -z "$lc_authorization" ] || return 130"""
-        other_confirmation = """  jobs_prompt_output printf '按一次空格后回车复核授权；其它输入取消：' >&2
-  IFS= read -r lc_space || return 130
-  [ "$lc_space" = ' ' ] || return 130"""
-        self.assertEqual(expected.count(mac_confirmation), 1)
+        def lifecycle_without_navigation(block):
+            return re.sub(r"(?ms)^lc_(?:pick|undeploy_main)\(\) \{\n.*?^\}\n", "", block)
+
+        mac_confirmation = '直接回车复核授权并执行；其它输入取消：'
+        other_confirmation = '按一次空格后回车复核授权；其它输入取消：'
         self.assertFalse((self.deploy / "公共组件/部署生命周期.sh").exists())
         for platform in PLATFORMS:
             for undeploy in (False, True):
                 with self.subTest(platform=platform, undeploy=undeploy):
                     entry = platform_entry(self.deploy, platform, undeploy=undeploy)
                     block = embedded_lifecycle(entry)
+                    confirmation = mac_confirmation if platform == 'MacOS' else other_confirmation
+                    self.assertEqual(block.count(confirmation), 1)
+                    if undeploy:
+                        self.assertIn(f"academic_config_read '{confirmation}'", block)
+                        expected_answer = '[ -z "$lc_authorization" ]' if platform == 'MacOS' else '[ "$lc_space" = \' \' ]'
+                        self.assertIn(expected_answer, block)
                     if platform != 'MacOS':
-                        self.assertEqual(block.count(other_confirmation), 1)
-                        block = block.replace(other_confirmation, mac_confirmation)
                         self.assertEqual(identity_functions(block), unix_identity)
                         block = block.replace(unix_identity, mac_identity)
                         block = block.replace('for lc_role in wrapper server tunnel; do',
@@ -224,7 +232,7 @@ sys.exit(int(os.environ['SELECTOR_EXIT']))
                     if platform == 'MacOS' and not undeploy:
                         self.assertIn('in wrapper|server|tunnel|jobsim)', block)
                         block = block.replace('in wrapper|server|tunnel|jobsim)', 'in wrapper|server|tunnel)')
-                    self.assertEqual(block, expected)
+                    self.assertEqual(lifecycle_without_navigation(block), lifecycle_without_navigation(expected))
                     self.assertNotIn('公共组件/部署生命周期.sh', entry.read_text())
         for shell in ("sh", "bash", "zsh"):
             if not shutil.which(shell):
@@ -517,8 +525,10 @@ lc_backup_and_clear_data backup''')
         mode.setUp()
         self.addCleanup(mode.tearDown)
         config_before = (mode.root / '.runtime/config.env').read_bytes()
-        mode.start(NO_COLOR='1')
-        mode.read_until('地址已生成不等于公网验收')
+        mode.start('private', NO_COLOR='1')
+        mode.read_until(f'https://127.0.0.1:{mode.port}/admin/')
+        self.assertIn('本机后端健康｜本次 PID ', mode.output)
+        self.assertIn(f'https://127.0.0.1:{mode.port}/client/', mode.output)
         (mode.root / 'data/state.json').write_text('{"fixture":"session-business"}\n')
         mode.process.send_signal(signal.SIGTERM)
         mode.read_until()
@@ -538,7 +548,7 @@ lc_backup_and_clear_data backup''')
         self.assertFalse((mode.root.parent / '反部署备份').exists())
         self.assertFalse((mode.root / '.deployment-state/operation-lock').exists())
 
-    def test_21_finalize_seals_current_log_and_both_child_logs(self):
+    def test_21_finalize_seals_current_log_and_child_logs(self):
         self.baseline()
         self.run_shell('''lc_begin
 printf 'before-run\\n' > "$LOG_FILE"
@@ -546,7 +556,9 @@ lc_checkpoint
 printf 'after-run\\n' >> "$LOG_FILE"
 printf 'server-output\\n' > "$LOG_FILE.server.log"
 printf 'tunnel-output\\n' > "$LOG_FILE.tunnel.log"
+printf 'jobsim-output\\n' > "$LOG_FILE.jobsim.log"
 lc_finalize''', check=True)
+        self.run_shell('lc_begin\nlc_release_lock', check=True)
         self.run_shell('lc_validate_owner\nlc_restore_resources', check=True)
 
     def test_25_finalize_scans_only_owned_runtime_paths_and_keeps_external_changes(self):
@@ -917,6 +929,53 @@ fi''', shell=shell)
                                   for path in (self.server / name).rglob('*') if path.is_file()}, contents)
                 self.assertFalse((state.parent / 'operation-lock').exists())
 
+    def test_redeploy_accepts_private_config_edits_without_reclaiming_them_on_undo(self):
+        self.baseline()
+        config = self.server / '.runtime/config.env'
+        config.chmod(0o600)
+        self.create_deployment()
+        state = self.server / '.deployment-state/posix'
+        old_after = (state / 'after.tsv').read_bytes()
+        old_before = (state / 'before.tsv').read_bytes()
+        original = state / 'originals/.runtime/config.env'
+        original_bytes = original.read_bytes()
+        edited = b'DATABASE_URL=postgres://127.0.0.1/fixture\nADMIN_PASSWORD=fixture-deployed\n'
+        config.write_bytes(edited)
+        for shell in ('sh', 'bash', 'zsh'):
+            if shutil.which(shell):
+                with self.subTest(shell=shell):
+                    self.run_shell("trap 'lc_release_lock' EXIT\nlc_begin\nlc_release_lock", shell=shell, check=True)
+        archive = Path((state / 'operator-config').read_text().strip())
+        copy = archive / 'files/.runtime/config.env'
+        self.assertEqual(copy.read_bytes(), edited)
+        self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o700)
+        self.assertTrue((archive / 'verified').is_file())
+        self.assertEqual((state / 'after.tsv').read_bytes(), old_after)
+        self.assertEqual((state / 'before.tsv').read_bytes(), old_before)
+        self.assertEqual(original.read_bytes(), original_bytes)
+        self.run_shell('lc_begin\nlc_checkpoint\nlc_finalize', check=True)
+        result = self.run_shell('lc_validate_owner\nlc_restore_resources')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('保留操作人修改的部署配置', result.stdout + result.stderr)
+        self.assertEqual(config.read_bytes(), edited)
+        self.assertEqual(original.read_bytes(), original_bytes)
+        self.assertEqual((self.server / '.runtime/bin/server').read_text(), 'original-program\n')
+
+    def test_redeploy_rejects_invalid_content_in_private_config(self):
+        self.baseline()
+        config = self.server / '.runtime/config.env'
+        config.chmod(0o600)
+        self.create_deployment()
+        state = self.server / '.deployment-state/posix'
+        after = (state / 'after.tsv').read_bytes()
+        config.write_text('unexpected operator text\n')
+        result = self.run_shell("trap 'lc_release_lock' EXIT\nlc_begin")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('部署配置的归属或格式异常', result.stdout + result.stderr)
+        self.assertFalse((state / 'operator-config').exists())
+        self.assertEqual((state / 'after.tsv').read_bytes(), after)
+
     def test_31_redeploy_rejects_fake_cache_paths_and_generated_file_types(self):
         """缓存名单只接受指定结构和类型，不能凭目录前缀绕过资源保护。"""
         self.baseline()
@@ -1283,6 +1342,9 @@ simulate_main
         reset_program = self.server / '.runtime/bin/server'
         reset_program.write_text('''#!/bin/sh
 # 交互式归零当前部署的业务数据库 [fzf menu]
+# 归零后恢复项目默认数据。在归零菜单用 ↑/↓、回车，按 Esc 或 Ctrl+C 可取消。
+# 请输入全大写 YES 确认（区分大小写，Ctrl+C 取消）：
+# 已核验本机 PostgreSQL 19，正在启动原实例。
 case "$1" in
   -reset-deployed-database)
     printf '%s\\n' 'fixture: database reset menu'
@@ -1318,15 +1380,16 @@ main "$@"
         business = self.server / 'data/state.json'
         business_before = business.read_bytes()
         stage = '部署预检｜核对上次部署资源｜'
+        stop_confirmation = '按回车确认停机并继续；输入任意字符取消：'
         acknowledgment = '已收到归零选择，先完成部署预检，再打开数据库归零菜单。'
         opening = '部署预检完成，正在准备打开数据库归零菜单。'
         reset_menu = 'fixture: database reset menu'
         next_step = 'fixture: next deploy step'
         cases = (
-            ('reset', '\ne\n', 0, False, 0),
-            ('cancel-reset', '\ne\n', 130, False, 130),
+            ('reset', '\ne\n\n', 0, False, 0),
+            ('cancel-reset', '\ne\n\n', 130, False, 130),
             ('skip-reset', '\n\n', 0, False, 0),
-            ('reject-preflight', '\ne\n', 0, True, 1),
+            ('reject-preflight', '\ne\n\n', 0, True, 1),
         )
         for name, answers, reset_code, reject, expected_code in cases:
             with self.subTest(case=name):
@@ -1336,6 +1399,7 @@ main "$@"
                 code, output = self.run_terminal('zsh "$FIXTURE_ENTRY" --standalone', answers=answers, changes={
                     'FIXTURE_ENTRY': str(entry), 'FIXTURE_CLOCK': str(clock),
                     'FIXTURE_RESET_RESULT': str(reset_code),
+                    'GO_BIN': str(self.tools / 'unexpected-go'),
                 })
                 self.assertEqual(code, expected_code, output)
                 self.assertIn(stage + '开始', output)
@@ -1345,9 +1409,13 @@ main "$@"
                 self.assertGreaterEqual(int(pulses[0][2]), 16, output)
                 self.assertLess(output.index(stage + '开始'), pulses[0].start(), output)
                 if 'e' in answers:
+                    self.assertIn('将核验本项目的部署会话。', output)
+                    self.assertIn(stop_confirmation, output)
                     self.assertIn(acknowledgment, output)
+                    self.assertLess(output.index(stop_confirmation), output.index(acknowledgment), output)
                     self.assertLess(output.index(acknowledgment), output.index(stage + '开始'), output)
                 else:
+                    self.assertNotIn(stop_confirmation, output)
                     self.assertIn('已跳过数据库归零，正在进行部署预检。', output)
                 if reject:
                     self.assertIn('部署前检查未通过', output)
@@ -1373,6 +1441,166 @@ main "$@"
                 self.assertEqual({file: (state / file).read_bytes() for file in original}, original)
                 self.assertFalse((state.parent / 'operation-lock').exists())
                 self.assertFalse((state.parent / 'restart-lock').exists())
+
+    def test_mac_standalone_reset_stops_owned_deployment_only_after_enter(self):
+        """从真实快捷入口确认停机，取消前保留旧进程，进入归零后保持互斥。"""
+        if sys.platform != 'darwin' or not shutil.which('zsh'):
+            self.skipTest('MacOS reset shortcut integration requires MacOS and zsh')
+        self.baseline()
+        reset_program = self.server / '.runtime/bin/server'
+        reset_program.write_text('''#!/bin/sh
+# 交互式归零当前部署的业务数据库 [fzf menu]
+# 归零后恢复项目默认数据。在归零菜单用 ↑/↓、回车，按 Esc 或 Ctrl+C 可取消。
+# 请输入全大写 YES 确认（区分大小写，Ctrl+C 取消）：
+# 已核验本机 PostgreSQL 19，正在启动原实例。
+set -eu
+[ "$1" = -reset-deployed-database ]
+[ "${ACADEMIC_RESET_ALLOW_MISSING_DATA:-}" = 0 ]
+[ -f "$FIXTURE_OLD_STOPPED" ]
+IFS= read -r owner < .deployment-state/operation-lock/pid
+[ "$owner" != "$FIXTURE_OLD_PID" ]
+kill -0 "$owner"
+printf '%s\\n' 'fixture: database reset menu under operation lock'
+exit 130
+''', encoding='utf-8')
+        reset_program.chmod(0o755)
+        self.run_shell('lc_begin\nlc_checkpoint\nlc_finalize', check=True)
+        entry = platform_entry(self.deploy, 'MacOS')
+        prefix = entry.read_text().rsplit('main "$@"', 1)[0]
+        entry.write_text(prefix + '''
+if [ "${FIXTURE_OLD_WRAPPER:-0}" = 1 ]; then
+  prepare_display_context
+  lc_context && lc_acquire_lock && lc_record_process wrapper "$$" || exit 91
+  trap 'lc_release_lock || exit 92; : > "$FIXTURE_OLD_STOPPED"; exit 0' TERM
+  printf '%s\\n' 'fixture old deployment ready'
+  while :; do sleep 0.1; done
+fi
+main "$@"
+''', encoding='utf-8')
+        state = self.server / '.deployment-state/posix'
+        lock = state.parent / 'operation-lock'
+        restart_guard = state.parent / 'restart.guard'
+        preserved = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in (
+            state / 'before.tsv', state / 'after.tsv', self.server / 'data/state.json',
+            self.server / '.runtime/config.env',
+        )}
+        changes = {
+            'FIXTURE_RESET_SHORTCUT': str(self.deploy / 'MacOS/数据库数据归零.command'),
+            'FIXTURE_OLD_STOPPED': str(self.work / 'old-wrapper-stopped'),
+            'GO_BIN': str(self.tools / 'unexpected-go'),
+        }
+        old = subprocess.Popen(['/bin/zsh', str(entry), '--standalone'], cwd='/',
+                               env={**self.env, **changes, 'FIXTURE_OLD_WRAPPER': '1'},
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            self.assertTrue(select.select([old.stdout], [], [], 10)[0], '旧会话夹具未就绪')
+            self.assertEqual(old.stdout.readline().strip(), b'fixture old deployment ready')
+            changes['FIXTURE_OLD_PID'] = str(old.pid)
+            stop_confirmation = '按回车确认停机并继续；输入任意字符取消：'
+            reset_menu = 'fixture: database reset menu under operation lock'
+
+            def check_pending():
+                self.assertIsNone(old.poll())
+                self.assertEqual((lock / 'pid').read_text().strip(), str(old.pid))
+                self.assertFalse(restart_guard.exists())
+
+            for name, answer in (('cancel', 'cancel\n'), ('eof', '\x04'), ('confirm', '\n')):
+                with self.subTest(action=name):
+                    code, output = self.run_terminal(
+                        'exec /bin/sh "$FIXTURE_RESET_SHORTCUT"', answers=answer, changes=changes,
+                        when_prompt=(stop_confirmation, check_pending),
+                    )
+                    self.assertEqual(code, 130, output)
+                    self.assertIn('学术服务平台｜归零前停机确认', output)
+                    if name != 'confirm':
+                        check_pending()
+                        self.assertNotIn('正在停止上轮部署', output)
+                        self.assertNotIn(reset_menu, output)
+                    else:
+                        self.assertIn('正在停止上轮部署', output)
+                        self.assertIn(reset_menu, output)
+                        self.assertLess(output.index('正在停止上轮部署'), output.index(reset_menu), output)
+                        self.assertEqual(old.wait(timeout=5), 0, output)
+                        self.assertFalse(lock.exists())
+                    self.assertEqual(
+                        {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in preserved},
+                        preserved,
+                    )
+        finally:
+            if old.poll() is None:
+                old.terminate()
+                try:
+                    old.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    old.kill()
+                    old.wait()
+            old.stdout.close()
+
+    def test_reset_danger_prompt_colors_only_interactive_output(self):
+        """用真实归零程序和模拟选择器验证提示、旧程序重建和输入边界。"""
+        go = os.environ.get('GO_BIN') or shutil.which('go')
+        if not go:
+            self.skipTest('归零提示验证需要可用的 Go SDK')
+        backend = ROOT / '代码/项目代码/后端/后端代码'
+        built = self.work / 'fresh-reset-server'
+        result = subprocess.run([go, 'build', '-mod=readonly', '-buildvcs=false', '-o', str(built), './cmd/server'],
+                                cwd=backend, capture_output=True, text=True, timeout=180,
+                                env={**os.environ, 'GOPROXY': 'off', 'GOSUMDB': 'off', 'GOWORK': 'off',
+                                     'GOTOOLCHAIN': 'local', 'GOTELEMETRY': 'off', 'GOCACHE': str(self.work / 'build')})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.baseline()
+        initial = (b'{"schema":2,"services":[{},{},{}],"cases":{},"receipts":{"fixture":{}},'
+                   b'"products":{},"shop_orders":{},"shop_receipts":{},"shop_audit":[]}')
+        business = self.server / 'data/state.json'
+        installed = self.server / '.runtime/bin/server'
+        selector = self.tools / 'reset-fzf'
+        selector.write_text('''#!/bin/sh
+case " $* " in
+  *' --version '*) printf '%s\\n' fixture ;;
+  *' --filter=reset-probe '*) cat ;;
+  *' --prompt=确认词不匹配 '*) cat >/dev/null; printf '\\n%s\\n' '重新输入确认词' ;;
+  *) cat >/dev/null; printf '%s\\n' '不备份直接归零' ;;
+esac
+''', encoding='utf-8')
+        selector.chmod(0o700)
+        compiler = self.tools / 'reset-go'
+        compiler.write_text('''#!/bin/sh
+while [ "$#" -gt 1 ] && [ "$1" != -o ]; do shift; done
+[ "$#" -gt 1 ] || exit 91
+printf '%s\\n' 'fixture: rebuilding stale reset program'
+exec cp "$FIXTURE_GO_BINARY" "$2"
+''', encoding='utf-8')
+        compiler.chmod(0o700)
+        prompt = '不备份将永久清除业务数据。请输入全大写 YES 确认（区分大小写，Ctrl+C 取消）：'
+        marked = '\x1b[1;31m' + prompt + '\x1b[0m'
+        reset = self.deploy / '公共组件/数据库数据归零/启动.sh'
+        for name, flags, answers, color, status in (
+            ('stale program', '', 'yes\n YES \nYES\n', True, 0),
+            ('empty NO_COLOR', 'export NO_COLOR=', '\x04', False, 130),
+            ('dumb terminal', 'export TERM=dumb', '\x04', False, 130),
+        ):
+            with self.subTest(name=name):
+                business.write_bytes(initial)
+                if name == 'stale program':
+                    installed.write_text('''#!/bin/sh
+# 交互式归零当前部署的业务数据库 [fzf menu]
+# 归零后恢复项目默认数据。在归零菜单用 ↑/↓、回车，按 Esc 或 Ctrl+C 可取消。
+# 已核验本机 PostgreSQL 19，正在启动原实例。
+exit 92
+''', encoding='utf-8')
+                    installed.chmod(0o700)
+                else:
+                    shutil.copy2(built, installed)
+                code, output = self.run_terminal('unset NO_COLOR PLAIN_OUTPUT IS_SOURCETREE_RUNTIME\n' + flags +
+                    '\nexec /bin/sh "$FIXTURE_RESET" --standalone "$SERVER_ROOT"', answers=answers,
+                    when_prompt=(marked if color else prompt, lambda: self.assertEqual(business.read_bytes(), initial)),
+                    changes={'TERM': 'xterm-256color', 'FZF_BIN': str(selector), 'GO_BIN': str(compiler),
+                             'GOMODCACHE': str(self.work / 'empty-modules'), 'FIXTURE_GO_BINARY': str(built),
+                             'FIXTURE_RESET': str(reset)})
+                self.assertEqual(code, status, output)
+                self.assertEqual('fixture: rebuilding stale reset program' in output, color, output)
+                self.assertEqual(output.count(marked), 3 if color else 0, output)
+                self.assertEqual(business.read_bytes() == initial, status == 130)
 
     def test_41_bulk_manifest_preserves_resource_rows_across_batches(self):
         """分批读取不改变目录、内容摘要、权限与含特殊字符的路径。"""

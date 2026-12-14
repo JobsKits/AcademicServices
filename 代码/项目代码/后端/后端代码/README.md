@@ -50,13 +50,15 @@ go run ./cmd/server
 | --- | --- | --- |
 | `APP_ENV` | `development` | 接受 `development`、`debug`、`production` 与隔离测试用的 `test` |
 | `LISTEN_ADDR` | `127.0.0.1:8080` | API与页面共同监听；外部访问需配置合法地址与HTTPS反向代理 |
-| `DATA_DIR` | `./data` | 文件模式持久化目录；相对启动工作目录 |
+| `DATA_DIR` | `./data` | 本地旧快照和私有数据库切换凭据目录；相对启动工作目录 |
 | `ADMIN_PASSWORD` | 开发样例值 | 生产必须明确设置，通常至少12字符；本地调试开关生效时至少4字符，均禁止默认值 |
 | `DEMO_CUSTOMER_PASSWORD` | 开发样例值 | 固定customer身份密码；长度要求同管理员，禁止默认值且必须与管理员不同 |
 | `LOCAL_DEBUG_PASSWORDS` | 未设置 | 精确设为 `1` 且生产监听数字IP回环地址时，密码最小长度为4字符；其它情况生产仍要求12字符 |
 | `LOCAL_TLS_CERT`、`LOCAL_TLS_KEY` | 空 | 开发、调试与正式运行同时必填。证书须覆盖实际连接的地址 |
-| `LAN_DEBUG_HTTPS` | `0` | 同 Wi-Fi 调试设为 `1`，要求关闭 Demo、监听私有 IPv4 并提供 TLS 证书与密钥 |
-| `DATABASE_URL` | 空 | 空为单进程文件模式；填写连接串则使用PostgreSQL聚合事务存储 |
+| `LAN_DEBUG_HTTPS` | `0` | 同 Wi-Fi 调试设为 `1`，要求关闭 Demo、监听私有 IPv4 并提供 TLS 证书与密钥。使用本轮专属回环证书时，还会监听同端口的 `127.0.0.1` |
+| `DATABASE_URL` | 空 | `persistent` 模式的学术业务库，或 `isolated` 模式显式指定的学术调试库，均要求 PostgreSQL 19.x。纯开发模式可用文件存储 |
+| `ACADEMIC_DEPLOYMENT_STORAGE` | 有数据库连接串或生产环境时默认 `persistent` | 联合调试和临时公网部署默认设置 `registered-isolated`，核验学术平台已登记的本机库。提前设置 `ACADEMIC_DEBUG_DATABASE_URL` 时，部署改用 `isolated` 并把指定调试库传入 `DATABASE_URL`。两种调试方式均为本轮建立 `academic_debug_*` 独立模式 |
+| `ACADEMIC_DEBUG_POSTGRES_ROOT` | 空 | `registered-isolated` 模式对应的学术后端实际目录，由部署入口设置。后端读取其私有配置和已提交切换凭据，核对本机连接和库内登记 |
 | `ADMIN_STATIC_DIR` | `./admin-web` | 管理后台构建产物目录 |
 | `CLIENT_STATIC_DIR` | `./client-web` | 用户端Web构建产物目录 |
 | `CORS_ORIGINS` | 空 | 空为同源，允许其它来源时填写逗号分隔的明确 HTTPS 源 |
@@ -79,7 +81,9 @@ go run ./cmd/server
 
 设置资料支持修改用户名及直接上传PNG／JPEG／WebP头像，最多2MiB，无审核等待；未上传时分配本地随机PNG头像。账户、加盐密码派生值和头像随既有文件／PostgreSQL原子状态持久化；会话仍为内存8小时有效，服务重启需重新登录。
 
-服务直接读取进程环境。部署入口注入其配置。浏览器、API、反向代理回源与 JobsIM 使用 HTTPS。反向代理保留原始 `Host`，并验证源站证书及其名称。正式回环源站使用 `-prepare-debug-tls` 配合 `-local-ca-dir` 与 `-deployment-origin-tls` 签发最长 90 天的叶证书，有效期不超出项目 CA。调试叶证书有效 24 小时。Android 模拟器需直连 `10.0.2.2` 时，签发调试证书时可显式添加 `-lan-ip 10.0.2.2`。项目 CA 剩余有效期不足一天时，证书工具提示轮换。仅显式 `APP_ENV=test` 的隔离回环夹具可省略 TLS。所有私有接口校验 Bearer 会话。[环境变量示例](.env.example) · [部署 HTTPS](../../../../部署/README.md#server-https)
+服务直接读取进程环境。部署入口注入其配置。浏览器、API、反向代理回源与 JobsIM 使用 HTTPS。反向代理保留原始 `Host`，并验证源站证书及其名称。正式回环源站使用 `-prepare-debug-tls` 配合 `-local-ca-dir` 与 `-deployment-origin-tls` 签发最长 90 天的叶证书，有效期不超出项目 CA。调试叶证书有效 24 小时。
+
+指定 `-lan-ip` 后，签发工具在同一会话目录生成 `server.pem` 和 `loopback.pem`，共用本轮 `server.key`。后端按连接到达的本地地址选择证书。电脑使用仅含回环地址的证书，手机使用包含本轮私网 IP 的证书。两个入口共用业务数据和退出流程，任一端口冲突都会阻止启动。旧版证书目录未提供 `loopback.pem` 时保留原单监听行为。Android 模拟器需直连 `10.0.2.2` 时，签发调试证书时可显式添加 `-lan-ip 10.0.2.2`。项目 CA 剩余有效期不足一天时，证书工具提示轮换。仅显式 `APP_ENV=test` 的隔离回环夹具可省略 TLS。所有私有接口校验 Bearer 会话。[环境变量示例](.env.example) · [部署 HTTPS](../../../../部署/README.md#server-https)
 
 [**MacOS**](https://www.apple.com/macos/) 部署入口的“本地部署＋内网穿透”仅给当前进程设置 `LOCAL_DEBUG_PASSWORDS=1`，监听 `127.0.0.1` 时允许4字符密码；“服务器部署”清除此开关并要求12字符。后端也支持数字回环地址 `::1`；`localhost` 等主机名及非回环地址不放宽长度。长度按Unicode字符计数；开关不改变 `APP_ENV=production`、生产账号和CORS限制，也不写入部署配置。
 
@@ -137,11 +141,11 @@ MacOS 再次启动遇到 `.server-lock` 时，只有记录的 `pid`、`started` 
 
 ## 四、<span id="storage">存储与备份</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-默认文件模式在锁内复制业务状态，成功后把业务、附件字节、幂等摘要、审计和outbox作为同一快照写入临时文件，fsync后原子替换，失败不发布内存状态。备份须先停止服务，再复制整个data目录与有效部署配置；恢复先保留当前数据的副本。目录/文件权限默认0700/0600；文件未加密，正式机器需自行配置磁盘与备份访问权限。
+旧文件存储在锁内复制业务状态，成功后把业务、附件字节、幂等摘要、审计和outbox作为同一快照写入临时文件，fsync后原子替换，失败不发布内存状态。备份须先停止服务，再复制整个data目录与有效部署配置；恢复先保留当前数据的副本。目录/文件权限默认0700/0600；文件未加密，正式机器需自行配置磁盘与备份访问权限。
 
-可选 [**PostgreSQL**](https://www.postgresql.org/) 模式使用[运行存储DDL](./Migrations/001_runtime.sql)的 `academic_runtime_state` 单行JSONB聚合。事务内先 `SELECT ... FOR UPDATE`，重新读状态后原子提交商品、订单、支付、评价、收据和审计；当前schema为2。首次使用空目录或专用空库时初始化三分类与九个演示商品，结构不支持或损坏时拒绝覆盖。
+[**PostgreSQL**](https://www.postgresql.org/) 19.x 部署使用[运行存储DDL](./Migrations/001_runtime.sql)的 `academic_runtime_state` 单行JSONB聚合。事务内先 `SELECT ... FOR UPDATE`，重新读状态后原子提交商品、订单、支付、评价、收据和审计；当前schema为2。首次使用空目录或专用空库时初始化三分类与九个演示商品，结构不支持或损坏时拒绝覆盖。
 
-当前没有关系表投影、RLS、外部对象存储、后台清理或文件／数据库互导工具。切换 `DATABASE_URL` 会访问另一份数据源，不能直接改连接串当作数据转移。完整字段与事务边界见[数据库设计](../../../../需求/数据库设计/数据库设计.md)。
+首次切换可从旧 `state.json` 迁移完整业务快照，数据库事务和本地切换凭据共同保护重复启动。切换和验收见[部署说明](../../../../部署/README.md#postgres19-cutover)。完整字段与事务边界见[数据库设计](../../../../需求/数据库设计/数据库设计.md)。
 
 业务聚合保存在一份状态，适合当前演示与联调规模；增长会放大内存、写入和备份成本，未做压力容量验收。商品上下架、缺货和历史快照保护具备公开API及管理界面；真实客户入驻、员工授权、正式支付及生产容量仍需单独验收。
 
@@ -191,15 +195,15 @@ flowchart LR
 
 **关闭此运行终端，服务将结束**。本地临时模式依赖当前运行窗口；确认公开前和地址生成后的日志会单独红色加粗提示，纯文本终端及日志保留原文。关闭终端或按 `Ctrl+C` 结束本次后端与隧道，数据和配置保留。
 
-前期少量联调可复用现有电脑，不必先租云主机。选择一台常开主机，复制根目录的 `代码/` 与 `部署/` 并保留原相对层级；默认 `127.0.0.1:8080` 与文件模式即可运行学术服务，维修项目使用另一个 `127.0.0.1:8098`。隧道由同一主机发起连接，回环监听可以保留。
+前期少量联调可复用现有电脑，不必先租云主机。选择一台常开主机，复制根目录的 `代码/` 与 `部署/` 并保留原相对层级；默认监听 `127.0.0.1:8080` 并连接独立 PostgreSQL 19.x 即可运行学术服务，维修项目使用另一个 `127.0.0.1:8098`。隧道由同一主机发起连接，回环监听可以保留。
 
 1、在本说明所在目录按主机类型运行一个入口，阅读确认后通过fzf选“本地部署＋内网穿透”或“服务器部署”；Esc、空选或选择器错误不启动业务。初次设置两组不同的非默认密码，数据库连接串留空：
 
 | 系统 | 本地启动命令 |
 | --- | --- |
-| MacOS | `zsh '../../../部署/MacOS/【MacOS】部署.command/【MacOS】部署.command'` |
-| Windows PowerShell | `..\..\..\部署\Windows\【Windows】部署.cmd\【Windows】部署.cmd` |
-| Ubuntu示例 | `bash '../../../部署/Ubuntu/【Linux】部署.sh/【Linux】部署.sh'` |
+| MacOS | `zsh '../../../../部署/MacOS/【MacOS】部署.command/【MacOS】部署.command'` |
+| Windows PowerShell | `..\..\..\..\部署\Windows\【Windows】部署.cmd\【Windows】部署.cmd` |
+| Ubuntu示例 | `bash '../../../../部署/Ubuntu/【Ubuntu】部署.sh/【Ubuntu】部署.sh'` |
 | 其它Linux / FreeBSD | 选择部署目录中与本系统同名的入口，不套用其它系统的包管理器 |
 
 2、本地模式按锁清单自动准备缺少的工程内fzf/Go/cloudflared（官方固定资产+SHA256，健康现有工具复用，不改全局PATH）；确认公网后先启动后端，健康成功再生成Cloudflare Quick免费随机HTTPS。无需账号/域名/付费；45秒无地址即回收本次进程并显示排查入口。保持窗口，另开终端按本轮公开 CA 访问 `https://127.0.0.1:8080/healthz`，并确认 `/client/`、`/admin/` 的真实API可用。网页显示本地演示只表示UI可体验，不能证明部署成功。

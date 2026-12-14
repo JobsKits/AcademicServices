@@ -14,7 +14,9 @@
 
 ## <span id="manual-payment-deployment">1.0.0 人工付款接入</span>
 
-MacOS 正常入口在确认后手输或拖入独立 JobsIM 项目根目录。路径为空或校验不通过时会继续询问，拿到有效根目录后进入调试或线上模式选择。调试启动两套独立的本轮数据与服务，提供本机浏览器／iOS 模拟器或同 Wi-Fi 真机入口。线上连接已独立部署且通过 HTTPS 与接入令牌预检的 JobsIM。其他系统沿用原分平台入口及以下显式服务配置。[MacOS 双项目操作](./MacOS/README.md#jobsim-deployment-modes)
+MacOS／Windows 正常入口在确认后手输或拖入一次 **JobsIMKits 组件目录**。MacOS 也可输入指向该目录的 Finder 替身或目录符号链接，Windows 可输入指向该目录的 `.lnk` 文件夹快捷方式、目录符号链接或目录联接（Junction）。部署只读取链接的目标路径，解析到真实组件目录后校验其项目归属、清单和 Web 脚本摘要。失效链接、非目录目标或无效组件会提示重输。校验通过后可选择调试或线上。联合调试自动定位匹配的完整 JobsIM 工程，启动本轮回环 HTTPS 实例并核验私有就绪回执。线上验证独立 JobsIM HTTPS 与接入令牌。其他系统沿用原分平台入口及显式服务配置。 [组件包](../../JobsIM/JobsIMKits/README.md) · [MacOS 操作](./MacOS/README.md#jobsim-deployment-modes) · [Windows 操作](./Windows/README.md#jobsim-deployment-modes)
+
+如使用拷贝的组件目录，请将对应的完整 `JobsIM/` 工程放在学术项目旁，部署会按 Web 脚本 SHA-256 匹配。`host-chat-ready.json` 由 JobsIM 的 `host-run` 写到该实例的私有运行目录。已有独立运行的宿主调试实例时，可在启动学术部署前通过 `ACADEMIC_JOBSIM_READY_FILE` 指向其回执。关窗回收学术服务、隧道及本轮自动启动的 JobsIM。显式复用的实例由原终端管理。
 
 1. 先独立部署 JobsIM 和其 Web 资源。为学术业务配置专用 JobsIM 账号映射及协调账号与付款账号之间的一对一会话权限。学术业务当前默认协调人员为运营管理员 `admin`。私有映射文件由 JobsIM 进程读取，密钥和账号密码保存在服务端。[JobsIM 配置合同](../../JobsIM/代码/项目代码/后端/Go/接口契约/README.md#host-chat-implementation)
 2. 在学术服务平台部署配置 `代码/项目代码/后端/后端代码/.runtime/config.env` 设置 `JOBS_IM_BASE_URL` 和与 JobsIM 一致的 `JOBS_IM_HOST_CHAT_TOKEN`。正式连接使用独立 JobsIM 的 HTTPS 地址。首次运行也可以通过启动进程的环境变量传入。各平台沿用其现有配置文件和密码保护。
@@ -22,6 +24,8 @@ MacOS 正常入口在确认后手输或拖入独立 JobsIM 项目根目录。路
 4. 付款人从 Web 或 Flutter 打开首页「联系中间人」或订单沟通。截图在对应订单付款阶段发送，再由付款人标记；协调人员登录后到「我的订单」查看凭证和核款。学术服务保管订单业务记录，JobsIM 保管会话和附件。
 
 ## 一、<span id="section-1">支持矩阵与入口</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+
+本地或服务器部署、可选穿透和部署前归零按当前路线逐页配置。看到 `← 回到上一页配置` 时可立即返回。MacOS 联合调试在切换上游选项后重新核对接入配置。反部署阶段，清理配置、最终确认和可选归零按实际提示用 `←` 返回，重新选择后须再次确认。
 
 | 平台 | 运行环境 | 本轮验证 |
 | --- | --- | --- |
@@ -36,22 +40,22 @@ MacOS 正常入口在确认后手输或拖入独立 JobsIM 项目根目录。路
 
 **<span id="deployment-shortcuts">快捷入口与规范实现</span>**
 
-从对应系统文件夹直接双击标有“快捷入口”的文件。下表路径以各自系统文件夹为基准；快捷入口只调用包内唯一部署实现，复用自述、确认和部署流程，不另存一套逻辑。命令行仍可直接运行规范实现。
+从对应系统文件夹直接双击标有“快捷入口”的文件。下表路径以各自系统文件夹为基准；快捷入口只调用包内唯一部署实现，复用自述、确认和部署流程，不另存一套逻辑。命令行仍可直接运行规范实现。部署和反部署的脚本名与包名相同，方括号内写所在系统目录的全名。
 
-MacOS 双项目调试和各系统的「本地部署」默认提供回环 HTTPS。手机和部署主机同一 Wi-Fi 时，选择真机模式并确认本机私网地址，按终端实际输出打开手机用户端或配置 Flutter。自动公网穿透及服务器／线上反向代理都使用通过证书校验的 HTTPS 源站。[MacOS 双项目操作](./MacOS/README.md#jobsim-deployment-modes) · [本地调试证书](#debug-https)
+MacOS／Windows 联合调试的「本地调试访问方式」与 JobsIM 一致，默认「局域网 IP（同网真机，默认）」，也可选「局域网 IP ＋ 临时 HTTPS 域名（Cloudflare Tunnel）」。两项都确认本机同网私有 IPv4 和端口，电脑浏览器和同网手机各用终端标明的入口。公网通过 HTTPS 校验后和局域网地址一起显示，超时复检失败后可继续等待、重新穿透或退回局域网。单项目「本地部署」仍可选仅本机／模拟器的回环 HTTPS。 [MacOS 双项目操作](./MacOS/README.md#jobsim-deployment-modes) · [Windows 双项目操作](./Windows/README.md#jobsim-deployment-modes) · [本地调试证书](#debug-https)
 
 编译版本解析器、后端及本轮需要的二维码工具时，终端会显示阶段、已用时间和结束结果。失败看本轮日志，按 Ctrl+C 停止本轮构建和部署。
 
-| 系统文件夹 | 双击快捷入口 | 唯一部署实现 |
-| --- | --- | --- |
-| `MacOS/` | [【MacOS】双击部署（快捷入口）.command](./MacOS/【MacOS】双击部署（快捷入口）.command) | [【MacOS】部署.command/【MacOS】部署.command](./MacOS/【MacOS】部署.command/【MacOS】部署.command) |
-| `Windows/` | [【Windows】双击部署（快捷入口）.cmd](./Windows/【Windows】双击部署（快捷入口）.cmd) | [【Windows】部署.ps1/【Windows】部署.ps1](./Windows/【Windows】部署.ps1/【Windows】部署.ps1) |
-| `Ubuntu/` | [双击部署（快捷入口）.desktop](./Ubuntu/双击部署（快捷入口）.desktop) | [【Linux】部署.sh/【Linux】部署.sh](./Ubuntu/【Linux】部署.sh/【Linux】部署.sh) |
-| `Debian/` | [双击部署（快捷入口）.desktop](./Debian/双击部署（快捷入口）.desktop) | [【Linux】部署.sh/【Linux】部署.sh](./Debian/【Linux】部署.sh/【Linux】部署.sh) |
-| `RockyLinux/` | [双击部署（快捷入口）.desktop](./RockyLinux/双击部署（快捷入口）.desktop) | [【Linux】部署.sh/【Linux】部署.sh](./RockyLinux/【Linux】部署.sh/【Linux】部署.sh) |
-| `AlibabaCloudLinux/` | [双击部署（快捷入口）.desktop](./AlibabaCloudLinux/双击部署（快捷入口）.desktop) | [【Linux】部署.sh/【Linux】部署.sh](./AlibabaCloudLinux/【Linux】部署.sh/【Linux】部署.sh) |
-| `Alpine/` | [双击部署（快捷入口）.desktop](./Alpine/双击部署（快捷入口）.desktop) | [【Linux】部署.sh/【Linux】部署.sh](./Alpine/【Linux】部署.sh/【Linux】部署.sh) |
-| `FreeBSD/` | [双击部署（快捷入口）.desktop](./FreeBSD/双击部署（快捷入口）.desktop) | [【FreeBSD】部署.sh/【FreeBSD】部署.sh](./FreeBSD/【FreeBSD】部署.sh/【FreeBSD】部署.sh) |
+| 系统文件夹 | 双击快捷入口 | 唯一部署实现 | 脚本包流程图 |
+| --- | --- | --- | --- |
+| `MacOS/` | [【MacOS】双击部署（快捷入口）.command](./MacOS/【MacOS】双击部署（快捷入口）.command) | [【MacOS】部署.command/【MacOS】部署.command](./MacOS/【MacOS】部署.command/【MacOS】部署.command) | [部署](./MacOS/【MacOS】部署.command/README.md#deployment-flow) · [反部署](./MacOS/【MacOS】反部署.command/README.md#undeployment-flow) |
+| `Windows/` | [【Windows】双击部署（快捷入口）.cmd](./Windows/【Windows】双击部署（快捷入口）.cmd) | [【Windows】部署.ps1/【Windows】部署.ps1](./Windows/【Windows】部署.ps1/【Windows】部署.ps1) | [部署](./Windows/【Windows】部署.ps1/README.md#deployment-flow) · [反部署](./Windows/【Windows】反部署.ps1/README.md#undeployment-flow) · [CMD 转发](./Windows/【Windows】部署.cmd/README.md#deployment-flow) |
+| `Ubuntu/` | [双击部署（快捷入口）.desktop](./Ubuntu/双击部署（快捷入口）.desktop) | [【Ubuntu】部署.sh/【Ubuntu】部署.sh](./Ubuntu/【Ubuntu】部署.sh/【Ubuntu】部署.sh) | [部署](./Ubuntu/【Ubuntu】部署.sh/README.md#deployment-flow) · [反部署](./Ubuntu/【Ubuntu】反部署.sh/README.md#undeployment-flow) |
+| `Debian/` | [双击部署（快捷入口）.desktop](./Debian/双击部署（快捷入口）.desktop) | [【Debian】部署.sh/【Debian】部署.sh](./Debian/【Debian】部署.sh/【Debian】部署.sh) | [部署](./Debian/【Debian】部署.sh/README.md#deployment-flow) · [反部署](./Debian/【Debian】反部署.sh/README.md#undeployment-flow) |
+| `RockyLinux/` | [双击部署（快捷入口）.desktop](./RockyLinux/双击部署（快捷入口）.desktop) | [【RockyLinux】部署.sh/【RockyLinux】部署.sh](./RockyLinux/【RockyLinux】部署.sh/【RockyLinux】部署.sh) | [部署](./RockyLinux/【RockyLinux】部署.sh/README.md#deployment-flow) · [反部署](./RockyLinux/【RockyLinux】反部署.sh/README.md#undeployment-flow) |
+| `AlibabaCloudLinux/` | [双击部署（快捷入口）.desktop](./AlibabaCloudLinux/双击部署（快捷入口）.desktop) | [【AlibabaCloudLinux】部署.sh/【AlibabaCloudLinux】部署.sh](./AlibabaCloudLinux/【AlibabaCloudLinux】部署.sh/【AlibabaCloudLinux】部署.sh) | [部署](./AlibabaCloudLinux/【AlibabaCloudLinux】部署.sh/README.md#deployment-flow) · [反部署](./AlibabaCloudLinux/【AlibabaCloudLinux】反部署.sh/README.md#undeployment-flow) |
+| `Alpine/` | [双击部署（快捷入口）.desktop](./Alpine/双击部署（快捷入口）.desktop) | [【Alpine】部署.sh/【Alpine】部署.sh](./Alpine/【Alpine】部署.sh/【Alpine】部署.sh) | [部署](./Alpine/【Alpine】部署.sh/README.md#deployment-flow) · [反部署](./Alpine/【Alpine】反部署.sh/README.md#undeployment-flow) |
+| `FreeBSD/` | [双击部署（快捷入口）.desktop](./FreeBSD/双击部署（快捷入口）.desktop) | [【FreeBSD】部署.sh/【FreeBSD】部署.sh](./FreeBSD/【FreeBSD】部署.sh/【FreeBSD】部署.sh) | [部署](./FreeBSD/【FreeBSD】部署.sh/README.md#deployment-flow) · [反部署](./FreeBSD/【FreeBSD】反部署.sh/README.md#undeployment-flow) |
 
 MacOS 与 Windows 快捷文件保留参数及退出码。Windows 快捷 CMD 直接调用 PowerShell 实现，包内 CMD 也调用同一实现；请保留现有两个脚本包。Windows 和桌面快捷入口从自身目录定位并校验唯一同名脚本包，缺失或多候选即停止，不复制部署逻辑。Linux／FreeBSD 的 `.desktop` 需要图形桌面、终端模拟器及文件管理器允许启动；Alpine 与 FreeBSD 使用系统 sh，其它 Linux 使用 bash。桌面入口要求文件管理器传入本地绝对路径，收到 `file://` 等 URI 或相对路径时停止；此时从本地文件夹启动或改用终端规范脚本。信任或允许启动由操作者在本机界面确认，脚本不默认修改信任设置或安装图形环境；无桌面服务器仍通过 SSH 运行规范脚本。
 
@@ -84,7 +88,7 @@ MacOS 与 Windows 快捷文件保留参数及退出码。Windows 快捷 CMD 直�
 
 ## 当前商城页面与Demo模式
 
-本地部署＋内网穿透固定使用 `DEMO_MODE=1`、`PAYMENT_MODE=mock`。登录页会展示并允许复制当前配置的管理员、客户实际测试账号密码，支付按模拟成功处理；请为此模式使用专用演示账户与合成数据。服务器部署显式设 `DEMO_MODE=0`，覆盖继承的Demo开关，接口不返回密码；支付沿用显式进程配置，未设置时由后端默认mock。这两个开关不写入 `.runtime/config.env`，终端日志不打印密码；Windows退出时还原调用进程原有环境。
+单项目公网 Tunnel 使用本轮独立演示数据、临时客户账号及模拟支付。仅供合成资料调试。登录页可复制演示账号。联合调试使用本轮隔离学术数据和独立 JobsIM，并延续学术服务的模拟人工核款流程。服务器部署显式设 `DEMO_MODE=0`，覆盖继承的 Demo 开关。支付沿用显式进程配置，未设置时由后端默认 mock。这两个开关不写入 `.runtime/config.env`。Windows 退出时还原调用进程原有环境。
 
 入口按各自 `index.html` 是否存在，分别优先选用 `代码/项目代码/前端/PC端/Web` 的标准响应式买方商城与 `代码/项目代码/前端/后台管理端/Flutter/Dist/ShopAdmin`。买方网页已随源码交付，支持手机竖屏，无需Flutter构建；管理后台仍需保留已构建目录。独立后端分发未携带对应目录时，分别回退到 `代码/项目代码/后端/后端代码/client-web`、`admin-web` 随包页面。启动日志显示最终目录，不自动构建Flutter、不复制或覆盖静态目录及运行数据。路径从脚本自身位置解析，改名、中文空格和工程外启动不影响选择。
 
@@ -92,11 +96,17 @@ MacOS 与 Windows 快捷文件保留参数及退出码。Windows 快捷 CMD 直�
 
 ### 2.1、<span id="debug-https">本地调试 HTTPS 与证书信任</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-启动后终端显示实际 HTTPS 地址和公开 `root-ca.cer`。首次使用时核对证书指纹，再按使用者授权导入当前用户或当前浏览器的信任库。MacOS 使用登录钥匙串的 SSL 信任，Windows 使用 `certmgr.msc` 中当前用户的受信任根证书存储，Linux／FreeBSD 在所用浏览器的证书管理器导入。在 iPhone 上安装公开证书后，到「设置 → 通用 → 关于本机 → 证书信任设置」启用信任。证书信任记录由使用者在对应存储按指纹移除。[Apple 钥匙串](https://support.apple.com/guide/keychain-access/change-the-trust-settings-of-a-certificate-kyca11871/mac) · [Windows 证书存储](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/inspect-certificates-manage-certificate-stores) · [Chromium 证书管理](https://chromium.googlesource.com/chromium/src/+/master/docs/linux/cert_management.md) · [iPhone 根证书信任](https://support.apple.com/en-us/102390)
+调试时选 Cloudflare Tunnel 并确认公开，浏览器可直接使用通过公信链探测的 HTTPS 地址。直接访问本机或局域网时，终端显示实际 HTTPS 地址和公开 `root-ca.cer`。首次使用时核对证书指纹，再按使用者授权导入当前用户或当前浏览器的信任库。MacOS 使用登录钥匙串的 SSL 信任，Windows 使用 `certmgr.msc` 中当前用户的受信任根证书存储，Linux／FreeBSD 在所用浏览器的证书管理器导入。在 iPhone 上安装公开证书后，到「设置 → 通用 → 关于本机 → 证书信任设置」启用信任。证书信任记录由使用者在对应存储按指纹移除。[Apple 钥匙串](https://support.apple.com/guide/keychain-access/change-the-trust-settings-of-a-certificate-kyca11871/mac) · [Windows 证书存储](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/inspect-certificates-manage-certificate-stores) · [Chromium 证书管理](https://chromium.googlesource.com/chromium/src/+/master/docs/linux/cert_management.md) · [iPhone 根证书信任](https://support.apple.com/en-us/102390)
 
 各平台单项目本地部署与 MacOS 双项目调试均使用学术后端 `.runtime/local-https-ca/` 保存学术部署的 CA，在有效期内复用。每轮签发适用于本次回环或已选私有 IP 的服务证书，命令行健康检查使用打印路径同目录的 `root-ca.pem`。联合调试另由 JobsIM 独立签发证书，供学术后端验证该轮 JobsIM 服务。
 
-<span id="deployment-browser-access">**部署访问入口。**</span>部署成功后，终端分别显示买方 Web `/client/` 和已随包发布的管理后台 `/admin/`。有图形桌面的交互终端会显示 `fzf`。可用方向键和回车打开买方网页、管理后台或两者，也可按 Esc 跳过，默认不打开。无桌面、SSH 或重定向时可直接复制地址。若缺少完整的 Flutter 管理端 Web 成品，终端提示准备成品，管理端网址和菜单项不会出现。[管理后台打包说明](../代码/项目代码/前端/后台管理端/Flutter/README.md)
+<span id="deployment-browser-access">**部署访问入口。**</span>部署健康检查通过后，终端分别显示买方 Web `/client/` 和已构建的管理后台 `/admin/`。MacOS 的本地二维码页链接直接显示中文路径，空格等特殊字符保留 URL 转义。在 Apple 终端按住 ⌘ 双击打开。有图形桌面的交互终端提供 `fzf` 运行菜单。可打开用户端、管理端或两端，也可选择「返回部署结果」。按 Esc 或 ← 返回结果并让服务继续运行，回车重新打开菜单。按 `Ctrl+C`、选择「停止本轮服务」或关闭运行终端可结束本轮。缺少管理端成品时提示准备成品。无桌面、SSH 或重定向时可复制已显示的地址。其他系统可打开页面或按 Esc 跳过。 [管理后台打包说明](../代码/项目代码/前端/后台管理端/Flutter/README.md)
+
+同网调试时，电脑浏览器选择「本机浏览器」下的两条链接。以本轮端口 `8180` 为例，用户端为 `https://127.0.0.1:8180/client/`，管理端为 `https://127.0.0.1:8180/admin/`。两者使用单独的回环证书，与局域网共用同一后端。浏览器若只信任项目 CA 的回环地址，直接打开私网 IP 可能出现 `NET::ERR_CERT_INVALID`。手机请用同网 IP 和对应二维码，在手机上独立核对并信任公开 CA。
+
+临时公网通过验证后，运行菜单与二维码优先使用公网地址。联合调试退回局域网时，运行菜单使用本机回环地址，两端二维码使用同网地址。单项目穿透回退后保留本机 HTTPS。
+
+MacOS 联合调试就绪后自动显示本轮付款人 `customer` 和协调人员 `admin` 的账号密码。有当前用户独占的 `0600` 本轮部署日志时，凭据同时记入该日志。局域网模式生成随机 6 位十六进制密码，选择临时公网模式时生成随机 16 位十六进制密码。通过运行菜单打开管理端，可用绑定本轮已验证 HTTPS 源的一次性票据预填账号和密码，票据 5 分钟后失效。管理员仍在登录页正常提交。直接使用通用地址或二维码可进入常规登录页。
 
 项目官网按需交付。本项目当前省略官网，因此部署成功后通过菜单按需打开买方 Web 和管理后台。
 
@@ -106,11 +116,11 @@ MacOS 与 Windows 快捷文件保留参数及退出码。Windows 快捷 CMD 直�
 
 - 首次自述回车继续；其它字符取消。没有可交互输入会停止，不把EOF当确认。
 
-- 先复用健康工具或静态锁完成Bootstrap；模式确认后每次查询Go官方stable及fzf官方latest，本地模式另查cloudflared。达到最新正式版本且健康才复用，否则把目标原生资产校验后放项目外版本缓存；显式旧工具路径不符合要求时停止，不覆盖全局安装。
+- 先复用健康工具或静态锁完成 Bootstrap，模式确认后查询 Go 和 fzf 的官方稳定版。确认 Tunnel 后核对 cloudflared，缺失则安装，有新版则尝试升级，更新失败时复检已有可用工具。目标原生资产校验后放项目外版本缓存，保留全局安装与显式工具路径的原文件。
 
 - 缺curl/tar/摘要工具时，Linux/FreeBSD使用本机已配置软件源安装必需包，需要管理员权限与交互确认；已有健康工具复用。MacOS缺系统工具时停止并给修复说明，不盲装包管理器。
 
-- 设置监听地址、两组不同的账户密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。数据库连接串可选，空为单实例文件模式。配置写 `../代码/项目代码/后端/后端代码/.runtime/config.env`，POSIX权限0600、Windows限制当前账户读取。日志不输出密码。该文件为数据，不会当脚本执行；未知配置键会拒绝。
+- 设置监听地址、两组不同的账户密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。持久部署需要独立 PostgreSQL 19.x 数据库连接串。配置写 `../代码/项目代码/后端/后端代码/.runtime/config.env`，POSIX权限0600、Windows限制当前账户读取。日志不输出密码。该文件为数据，不会当脚本执行；未知配置键会拒绝。
 
 - 构建到临时二进制，成功后替换程序。前台启动、显示日志路径，按 `Ctrl+C` 停止。再次运行保留配置与数据，不清理业务目录。
 
@@ -146,7 +156,7 @@ shop.example.com {
 注册邮箱可留空。用户填写邮箱时，默认须用收到的验证码确认。已绑定邮箱的账户可以通过该邮箱找回密码。
 
 1. 准备支持 SMTP 的发件服务，取得服务器主机、授权发件地址和该服务要求的凭据。部署主机需能连接 SMTP 出站端口并信任服务证书。
-2. 在后端私有 `../代码/项目代码/后端/后端代码/.runtime/config.env` 填入以下键值，再重新启动对应系统的部署入口。首次部署生成的文件中已有注释模板，已有配置可以直接追加这些键。配置文件每行写 `键=值`，值原样读取，无需加引号。也可从启动进程提供同名环境变量。同名配置文件值优先。请保留配置文件原有访问权限。
+2. 在后端私有 `../代码/项目代码/后端/后端代码/.runtime/config.env` 填入以下键值，再重新启动对应系统的部署入口。首次部署生成的文件中已有注释模板，已有配置可以直接追加这些键。配置文件每行写 `键=值`，值原样读取，无需加引号。也可从启动进程提供同名环境变量。同名配置文件值优先。请保留文件原有私密权限。再次部署会校验和备份这份已登记的配置，再使用其中的新值。 [配置与恢复协议](#lifecycle-protocol)
 
    ```dotenv
    SMTP_HOST=smtp.example.com
@@ -169,8 +179,8 @@ shop.example.com {
 
 ```shell
 zsh './MacOS/【MacOS】部署.command/【MacOS】部署.command' --check
-bash './Ubuntu/【Linux】部署.sh/【Linux】部署.sh' --check
-sh './Alpine/【Linux】部署.sh/【Linux】部署.sh' --check
+bash './Ubuntu/【Ubuntu】部署.sh/【Ubuntu】部署.sh' --check
+sh './Alpine/【Alpine】部署.sh/【Alpine】部署.sh' --check
 sh './FreeBSD/【FreeBSD】部署.sh/【FreeBSD】部署.sh' --check
 ```
 
@@ -185,15 +195,28 @@ powershell.exe -NoProfile -File .\Windows\【Windows】部署.ps1\【Windows】�
 
 ## 四、<span id="section-4">数据、迁移和常驻</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-- 文件模式的资料、附件、审计、幂等收据与待发送通知在 `data/state.json` 的同一原子快照中。单进程锁拒绝多个文件实例共享目录。
-- [**PostgreSQL**](https://www.postgresql.org/)选项使用数据库内 `academic_runtime_state` JSONB事务聚合；脚本不会安装或创建数据库账户，填写连接串前应备好独立数据库。当前数据库结构与商城聚合模型见[数据库设计](../需求/数据库设计/数据库设计.md)；运行时按聚合状态事务保存商品、轮播、订单及幂等收据。
-- 两种存储没有自动互转。修改 `DATABASE_URL` 是切换数据源，不能当作数据迁移。需要先导出/转换/对账并完成恢复测试。
-- 备份前正常停止服务。保存整个data目录与有效配置；不要只备份程序。还原前保留旧数据副本，确认密码与数据库目标匹配。
+<span id="postgres19-cutover">**PostgreSQL 19 切换说明**</span>
+
+1、准备独立的 [**PostgreSQL**](https://www.postgresql.org/) 19.x 数据库及专用账号。账号要能在本项目模式中建表、读写业务表。数据库的安装、主版本迁移、账号和证书由运维准备。后端每次启动读取实际服务器版本，仅在库连接和 PostgreSQL 19.x 校验通过后继续。域名或非回环 IP 的连接及备用地址均需设 `sslmode=verify-full`，配置受信任的 CA 并使用与证书匹配的主机名。Unix Socket 和回环 IP 可直接连接。
+
+2、从旧文件存储切换前，正常停止使用 `data/state.json` 的后端，私有备份整个 `data/` 和 `.runtime/config.env`。如果旧实例已使用外部 [**PostgreSQL**](https://www.postgresql.org/)，先把包含业务快照的整库迁移并验证至 19.x，再改应用连接串。首次部署按提示隐藏输入连接串。已存在配置时，在该文件的 `DATABASE_URL` 填入目标并保留文件原有私密权限。运行部署时跳过数据库归零，部署校验并备份已登记配置的内容修改。 [配置与恢复协议](#lifecycle-protocol)
+
+3、后端核验连接及旧快照、独占旧数据目录，并在同一数据库事务内写入 `academic_runtime_state` 和切换登记。源 `data/state.json` 保持原样。若数据库已有不同的业务快照，则保留两边并停止。出现中断时保留 `data/.postgres-cutover.json`，使用同一连接重试。后续启动依据该私有凭据核对数据库身份，避免接错空库或重新覆盖线上新数据。切换后应用备份应同时保管数据库、切换凭据和有效配置。切回旧文件会丢失切换之后的业务写入，需要先按数据库备份方案回滚及对账。
+
+持久部署也可使用已构建后端先完成切换，再由正常部署入口启动服务。将 `DATA_DIR` 设为已备份的业务数据绝对目录，在当前进程安全提供 `DATABASE_URL` 后执行 `.runtime/bin/server -migrate-postgres-deployment`。该命令只验证、迁移并登记数据库，不启动 HTTPS 服务。切换后同步核对私有 `.runtime/config.env` 的连接配置。
+
+4、联合调试与公开临时 Demo 默认使用已登记的本机学术 PostgreSQL 19 库，部署时无需输入调试连接串。后端读取学术平台私有配置和已提交切换凭据，核对数字回环地址、端口、库名及库内登记后才创建调试数据。MacOS 遇到连接被拒绝时，可按归属及生效设置核验并启动原有集群，再重新连接。缺少有效登记、本机配置或权限时，部署会显示诊断。需要使用学术专用调试库时，可事先设置 `ACADEMIC_DEBUG_DATABASE_URL`。
+
+无论使用哪个学术库，数据库账号须有 `CREATE` 权限。每轮创建独立的 `academic_debug_*` 数据库模式，只写本轮合成数据。后端日志记录模式名，停止后按日志核对该模式以清理。JobsIM 宿主实例使用自己的数据库和运行目录。
+
+MacOS 隔离 PostgreSQL 19.0 已验证迁移、原文件不变、重启保持新写入、目标数据冲突拒绝、调试模式隔离、业务事务和备份归零。本机实例已把原文件快照完整迁入本机 PostgreSQL 19.0 专库并切换私有配置，应用后端仍保持停止。其它实例按各自数据库和备份执行。当前数据库结构与聚合模型见[数据库设计](../需求/数据库设计/数据库设计.md)。
 - 当前入口以前台运行便于新手发现错误，关闭窗口就会停止。需要服务器重启后自动运行时，由运维将 `.runtime/bin/server` 接入 systemd、launchd 或Windows任务计划，使用同一工作目录和环境；未在脚本内静默创建系统常驻项。
 
 ### 4.1、<span id="database-reset">数据库数据归零</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-在独立调试部署使用，先正常停止学术服务后端。脚本读取当前工程的 `.runtime/config.env` 并显示实际数据位置。持久型本地与线上部署共用这套配置路径，运行前要核对目标确实是调试数据。归零成功后可直接重启原部署。MacOS 和 Windows 可以双击入口，Linux 与 FreeBSD 在交互终端运行。
+在独立调试部署使用。MacOS 和 Windows 可以双击入口，Linux 与 FreeBSD 在交互终端运行。独立入口先显示将停止当前工程的受管学术会话，直接按回车确认。脚本核对会话归属及进程身份，发现正在运行的受管会话时自动停止并等其退出，然后在操作锁保护下读入 `.runtime/config.env` 并显示实际数据目标。无法核实归属或确认退出时停止流程。停机可能同时结束该会话管理的隧道和伴随服务。外部 [**PostgreSQL**](https://www.postgresql.org/) 独立于学术服务会话，归零期间须可连接。持久型本地与线上部署共用这套配置路径，请在归零菜单中核对目标确实是调试数据。归零成功后可直接重启原部署。
+
+MacOS 在已确认停机并进入归零流程后，如果已配置的 PostgreSQL 连接被拒绝，且已提交的切换凭据与数字回环地址、端口和业务库完全匹配，归零入口可恢复当前用户 `~/Library/Application Support/JobsSoftwareProjects/PG19` 的原集群。先检查集群、PostgreSQL 19 工具的归属及生效配置，确认停止后由 `pg_ctl` 等待启动。重新连接并核验业务库登记后才显示归零菜单。启动的数据库独立运行，退出归零菜单或关闭学术终端后仍可用。远程库、未知实例、处于备库、恢复或备份状态的集群、认证错误和缺少已提交凭据时按诊断处理。独立归零、部署前归零与反部署归零共用该恢复路径，MacOS 使用已登记的学术库启动调试时也按相同规则核验并恢复。本机正式部署沿用正常连接检查。
 
 | 系统 | 归零脚本 |
 | --- | --- |
@@ -208,9 +231,9 @@ powershell.exe -NoProfile -File .\Windows\【Windows】部署.ps1\【Windows】�
 
 - 交互使用已有 `fzf`，可通过 `FZF_BIN` 指定，支持复用 PATH 或校验通过的本项目部署缓存。使用 ↑／↓ 选择、回车确认、Esc 取消，子菜单按 ← 返回。缺少选择器或版本不兼容时停止。先静态检查部署程序内的归零能力标记，符合时直接复用。旧版使用本地 Go SDK 离线构建，终端显示准备阶段、编译耗时和结果。模块下载缓存副本、编译缓存和锁文件副本均放在本轮临时目录。
 - 核对实际目标后，回车选择默认的「备份后归零」，再回车选系统桌面。也可选其他已有目录后手输或拖入。无桌面时只提供其他有效位置的选择。每次备份写到独立的 `AcademicServices-backup-日期-随机后缀`，同步到磁盘并读回比对，校验成功才归零。
-- 选「不备份直接归零」后须输入原样大写 `YES`。确认不匹配时通过 fzf 选择重试、返回或取消。归零后恢复默认服务、商品和轮播，保留部署配置及内置管理账号原有凭据。
-- 部署和反部署复用同一归零入口。部署前直接回车跳过，输入任意内容后回车进入归零；没有可用的旧业务数据时继续正常部署。反部署时直接回车进入归零，输入任意内容后回车跳过并保留数据。反部署先完成自身授权、停止登记进程并取得操作锁，再按选择处理数据及恢复资源。归零成功或主动跳过会回到主流程，归零失败或取消停止后续操作。非交互检查和计划保持只读。
-- 文件模式以部署的 `data/state.json` 为目标，采用原有文件锁及原子替换。PostgreSQL 模式只替换当前库中 `academic_runtime_state` 的 `id=1` 业务快照，保留数据库结构、迁移和其它数据。请先断开当前业务库其它客户端。MacOS 联合调试临时实例的数据由各自调试流程管理。
+- 选「不备份直接归零」后须输入原样大写 `YES`。支持着色的交互终端用红色加粗显示确认提示，`NO_COLOR`、纯文本模式和重定向时显示原文。确认不匹配时通过 fzf 选择重试、返回或取消。归零后恢复默认服务、商品和轮播，保留部署配置及内置管理账号原有凭据。
+- 部署和反部署复用同一归零入口。部署前直接回车跳过，输入任意内容后回车选择归零。出现停机提示后，直接按回车确认，由部署流程接管并停止登记的旧会话。没有可用的旧业务数据时继续正常部署。反部署在既有执行确认前显示停机动作，完成授权后停止登记进程，再按选择处理数据和恢复资源。反部署的归零选择直接回车进入，输入任意内容后回车跳过并保留数据。停机确认后，数据备份和归零仍在菜单中单独选择，直接归零须输入 `YES`。归零成功或主动跳过后回到主流程，失败或取消时停止后续操作。非交互检查和计划保持只读。
+- 文件模式以部署的 `data/state.json` 为目标，采用原有文件锁及原子替换。PostgreSQL 模式在展示菜单前核对本机已提交的切换凭据与目标库登记，并在持有事务锁时复核后才备份和替换 `academic_runtime_state` 的 `id=1` 业务快照。数据库结构、迁移和其它数据保留。请先断开当前业务库其它客户端。MacOS 联合调试临时实例的数据由各自调试流程管理。
 - 恢复前确认备份内 `manifest.txt` 的目标并核对 `SHA256SUMS`。文件模式先停后端、保留现状副本，再用备份 `state.json` 恢复源文件并保持私有权限。PostgreSQL 可在同一专用库用 psql 启动事务，以 `\copy` 将备份 `postgres-state.csv` 读入单列 `payload jsonb` 临时表，确认恰好一行且 JSON 的 `schema` 为 2，再更新清单记录表中 `id=1 AND schema_version=2` 的 `payload`，核对恰好更新一行后提交。两种备份都包含私有业务数据，连接配置继续由原部署保管。
 
 ### 4.2、<span id="undeployment">成对反部署入口</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
@@ -230,7 +253,7 @@ powershell.exe -NoProfile -File .\Windows\【Windows】部署.ps1\【Windows】�
 
 - 部署在首次写入前记录原点、原件及资源摘要；运行资料共用一个后端目录，因此各平台通过共用归属门禁阻止相互接管。MacOS、Linux、FreeBSD和Windows的部署／反部署脚本各自内嵌本平台生命周期函数，状态协议及原点兼容规则保持一致。随项目复制时必须一并保留整个 `部署/`。
 - 阅读自述后按回车，再按[共用归零流程](#database-reset)选择执行或跳过。反部署危险菜单默认取消。选中继续后，MacOS 直接按回车复核授权，其它 POSIX 系统按空格后回车，Windows 按空格。选择器由已有工具提供。
-- 只停止记录中身份匹配的本次进程，只恢复本次覆盖且后态仍匹配的资源。原有、共享、归属不明或后续改动的资源保留并列明未完成项。旧部署没有原点清单时停止。当前数据检查点用于资源恢复重试，避免重复备份或归零。
+- 只停止记录中身份匹配的本次进程，只恢复本次覆盖且后态仍匹配的资源。已归档的手工配置修改保持在 `.runtime/config.env`。原有、共享、归属不明或后续改动的资源保留并列明未完成项。旧部署没有原点清单时停止。当前数据检查点用于资源恢复重试，避免重复备份或归零。
 - 外部 PostgreSQL 依据已配置的专用业务库，由归零流程按单行业务快照进行备份或归零。跳过时保留业务数据。手动注册的常驻服务、独立隧道、反向代理、DNS及证书由各自管理入口撤回，共享系统软件包按原点规则处理。
 - `--check`／`--plan`（Windows为 `-Check`／`-Plan`）只读。语法、隔离夹具与目标机器原生双击、真实数据库反部署分别验收；未使用用户真实环境进行删除测试。
 
@@ -238,13 +261,17 @@ powershell.exe -NoProfile -File .\Windows\【Windows】部署.ps1\【Windows】�
 
 MacOS、Linux 和 FreeBSD 再次部署使用固定格式核验进程启动时间与完整命令行，终端语言、时区和列宽变化仍能识别同一会话。MacOS 旧相对路径启动的实例还须匹配工程目录和原会话登记。PID 复用或归属不明时停止接管。
 
+这些系统在交接旧实例前选择部署模式。系统选择器不可用时，先尝试从已登记的项目外缓存定位 [**fzf**](https://github.com/junegunn/fzf)，校验路径及封存摘要后才使用。缓存无法核验或取消选择时保留旧实例。
+
 部署入口收到归零选择后立即确认，并提示接下来进行部署预检。扫描受管资源、保存原件、校验变更、封存工程内资源和项目外依赖缓存时，终端显示当前阶段、已用时间及已核对项数。再次部署的预检通过后提示准备打开归零菜单。归零菜单出现后再选择数据处理方式。跳过归零仍会进行资源预检与封存。
 
 支持着色的终端以绿色显示已通过的阶段。等待、取消和失败沿用各自状态提示，重定向和落盘日志保留纯文本。POSIX 资源清单分批读取权限与 SHA-256。进度输出到终端，日志就绪后同步记录。TSV 单独写入资源记录，沿用既有清单格式、归属和备份校验。
 
-MacOS、Linux 与 FreeBSD 入口再次部署时，先比较当前资源与上次封存的 `after.tsv`。普通 `.DS_Store` 文件的新增、修改或缺失可忽略。旧清单已登记的 `.runtime/bin/server`、`.runtime/bin/deployqr` 普通文件，以及 `.tools/gobuildcache` 内符合标准布局的编译缓存变化，先备份校验再继续构建。编译缓存仅接受根目录、两位十六进制子目录、`README`、`trim.txt` 及对应目录内的 64 位十六进制名称加 `-a`／`-d` 文件。旧模块缓存只兼容 `.tools/gomodcache/cache/download/` 下标准模块版本空 `.lock` 文件及其对应父目录的新增或缺失，并纳入同一校验备份。配置、SDK、模块内容、未知对象、符号链接及缓存目录或模块锁的权限变化仍会阻止部署。
+再次部署时，已登记且仍为普通文件的 `.runtime/config.env` 可接受 `DATABASE_URL`、SMTP 等手工内容修改。预检核对文件归属、路径和原有私密权限，并将修改后的配置保存到本平台的私有备份、校验后继续部署。最初的原点清单与原件保留作审计。反部署保留手工修改的配置，POSIX 入口会把保留配置列为未完全恢复。数据库归零仍按独立的目标校验和确认流程执行。
 
-变化的现存程序与缓存保存到 `../代码/项目代码/后端/后端代码/.deployment-state/posix/redeploy-backups/redeploy.XXXXXX/files/`，每轮使用独立私有目录；同目录保留 `previous-after.tsv`、`current.tsv`、`changes.tsv`、`missing.tsv`，校验摘要、权限及源文件后才写入 `verified`。缺失缓存仅记录旧清单行，不伪造备份；最初的 `before.tsv`、`originals/` 和历史备份保持不变。备份失败或源文件在备份时变化即停止，不能将未验证目录当作完整恢复包。
+MacOS、Linux 与 FreeBSD 入口再次部署时，先比较当前资源与上次封存的 `after.tsv`。普通 `.DS_Store` 文件的新增、修改或缺失可忽略。旧清单已登记的 `.runtime/bin/server`、`.runtime/bin/deployqr` 普通文件，以及 `.tools/gobuildcache` 内符合标准布局的编译缓存变化，先备份校验再继续构建。编译缓存仅接受根目录、两位十六进制子目录、`README`、`trim.txt` 及对应目录内的 64 位十六进制名称加 `-a`／`-d` 文件。旧模块缓存只兼容 `.tools/gomodcache/cache/download/` 下标准模块版本空 `.lock` 文件及其对应父目录的新增或缺失，并纳入同一校验备份。配置文件缺失或权限不符、SDK 或模块内容变化、未知对象、符号链接及缓存目录或模块锁的权限变化都会阻止部署。
+
+接受的现存配置、程序与缓存变化保存到 `../代码/项目代码/后端/后端代码/.deployment-state/posix/redeploy-backups/redeploy.XXXXXX/files/`。每轮使用独立私有目录，同目录保留 `previous-after.tsv`、`current.tsv`、`changes.tsv`、`missing.tsv`，校验摘要、权限及源文件后才写入 `verified`。缺失缓存仅记录旧清单行。最初的 `before.tsv`、`originals/` 和历史备份保持不变。备份失败或源文件在备份时变化即停止，只有带 `verified` 的目录可用作恢复包。
 
 MacOS 后端从 `代码/后端/后端代码` 迁入 `代码/项目代码/后端/后端代码` 后，若旧会话已退出但未完成封存，预检会用进程回执和旧清单核对该会话的日志与固定二维码文件。备份校验通过后把这些文件补记到 `after.tsv`，旧版清单和本次补记项分别保存在同一备份目录的 `previous-after.tsv` 和 `recovered.tsv`。本轮后续取消时，已经校验的补记仍可用于下一次部署。
 
@@ -315,16 +342,24 @@ Ubuntu、Debian、RockyLinux、AlibabaCloudLinux、Alpine 和 FreeBSD 的再次�
 | --- | --- | --- |
 | MacOS | `zsh './MacOS/【MacOS】部署.command/【MacOS】部署.command'` | [Mac原生cpolar、Darwin cloudflared](./MacOS/README.md#local-tunnel) |
 | Windows | `.\Windows\【Windows】部署.cmd\【Windows】部署.cmd` | [Windows安装包、GUI或PowerShell](./Windows/README.md#local-tunnel) |
-| Ubuntu | `bash './Ubuntu/【Linux】部署.sh/【Linux】部署.sh'` | [Linux原生包、apt辅助工具](./Ubuntu/README.md#local-tunnel) |
-| Debian | `bash './Debian/【Linux】部署.sh/【Linux】部署.sh'` | [Linux原生包、apt辅助工具](./Debian/README.md#local-tunnel) |
-| Rocky Linux | `bash './RockyLinux/【Linux】部署.sh/【Linux】部署.sh'` | [Linux原生包、dnf辅助工具](./RockyLinux/README.md#local-tunnel) |
-| Alibaba Cloud Linux | `bash './AlibabaCloudLinux/【Linux】部署.sh/【Linux】部署.sh'` | [Linux原生包、dnf辅助工具](./AlibabaCloudLinux/README.md#local-tunnel) |
-| Alpine | `sh './Alpine/【Linux】部署.sh/【Linux】部署.sh'` | [musl、仓库候选与独立二进制边界](./Alpine/README.md#local-tunnel) |
+| Ubuntu | `bash './Ubuntu/【Ubuntu】部署.sh/【Ubuntu】部署.sh'` | [Linux原生包、apt辅助工具](./Ubuntu/README.md#local-tunnel) |
+| Debian | `bash './Debian/【Debian】部署.sh/【Debian】部署.sh'` | [Linux原生包、apt辅助工具](./Debian/README.md#local-tunnel) |
+| Rocky Linux | `bash './RockyLinux/【RockyLinux】部署.sh/【RockyLinux】部署.sh'` | [Linux原生包、dnf辅助工具](./RockyLinux/README.md#local-tunnel) |
+| Alibaba Cloud Linux | `bash './AlibabaCloudLinux/【AlibabaCloudLinux】部署.sh/【AlibabaCloudLinux】部署.sh'` | [Linux原生包、dnf辅助工具](./AlibabaCloudLinux/README.md#local-tunnel) |
+| Alpine | `sh './Alpine/【Alpine】部署.sh/【Alpine】部署.sh'` | [musl、仓库候选与独立二进制边界](./Alpine/README.md#local-tunnel) |
 | FreeBSD | `sh './FreeBSD/【FreeBSD】部署.sh/【FreeBSD】部署.sh'` | [FreeBSD amd64 cpolar、Ports cloudflared](./FreeBSD/README.md#local-tunnel) |
 
-阅读脚本自述并回车后，选择「本地部署」→「临时公网穿透」才能启动隧道，随后独立确认公网范围。Esc、空结果和错误输出均停止。初始回车授权必要的引导工具准备，静态锁只用于 Bootstrap。模式确认后正常部署核对 Go／fzf，只有临时公网穿透另核对 cloudflared。合格工具可复用，新工具经校验后放在项目外版本缓存。各平台需要冷启动 Go 时从同一份 `deploy-tools.lock.tsv` 读取版本、官方归档和 SHA256，再按既有流程核对官方稳定版本及项目兼容下限。
+阅读脚本自述并回车后，MacOS／Windows 联合调试从「调试模式」选择「局域网 IP ＋ 临时 HTTPS 域名（Cloudflare Tunnel）」，先确认局域网地址，再确认公开。各系统单项目从「本地部署」选择「Cloudflare Tunnel（临时公网）」并确认公开。脚本每次核对官方稳定版与所需能力，缺少 cloudflared 时安装，有新版时尝试升级，按系统与架构校验下载后放在项目外受管缓存。FreeBSD 没有上游原生包时使用官方签名软件仓的当前 ABI 包。更新失败时复检原工具。
 
-“本地部署＋内网穿透”首次设置两组密码，确认本次公网发布后编译，进程按生产模式、回环 HTTPS 与同源策略运行。脚本检查端口后启动本轮后端，严格验证回环 HTTPS 且子进程存活才创建 Cloudflare Quick Tunnel。隧道客户端使用公开 CA 验证 HTTPS 源站，终端显示实际 `/client/` 与 `/admin/` 地址。无需 Cloudflare 账号、自有域名或先购买套餐。45 秒无随机地址即停止并回收，可仅为当前进程设置 `TUNNEL_START_TIMEOUT` 为 1 至 300 秒。
+单项目 Tunnel 的 Demo 每次运行建立独立演示数据，使用临时账号和模拟支付，保留原有文件库、数据库和公共服务配置。MacOS／Windows 联合调试沿用独立 JobsIM 与本轮隔离学术数据，只穿透学术服务。脚本用公开项目 CA 校验 HTTPS 源站，用系统信任探测实际 Tunnel 网址、健康接口、用户页和已有管理页，通过后再发布网址与二维码。浏览器访问 Tunnel 无需导入项目 CA。连接器按 [Cloudflare 运行参数](https://developers.cloudflare.com/tunnel/reference/run-parameters/#protocol) 使用 HTTP/2。
+
+每轮默认倒计时 60 秒。当前进程可用 `TUNNEL_START_TIMEOUT` 将每轮调整为 1 至 300 秒。收到域名后立即验证，提前通过即可使用。倒计时结束时重新读取当前域名并复检一次。若仍未通过，`fzf` 提供以下选择。
+
+- **继续等待** 保留当前连接器，开始下一轮倒计时。
+- **重新 Tunnel 穿透** 先回收本轮连接器，再申请新域名。学术后端、调试数据与 JobsIM 保持运行。
+- **退回局域网部署** 撤回公网入口，保留同网调试。单项目穿透仅监听回环，菜单对应显示「退回本机部署」。
+
+连接器已退出时只提供回退和重建。Esc 或左方向键回退，无法交互时也回退。按 Ctrl+C 停止整个会话。
 
 “服务器部署”：保留原监听/数据库配置，编译并前台运行后端，不启动隧道、不开放防火墙。部署方配置反向代理或固定域名入口时使用该模式，并按实际正式方案配置源站与 TLS。
 
@@ -332,7 +367,7 @@ Ubuntu、Debian、RockyLinux、AlibabaCloudLinux、Alpine 和 FreeBSD 的再次�
 
 可通过当前进程 `GO_BIN`、`FZF_BIN`、`CLOUDFLARED_BIN` 指向已验证的原生工具；正常部署仍比较本次官方最新稳定版本，显式旧路径不合要求时停止而不擅自覆盖。平台是否有当前正式资产以本次官方元数据为准；缺包返回unsupported，不下载另一架构或拿旧锁冒充最新。仅已安装原生工具达到该正式版本且健康时可继续；否则按平台说明另行准备后重试。Alpine仍检查musl执行兼容，不混装edge或glibc。
 
-首次配置时使用 `127.0.0.1:8080`，数据库连接串留空即为单实例文件模式；管理员与客户各设置不同的非默认密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。再次启动会复用 `../代码/项目代码/后端/后端代码/.runtime/config.env`，应先确认它的监听、账户与数据目标；不要为了重新输入密码删除现有数据或配置。默认文件模式不需要先安装 [**PostgreSQL**](https://www.postgresql.org/)。窗口保持运行，再开一个终端做健康检查。只有选择公网穿透才自动启动 Quick Tunnel。下面手动客户端段落用于替代路线与固定地址。
+首次配置时使用 `127.0.0.1:8080`，持久部署需要独立 PostgreSQL 19.x 数据库连接串；管理员与客户各设置不同的非默认密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。再次启动会复用 `../代码/项目代码/后端/后端代码/.runtime/config.env`，应先确认它的监听、账户与数据目标；不要为了重新输入密码删除现有数据或配置。外部数据库及旧数据切换见[PostgreSQL 19 切换说明](#postgres19-cutover)。窗口保持运行，再开一个终端做健康检查。只有选择公网穿透才自动启动 Quick Tunnel。下面手动客户端段落用于替代路线与固定地址。
 
 ```shell
 curl --fail --cacert '/本轮公开CA目录/root-ca.pem' 'https://127.0.0.1:8080/healthz'
@@ -375,7 +410,7 @@ curl.exe --fail --cacert 'C:\本轮公开CA目录\root-ca.pem' 'https://127.0.0.
 | `academic` | `https://127.0.0.1:8080` | 在学术服务部署的私有配置中先设置 `PUBLIC_BASE_URL` 为此隧道已分配的 HTTPS 入口。页面、`/api/v1/`、私有文件共用一个 HTTPS 主机名 |
 | `repair` | 按李林哲项目自己的部署说明 | 李林哲项目整站使用另一个 HTTPS 主机名；先在其项目中启动对应后端 |
 
-两个项目各自保留原数据目录、配置和账号。不能让文件模式实例共享一个 `state.json`，不能让 Mac 与 Windows 同时写同步盘中的同一份状态。默认Quick路线分别在两个项目选择本地模式，会得到两个不同随机HTTPS地址，各窗口只管理本次后端和隧道。选择 cpolar 手动路线时，先确定已分配的 HTTPS 入口，并写入学术服务的 `PUBLIC_BASE_URL`。启动对应的 cpolar 隧道和两项目的服务器模式，核对各自健康响应。只运行本项目时只启动 `academic`。
+两个项目各自保留原数据目录、配置和账号。学术服务的旧 `state.json` 与切换凭据须保留，跨主机切换前先核对独立数据库及角色。默认Quick路线分别在两个项目选择本地模式，会得到两个不同随机HTTPS地址，各窗口只管理本次后端和隧道。选择 cpolar 手动路线时，先确定已分配的 HTTPS 入口，并写入学术服务的 `PUBLIC_BASE_URL`。启动对应的 cpolar 隧道和两项目的服务器模式，核对各自健康响应。只运行本项目时只启动 `academic`。
 
 在工程目录之外的客户端私有目录新建 `cpolar-private.yml`。下例只有占位文本，必须把 `REPLACE_WITH_PRIVATE_TOKEN` 在本机编辑器中替换为本账户 Token；不要将真实值放入仓库、聊天、截图或命令历史。若用已有 cpolar 服务或 GUI 管理配置，先备份原文件并增量合并，保留其它隧道，不要用这个示例覆盖现有配置。
 
@@ -475,7 +510,7 @@ $quickConfig = Join-Path (Get-Location) ('quick-' + [guid]::NewGuid().ToString('
 
 - 睡眠、合盖、关机、宽带断开或系统重启都会影响访问。MacOS、Windows、Linux与FreeBSD分别按本平台说明保持当前展示会话唤醒；避免默认全局改电源策略。后台常驻只在前台验证成功后另行审阅，应用与隧道分别管理。 速度取决于主机宽带上行、隧道套餐及真实网络，低访问量也不能保证大附件快速传输。
 
-- 自动本地模式在本项目窗口按 `Ctrl+C`，脚本只回收本次创建的后端与隧道，不按进程名或端口杀其它服务；任一子进程先退出，也会停止另一进程。Shell先TERM宽限最多5秒，再强制结束本次仍存活的子进程；Windows只操作本次Process对象。手动模式停止时先关闭这两个公网隧道：前台进程按 `Ctrl+C`；GUI/服务模式只禁用对应两条隧道，不停止其它项目的共用服务。再从外部网络发一个新的健康请求，确认入口已不能到达本机；缓存页面仍显示不代表隧道仍在线。长期不用时，在提供商后台撤销对应路由/域名绑定；Token疑似泄露时在后台撤销并重新签发，不能只隐藏网址。
+- 自动本地模式在本项目窗口按 `Ctrl+C`，脚本只回收本次创建的后端与隧道，不按进程名或端口杀其它服务；后端退出会回收隧道。连接器先退出时保留健康的后端，可重新穿透或回退。Shell先TERM宽限最多5秒，再强制结束本次仍存活的子进程；Windows只操作本次Process对象。手动模式停止时先关闭这两个公网隧道：前台进程按 `Ctrl+C`；GUI/服务模式只禁用对应两条隧道，不停止其它项目的共用服务。再从外部网络发一个新的健康请求，确认入口已不能到达本机；缓存页面仍显示不代表隧道仍在线。长期不用时，在提供商后台撤销对应路由/域名绑定；Token疑似泄露时在后台撤销并重新签发，不能只隐藏网址。
 
 - 随后在后端窗口按 `Ctrl+C`，正常退出后备份整个 `../代码/项目代码/后端/后端代码/data/` 与有效部署配置。公网域名、隧道停用不会自动删除本地数据；卸载客户端也不等于后台路由已经撤销。密钥/Token与业务备份分开保管，恢复前保留当前数据副本，不用重装覆盖原文件。
 
@@ -485,7 +520,7 @@ $quickConfig = Join-Path (Get-Location) ('quick-' + [guid]::NewGuid().ToString('
 | --- | --- |
 | fzf取消/空选/报错 | 业务尚未启动；排查终端是否交互、工具版本能力和日志，再重新明确选择，不使用参数绕过菜单 |
 | 没有原生工具资产 | 查看平台/架构与受信仓候选，健康原生工具可按当前进程变量指定；不使用其它架构或修改系统源蒙混安装 |
-| 隧道地址45秒超时 | 查看cloudflared子日志、网络与官方Quick限制；可按本平台cpolar备选操作；失败已回收本次后端与隧道 |
+| 穿透超时且复检未通过 | 区分未收到域名和 HTTPS 校验失败。核对最后一次失败的路径、curl 退出码、HTTP 状态及连接器日志。按菜单继续等待、重新穿透或回退。 |
 | 502 / 无法连接本机 | 先看本机 `/healthz`，再核对隧道目标端口与所在主机；不要先开放防火墙或改监听为全网 |
 | 首页能开，提交被拒 | 检查公网 `Host` 是否被改成 localhost、浏览器 `Origin` 是否同源、实际 API 是否请求同一 HTTPS 主机 |
 | 页面显示演示样例 | 检查健康/API响应、前端实际服务地址和服务端日志；通过真实写入刷新重读判断是否连通 |
@@ -497,6 +532,8 @@ $quickConfig = Join-Path (Get-Location) ('quick-' + [guid]::NewGuid().ToString('
 本节按现有源码、部署入口与官方工具资料编写；不代表已经在本平台安装隧道、开通账号、实测公网读写或完成最低资源/并发验收。原有平台验证状态继续有效，真实资料与正式运营条件仍须按工程范围逐项验收。平台差异与共用说明见[本章平台入口](#local-tunnel-start)。
 
 ## 八、<span id="unit-code-maps">各实施单元代码地图</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+
+[部署流程阅读版](./部署流程阅读版.html)汇总各平台说明的八张流程图，可直接在浏览器打开。支持双指捏合或滚轮缩放、拖动查看和键盘操作。各平台 Markdown 流程图变更后，从项目根目录运行 `node 需求/阅读资源/同步部署流程图.mjs` 同步离线阅读版。
 
 - [MacOS 部署](MacOS/代码地图/README.md)
 - [Windows 部署](Windows/代码地图/README.md)
@@ -516,7 +553,9 @@ $quickConfig = Join-Path (Get-Location) ('quick-' + [guid]::NewGuid().ToString('
 
 POSIX 再次部署时分别报告项目外缓存的扫描和清单比对结果。比对失败时，终端给出 `cache-origin/after.tsv` 与 `cache-origin/current.tsv` 的位置，便于核对差异。
 
-后端和二维码业务模块只在当前模块路径范围内检查可用更新，单次30秒，使用完整临时mod／sum副本，不调用 `go get`／`tidy`。查询／超时退出3时明确检查未完成，再按已回归锁构建；路径、副本或源码不变性校验退出2时停止，取消继续传播。构建同样使用临时modfile、readonly及源mod／sum前后字节核对，不把部署变为业务库升级。Flutter、Python桌面、Pods、Gradle、Android／iOS／鸿蒙SDK不由后端部署安装或升级；只托管已有静态产物。
+后端和二维码业务模块在当前模块路径范围内限时检查可用更新，使用完整的临时 mod／sum 副本。MacOS 后端可在用户确认后按报告的精确版本试更，回归使用独立 Go 环境，有外置测试时先确认能够发现测试，通过后才写入源码 `go.mod` 与 `go.sum`。成功后再次检查可能出现候选版本新带入的间接依赖。二维码及其他平台的业务依赖保持只读报告。查询或候选失败时按原锁构建，路径、副本或源码不变性异常时停止，取消继续传播。构建同样使用临时 modfile 和 `-mod=readonly`，并核对源码锁。[MacOS 更新流程](./MacOS/README.md#latest-dependencies)
+
+Flutter、Python 桌面、Pods、Gradle、Android、iOS 和鸿蒙 SDK 由对应客户端工程管理。后端部署托管已有静态产物。
 
 官方元数据临时网络、限流和5xx错误按原生入口现有等待／取消机制重试获取；来源、结构、正式标签、摘要异常立即停止，不无限重试校验错误，也不把旧锁伪称最新。组件及SDK子树由本次原生入口监督回收，不重复执行业务部署。新流程的隔离测试与各系统原生部署验收分别记录。
 

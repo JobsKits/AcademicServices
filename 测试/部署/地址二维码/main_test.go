@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,14 +26,70 @@ func TestPlainAndNarrowTerminalsHaveNoANSI(t *testing.T) {
 	c, _ := parseCard("用户端|https://example.com/client/")
 	t.Setenv("NO_COLOR", "")
 	var b bytes.Buffer
-	terminalCard(&b, c, 200, true)
+	terminalCard(&b, c, 200, true, true)
 	if strings.Contains(b.String(), "\x1b") || !strings.Contains(b.String(), c.URL) {
 		t.Fatal("NO_COLOR presence must produce plain output")
 	}
 	b.Reset()
-	terminalCard(&b, c, 1, true)
+	terminalCard(&b, c, 1, true, false)
 	if strings.Contains(b.String(), "\x1b") {
 		t.Fatal("narrow terminal emitted a clipped QR")
+	}
+}
+
+func TestMacAccessCardsShowLinkToLocalPage(t *testing.T) {
+	for _, mode := range []struct {
+		name    string
+		noColor bool
+	}{{"color", false}, {"no color", true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			if mode.noColor {
+				t.Setenv("NO_COLOR", "")
+			} else if previous, set := os.LookupEnv("NO_COLOR"); set {
+				if err := os.Unsetenv("NO_COLOR"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Setenv("NO_COLOR", previous) })
+			}
+			dir := filepath.Join(t.TempDir(), "学术服务平台", "后端代码 空格 #%")
+			var out bytes.Buffer
+			err := run([]string{"--output-dir", dir, "--entry", "用户端|https://example.com/client/", "--access-cards", "--ansi"}, &out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			label, line, ok := strings.Cut(strings.TrimSpace(out.String()), "本地二维码页面（⌘+双击链接打开）：\n")
+			if !ok || label == "" {
+				t.Fatal("missing local page hint")
+			}
+			if mode.noColor {
+				if strings.Contains(out.String(), "\x1b") {
+					t.Fatal("plain output emitted terminal control codes")
+				}
+			} else {
+				if !strings.HasPrefix(line, "\x1b[32;4m") || !strings.HasSuffix(line, "\x1b[0m") {
+					t.Fatal("local link must be green and underlined")
+				}
+				line = strings.TrimSuffix(strings.TrimPrefix(line, "\x1b[32;4m"), "\x1b[0m")
+			}
+			if !strings.HasSuffix(line, "/学术服务平台/后端代码%20空格%20%23%25/index.html") {
+				t.Fatalf("expected readable Chinese and escaped URL delimiters: %q", line)
+			}
+			link, err := url.Parse(line)
+			localPath := "/" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(dir, "index.html")), "/")
+			if err != nil || !strings.HasPrefix(line, "file:///") || link.Path != localPath || link.RawQuery != "" || link.Fragment != "" {
+				t.Fatalf("link does not open the local page: %q, %v", line, err)
+			}
+			if _, err = os.Stat(filepath.Join(dir, "index.html")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestLocalPageLinkEscapesControlsAndDelimiters(t *testing.T) {
+	const path = "/代码/测试?#%20\n\x1b/index.html"
+	if link := localPageLink(path); link != "file:///代码/测试%3F%23%2520%0A%1B/index.html" {
+		t.Fatalf("unsafe file link: %q", link)
 	}
 }
 

@@ -2,7 +2,9 @@
 package platform
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -16,6 +18,39 @@ import (
 )
 
 const testJobsIMHostToken = "test-jobsim-host-token-at-least-32"
+
+func TestJobsIMKitsWidgetPinSurvivesSourceRemoval(t *testing.T) {
+	var requests atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+	path := filepath.Join(t.TempDir(), "组件 副本.js")
+	source := []byte("window.JobsIMDirectChat = {};")
+	if err := os.WriteFile(path, source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256(source)
+	if _, err := loadJobsIMWidget(path, strings.Repeat("0", 64)); err == nil {
+		t.Fatal("an unexpected browser asset SHA-256 was accepted")
+	}
+	pinned, err := loadJobsIMWidget(path, hex.EncodeToString(hash[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	api := NewAPI(NewEngine(NewMemoryStore()), Config{
+		Environment: "test", JobsIMBaseURL: upstream.URL, JobsIMHostToken: testJobsIMHostToken, JobsIMWidget: pinned,
+	})
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, httptest.NewRequest("GET", "/api/v1/jobsim/widget.js", nil))
+	if response.Code != http.StatusOK || response.Body.String() != string(source) || requests.Load() != 0 {
+		t.Fatalf("selected local script was not served: status=%d, upstream calls=%d", response.Code, requests.Load())
+	}
+}
 
 func TestJointDebugUsesSyntheticPaymentAndScopedJobsIMCA(t *testing.T) {
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +70,8 @@ func TestJointDebugUsesSyntheticPaymentAndScopedJobsIMCA(t *testing.T) {
 	env := map[string]string{
 		"APP_ENV": "debug", "PAYMENT_MODE": "", "DEMO_MODE": "0", "LAN_DEBUG_HTTPS": "0",
 		"LOCAL_TLS_CERT": "/fixture/server.pem", "LOCAL_TLS_KEY": "/fixture/server.key",
-		"LISTEN_ADDR": "127.0.0.1:18736", "DATA_DIR": t.TempDir(), "DATABASE_URL": "",
+		"LISTEN_ADDR": "127.0.0.1:18736", "DATA_DIR": t.TempDir(),
+		"DATABASE_URL": "postgres://127.0.0.1/academic_debug_fixture", "ACADEMIC_DEPLOYMENT_STORAGE": "isolated",
 		"CORS_ORIGINS": "", "SHOP_PAYMENT_QR": "", "JOBS_IM_BASE_URL": upstream.URL,
 		"JOBS_IM_HOST_CHAT_TOKEN": testJobsIMHostToken, "JOBS_IM_CA_FILE": caFile,
 		"ADMIN_PASSWORD": "debug-coordinator-test", "DEMO_CUSTOMER_PASSWORD": "debug-student-test",
@@ -69,7 +105,6 @@ func TestJointDebugUsesSyntheticPaymentAndScopedJobsIMCA(t *testing.T) {
 	for key, value := range map[string]string{
 		"JOBS_IM_BASE_URL": "https://jobsim.example.invalid",
 		"LISTEN_ADDR":      "0.0.0.0:18736",
-		"DATABASE_URL":     "postgres://example.invalid",
 		"SHOP_PAYMENT_QR":  caFile,
 		"DATA_DIR":         "./data",
 		"APP_ENV":          "production",
@@ -81,6 +116,20 @@ func TestJointDebugUsesSyntheticPaymentAndScopedJobsIMCA(t *testing.T) {
 			}
 		})
 	}
+	for _, mode := range []string{"", "persistent"} {
+		t.Run("reject debug storage mode="+mode, func(t *testing.T) {
+			t.Setenv("ACADEMIC_DEPLOYMENT_STORAGE", mode)
+			if _, err := LoadConfig(); err == nil {
+				t.Fatal("debug database was accepted without isolated storage")
+			}
+		})
+	}
+	t.Run("require debug database", func(t *testing.T) {
+		t.Setenv("DATABASE_URL", "")
+		if _, err := LoadConfig(); err == nil {
+			t.Fatal("debug was accepted without a database URL")
+		}
+	})
 	t.Run("reject plaintext loopback JobsIM", func(t *testing.T) {
 		t.Setenv("JOBS_IM_BASE_URL", "http://127.0.0.1:18737")
 		if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "JOBS_IM_BASE_URL requires HTTPS") {

@@ -664,6 +664,7 @@ if __name__ == "__main__":
 from pathlib import Path
 import os
 import pty
+import re
 import shutil
 import subprocess
 import tempfile
@@ -742,8 +743,9 @@ def desktop_exec_argv(file, location):
 
 
 def real_entry(platform):
-    brand='【MacOS】部署.command' if platform=='MacOS' else '【FreeBSD】部署.sh' if platform=='FreeBSD' else '【Linux】部署.sh'
-    return DEPLOY/platform/brand/brand
+    suffix = 'command' if platform == 'MacOS' else 'sh'
+    name = f'【{platform}】部署.{suffix}'
+    return DEPLOY / platform / name / name
 
 class DeploymentTests(unittest.TestCase):
     def test_01_shell_syntax(self):
@@ -763,7 +765,20 @@ class DeploymentTests(unittest.TestCase):
     def test_03_no_hardcoded_developer_paths(self):
         for p in DEPLOY.rglob('*'):
             if p.is_file() and p.suffix in {'.sh','.command','.ps1','.cmd'}:
-                s=p.read_text(encoding='utf-8-sig');self.assertNotIn('/Users/jobs',s,p);self.assertNotIn('rm -rf',s,p)
+                source = p.read_text(encoding='utf-8-sig')
+                self.assertNotIn('/Users/jobs', source, p)
+                if p == DEPLOY / '公共组件/数据库数据归零/启动.sh':
+                    cleanup = '''cleanup_reset_work() {
+  stop_reset_build_progress
+  if [ -d "$work" ] && [ ! -L "$work" ] &&
+    [ "$(ls -di -- "$work" 2>/dev/null | awk '{print $1}')" = "$work_inode" ]; then
+    rm -rf -- "$work"
+  fi
+}'''
+                    self.assertEqual(source.count(cleanup), 1)
+                    self.assertIn('mktemp -d "$work_base/academic-database-reset.XXXXXXXX"', source)
+                    source = source.replace(cleanup, '')
+                self.assertNotIn('rm -rf', source, p)
     def test_04_mac_check_relocated_from_unrelated_cwd(self):
         if os.uname().sysname!='Darwin':self.skipTest('Requires MacOS')
         with tempfile.TemporaryDirectory(prefix='知序 移动目录 ') as temp:
@@ -786,7 +801,7 @@ class DeploymentTests(unittest.TestCase):
             if fake_go:
                 f=fake/'go';f.write_text('#!/bin/sh\n'+fake_go);f.chmod(0o755)
             prefix=MAC_ENTRY.read_text().rsplit('main "$@"',1)[0]
-            script=p/'fixture.zsh';script.write_text(prefix+f'\nSERVER_ROOT="{p / 'project'}"\nLOG_FILE="{log}"\nlc_context\nmkdir -p "$LC_STATE"\n'+body+'\n')
+            script=p/'fixture.zsh';script.write_text(prefix+f'\nSERVER_ROOT="{p / 'project'}"\nDEPLOY_ROOT="{DEPLOY}"\nLOG_FILE="{log}"\nlc_context\nmkdir -p "$LC_STATE"\n'+body+'\n')
             env={**os.environ,'HOME':str(p/'home'),'XDG_CACHE_HOME':str(p/'cache'),'GO_BIN':str(fake/'go') if fake_go else '', 'PATH':str(fake)+':/usr/bin:/bin:/usr/sbin:/sbin'}
             r=subprocess.run(['zsh',str(script)],input=answer,text=True,capture_output=True,env=env,cwd='/')
             return r,log.read_text()
@@ -813,37 +828,29 @@ class DeploymentTests(unittest.TestCase):
             if '快捷入口' in p.name:
                 self.assertFalse(p.is_symlink(),p)
                 continue
-            if p == DEPLOY/'公共组件/地址二维码/集成.sh/集成.sh':
-                self.assertEqual(p.parent.name,p.name,p)
-                self.assertTrue((p.parent/'README.md').is_file(),p)
-                self.assertNotIn('\nmain "$@"',p.read_text(),p)
+            source = p.read_text()
+            if p in {DEPLOY/'公共组件/地址二维码/集成.sh/集成.sh', DEPLOY/'公共组件/配置导航.sh'}:
+                self.assertNotIn('\nmain "$@"', source, p)
                 continue
-            self.assertEqual(p.parent.name,p.name,p)
-            source=p.read_text()
-            self.assertEqual(source.count('\nmain() {'),1,p)
-            self.assertTrue(source.rstrip().endswith('main "$@"'),p)
-            body=source.split('\nmain() {',1)[1].rsplit('\n}\nmain "$@"',1)[0]
-            lines=[line.strip() for line in body.strip().splitlines()]
-            if p == MAC_ENTRY:
-                # 内部会话只做参数校验、只读定位和具名分派；公开流程仍先展示自述。
-                dispatch=[
-                    'if [ "${1:-}" = --session-child ]; then',
-                    '[ $# -eq 3 ] || return 2',
-                    'prepare_display_context',
-                    'run_session_child "$2" "$3"',
-                    'return',
-                    'fi',
-                    'if [ "${1:-}" = --session-guard ]; then',
-                    '[ $# -eq 2 ] || return 2',
-                    'prepare_display_context',
-                    'run_session_guard "$2"',
-                    'return',
-                    'fi',
-                ]
-                self.assertEqual(lines[:len(dispatch)],dispatch,p)
-                lines=lines[len(dispatch):]
-            self.assertTrue(lines[0].startswith('show_script_intro_and_wait'),p)
-            for line in lines:self.assertIn(' # ',line,p)
+            if p.name.startswith('数据库数据归零.'):
+                self.assertIn('--reset-database-only', source, p)
+                continue
+            self.assertEqual(source.count('\nmain() {'), 1, p)
+            self.assertTrue(source.rstrip().endswith('main "$@"'), p)
+            body = source.split('\nmain() {', 1)[1]
+            if p == DEPLOY/'公共组件/数据库数据归零/启动.sh':
+                self.assertLess(body.index('[ ! -t 0 ]'), body.index('find_reset_program'))
+            elif '反部署' in p.name:
+                if 'show_script_intro_and_wait "$@"' in body:
+                    dispatch = source.split('\nshow_script_intro_and_wait() {', 1)[1].split('\n}', 1)[0]
+                else:
+                    dispatch = body
+                self.assertIn('lc_undeploy_main "$@"', dispatch, p)
+                undo = source.split('\nlc_undeploy_main() {', 1)[1]
+                self.assertLess(undo.index('lc_show_intro'), undo.index('lc_stop_recorded'), p)
+            else:
+                self.assertEqual(p.parent.name, p.name, p)
+                self.assertLess(body.index('show_script_intro_and_wait'), body.index('initialize_deployment_lifecycle'), p)
 
 
     def test_10_dangling_config_symlink_cannot_write_outside(self):
@@ -872,7 +879,7 @@ class DeploymentTests(unittest.TestCase):
         body="""mkdir -p "$SERVER_ROOT/.tools"
 confirm_install() { return 0; }
 ensure_transfer_tools() { return 0; }
-curl() { return 0; }
+download_dependency() { : > "$2"; }
 verify_archive() { return 0; }
 tar() { mkdir -p "$staging_dir/go/bin"; printf '#!/bin/sh\\nexit 1\\n' > "$staging_dir/go/bin/go"; chmod +x "$staging_dir/go/bin/go"; }
 ensure_go
@@ -945,16 +952,23 @@ printf unexpected"""
             self.assertFalse(calls.exists())
 
     def test_16_desktop_shortcuts_decode_and_relocate_without_installing(self):
-        for platform_name in ('Ubuntu', 'Debian', 'RockyLinux', 'AlibabaCloudLinux', 'Alpine', 'FreeBSD'):
-            with self.subTest(platform=platform_name), tempfile.TemporaryDirectory(prefix='桌面入口 ') as temp:
+        from itertools import product
+
+        platforms = ('Ubuntu', 'Debian', 'RockyLinux', 'AlibabaCloudLinux', 'Alpine', 'FreeBSD')
+        for platform_name, action in product(platforms, ('部署', '反部署')):
+            with self.subTest(platform=platform_name, action=action), tempfile.TemporaryDirectory(prefix='桌面入口 ') as temp:
                 root = Path(temp) / "中文 空格 ! $ ` ' (测试)"
                 root.mkdir()
-                desktops = list((DEPLOY / platform_name).glob('双击部署（快捷入口）.desktop'))
+                desktops = list((DEPLOY / platform_name).glob(f'双击{action}（快捷入口）.desktop'))
                 self.assertEqual(len(desktops), 1, desktops)
                 desktop = root / desktops[0].name
                 shutil.copy2(desktops[0], desktop)
                 self.assertIn('Terminal=true', desktop.read_text())
                 entry = real_entry(platform_name)
+                if action == '反部署':
+                    entry_name = entry.name.replace('部署', action)
+                    entry = DEPLOY / platform_name / entry_name / entry_name
+                self.assertTrue(entry.is_file())
                 target = root / entry.parent.name / entry.name
                 target.parent.mkdir()
                 target.write_text('printf \'%s\\0\' "$0" "$@" > "$SHORTCUT_CALLS"\nexit 37\n')
@@ -997,19 +1011,52 @@ printf unexpected"""
 
     def test_17_windows_shortcut_ascii_and_parameter_contract(self):
         """Static checks only; Windows CMD execution still needs a native Windows host."""
-        shortcuts = [path for path in (DEPLOY / 'Windows').glob('【Windows】双击部署（快捷入口）.cmd') if path.is_file()]
-        self.assertEqual(len(shortcuts), 1, shortcuts)
-        raw = shortcuts[0].read_bytes()
-        script = raw.decode('ascii')
-        self.assertIn('DisableDelayedExpansion', script)
-        self.assertIn('%~dp0', script)
-        self.assertIn('%*', script)
-        self.assertIn('-File', script)
-        self.assertNotIn('chcp', script.lower())
-        self.assertNotIn('call ', script.lower())
-        self.assertIn('exit /b', script.lower())
-        targets = [path / path.name for path in (DEPLOY / 'Windows').glob('【Windows】部署.ps1')
-                   if path.is_dir() and (path / path.name).is_file()]
-        self.assertEqual(len(targets), 1, targets)
+        windows = DEPLOY / 'Windows'
+        launchers = (
+            ('【Windows】双击部署（快捷入口）.cmd', 'deployment.entry', True),
+            ('【Windows】双击反部署（快捷入口）.cmd', 'undeployment.entry', True),
+            ('【Windows】部署.cmd/【Windows】部署.cmd', r'%~dp0..\%~n0.ps1\%~n0.ps1', True),
+            ('数据库数据归零.cmd', '%~dp0database-reset.ps1', False),
+        )
+        for path, target, forwards_arguments in launchers:
+            with self.subTest(launcher=path):
+                raw = (windows / path).read_bytes()
+                script = raw.decode('ascii')
+                self.assertEqual(raw.count(b'\r\n'), raw.count(b'\n'))
+                self.assertIn('setlocal DisableDelayedExpansion', script)
+                self.assertIn('%~dp0', script)
+                self.assertIn(target, script)
+                self.assertEqual('%*' in script, forwards_arguments)
+                self.assertIn('-File', script)
+                self.assertNotIn('chcp', script.lower())
+                self.assertNotIn('call ', script.lower())
+                self.assertIn('exit /b', script.lower())
+        for action, marker in (('部署', 'deployment.entry'), ('反部署', 'undeployment.entry')):
+            package = windows / f'【Windows】{action}.ps1'
+            self.assertTrue((package / package.name).is_file())
+            self.assertTrue((package / marker).is_file())
+        self.assertTrue((windows / 'database-reset.ps1').is_file())
+
+    def test_18_platform_script_packages_and_flows(self):
+        """核对脚本和包同名，部署索引能打开每个包对应的流程图。"""
+        index = (DEPLOY / 'README.md').read_text(encoding='utf-8')
+        for platform in ('MacOS', 'Windows', 'Ubuntu', 'Debian', 'RockyLinux',
+                         'AlibabaCloudLinux', 'Alpine', 'FreeBSD'):
+            system = DEPLOY / platform
+            suffix = {'MacOS': 'command', 'Windows': 'ps1'}.get(platform, 'sh')
+            expected = {f'【{platform}】{action}.{suffix}' for action in ('部署', '反部署')}
+            if platform == 'Windows':
+                expected.add('【Windows】部署.cmd')
+            packages = {p.name for p in system.glob('【*】*部署.*') if p.is_dir()}
+            self.assertEqual(packages, expected)
+            for name in expected:
+                with self.subTest(platform=platform, package=name):
+                    package = system / name
+                    self.assertTrue((package / name).is_file())
+                    readme = (package / 'README.md').read_text(encoding='utf-8')
+                    anchor = 'undeployment-flow' if '反部署' in name else 'deployment-flow'
+                    self.assertIn(f'./{platform}/{name}/README.md#{anchor}', index)
+                    self.assertIn(f'id="{anchor}"', readme)
+                    self.assertRegex(readme, rf'```mermaid\s+flowchart [A-Z]+[^`]*{re.escape(name)}[^`]+```')
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -26,7 +26,7 @@ GROUPS = {
     "desktop": "桌面数据、离屏界面、打包与引导保护；不生成 APP／DMG／EXE",
     "http": "编译并启动临时 Go 服务，执行真实回环 HTTP 与重启闭环",
     "qr": "独立部署二维码工具单元回归；Go overlay 注入外置测试，不启动服务",
-    "deploy": "部署语法、假工具、临时回环与 PTY 保护；不安装或发布公网",
+    "deploy": "部署语法、假工具、临时回环、PTY 和 Windows 生命周期夹具；不安装或发布公网",
     "mini": "微信客户端仓库逻辑；不启动微信开发者工具或真机",
     "flutter": "Flutter 仓库与 Widget 回归；不安装依赖或打移动端包",
     "harmony": "鸿蒙 HTTPS 宿主与生成器合同；不调用 DevEco 或生成 HAP",
@@ -96,7 +96,26 @@ def command_plan(group: str, options: argparse.Namespace, overlay: Path, evidenc
         env["ACADEMIC_TEST_ARTIFACTS"] = str(evidence / "桌面截图")
         return [([desktop_python(options), "-m", "unittest", "discover", "-s", str(TEST_ROOT / "前端/PC端/Python"), "-v"], ROOT, env)]
     if group == "deploy":
-        return [
+        commands = []
+        powershell = shutil.which("powershell.exe") if os.name == "nt" else None
+        powershell = powershell or shutil.which("pwsh")
+        if powershell:
+            args = [powershell, "-NoLogo", "-NoProfile", "-NonInteractive"]
+            if os.name == "nt":
+                args += ["-ExecutionPolicy", "Bypass"]
+            else:
+                for name in ("CACHE", "CONFIG", "DATA"):
+                    env[f"XDG_{name}_HOME"] = str(overlay.parent / "powershell" / name.lower())
+            suite = TEST_ROOT / "部署/Windows/【Windows】验证反部署.ps1/【Windows】验证反部署.ps1"
+            commands.append(([*args, "-File", str(suite)], ROOT, env))
+        elif os.name == "nt":
+            raise RuntimeError("没有可用的 PowerShell，无法执行 Windows 部署生命周期夹具。")
+        else:
+            print("未找到 pwsh，跳过 Windows 部署生命周期夹具。")
+        if os.name == "nt":
+            print("Windows 宿主运行本机 PowerShell 夹具。POSIX 部署和 PTY 用例在对应宿主运行。")
+            return commands
+        return commands + [
             ([sys.executable, str(TEST_ROOT / "部署/test_deploy.py")], ROOT, env),
             ([sys.executable, str(TEST_ROOT / "部署/【测试】依赖更新.py/【测试】依赖更新.py")], ROOT, env),
             ([sys.executable, str(TEST_ROOT / "部署/【测试】商城部署配置.py/【测试】商城部署配置.py")], ROOT, env),
@@ -192,6 +211,8 @@ def main() -> int:
             str(SERVER / "internal/platform" / file.name): str(file)
             for file in sorted((TEST_ROOT / "后端").glob("*_test.go"))
         }
+        for file in sorted((TEST_ROOT / "后端/cmd/server").glob("*_test.go")):
+            replacements[str(SERVER / "cmd/server" / file.name)] = str(file)
         if "qr" in groups:
             replacements[str(ROOT / "部署/公共组件/地址二维码/main_test.go")] = str(TEST_ROOT / "部署/地址二维码/main_test.go")
         overlay.write_text(json.dumps({"Replace": replacements}, ensure_ascii=False, indent=2), encoding="utf-8")

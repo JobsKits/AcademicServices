@@ -16,9 +16,53 @@
 
 ## <span id="section-1">一、用途与操作</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
+本地部署范围、局域网确认以及部署前归零之间按屏幕提示用 `←` 返回最近显示的配置页。
+
 入口先展示自述并等待确认，首次配置账户/监听地址，必要时下载经SHA256验证的Go到工程内，然后编译并前台运行。Ctrl+C停止并保留数据；再次运行复用原配置。
 
 完整依赖、平台/架构边界、检查命令、配置、日志、备份和HTTPS说明见[部署总说明](../README.md)。当前系统的真实验证状态也在总说明中，不能将源码存在等同实机部署通过。
+
+### 1.1、<span id="deployment-flow">部署流程</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+
+已有部署时，入口先只读选择本轮模式。首次部署时，入口先询问是否申请数据库归零，再准备模式选择器。选择临时公网时，按脚本提示确认公开。
+
+[在浏览器中缩放此流程图](../部署流程阅读版.html#FreeBSD)。
+
+```mermaid
+flowchart TD
+    begin["运行 FreeBSD 部署入口<br/>桌面快捷入口或 sh 脚本"] --> confirm{"阅读自述并确认"}
+    confirm -->|取消| stop["结束本次部署"]
+    confirm -->|回车| preflight["校验系统与源码<br/>已有部署时先选择本轮模式"]
+    preflight --> reset{"是否申请数据库归零？"}
+    reset -->|直接回车| reuse["保留现有业务数据"]
+    reset -->|输入内容后回车| pending["记录归零选择"]
+    reuse --> origin["预检、核验旧进程并登记资源原点"]
+    pending --> origin
+    origin --> cleanup{"已申请归零？"}
+    cleanup -->|是| erase["打开归零菜单，确认后执行"]
+    erase -->|完成| configure
+    erase -->|取消或失败| stop
+    cleanup -->|否| configure["首次运行时选择本地或服务器部署<br/>准备工具、配置账户和监听地址"]
+    configure --> build["按锁定的业务依赖构建后端并签发本轮 HTTPS 证书"]
+    build --> database["验证 PostgreSQL 19.x 和本轮存储目标"]
+    database --> healthy{"本轮 HTTPS 源站健康？"}
+    healthy -->|否| stop
+    healthy -->|是| access{"按所选方式开放入口"}
+    access -->|本机或同一 Wi-Fi| direct["显示本机地址与证书信任信息<br/>同网调试另给局域网地址和二维码"]
+    access -->|临时公网| connect["启动 HTTP/2 隧道"]
+    connect --> tunnel{"默认倒计时 60 秒，超时复检一次<br/>公网 HTTPS、健康接口及页面通过？"}
+    tunnel -->|是| public["显示临时公网地址与二维码"]
+    tunnel -->|复检失败或连接器退出| choice{"fzf 选择下一步"}
+    choice -->|继续等待，限原连接器仍在运行| tunnel
+    choice -->|重新 Tunnel 穿透| connect
+    choice -->|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
+    choice -->|Ctrl+C| stop
+    access -->|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
+    direct --> run["前台运行，终端退出时回收本轮进程"]
+    public --> run
+    fallback --> run
+    server --> run
+```
 
 ## 二、<span id="minimum-machine">最低支持机器配置</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
@@ -55,15 +99,24 @@ sh './【FreeBSD】部署.sh/【FreeBSD】部署.sh' --plan
 sh './【FreeBSD】部署.sh/【FreeBSD】部署.sh'
 ```
 
-阅读自述并回车，用 fzf 选择「本地部署」或「服务器部署」。本地默认「仅本机／模拟器」，也可另选「同一 Wi-Fi 真机调试（局域网）」或「临时公网穿透」。Esc、空结果和选择异常均停止。初始回车授权必要的引导工具准备；静态锁只用于Bootstrap。模式确认后正常部署每次查询官方最新稳定Go／fzf，临时公网穿透另查cloudflared；达到该版本且健康的工具可复用，否则在项目外版本缓存校验后采用，不覆盖全局安装。
+阅读自述并回车，用 fzf 选择「本地部署」或「服务器部署」。本地访问范围首项为「Cloudflare Tunnel（临时公网）」，也可另选「仅本机／模拟器」或「同一 Wi-Fi 真机调试（局域网）」。Esc、空结果和选择异常均停止。初始回车授权必要的引导工具准备；静态锁只用于Bootstrap。模式确认后正常部署每次查询官方最新稳定Go／fzf，确认 Tunnel 后查询 cloudflared 的官方稳定版。缺少时准备，旧版尝试升级，健康目标版复用。校验后使用项目外版本缓存，失败时复检已有健康工具。
 
 
-**仅本机／模拟器（默认）**　提供回环 HTTPS。首次打开浏览器前，核对并信任终端显示的公开 CA。回环地址以可复制文字显示。[证书信任步骤](../README.md#debug-https)
+**仅本机／模拟器**　提供回环 HTTPS。首次打开浏览器前，核对并信任终端显示的公开 CA。回环地址以可复制文字显示。[证书信任步骤](../README.md#debug-https)
 
 **编译用时**　版本解析器、后端与需要时构建的二维码工具分别显示开始、每约 5 秒的已用时间、结束用时及结果。构建失败见本轮日志，按 Ctrl+C 可取消。
 
-<span id="lan-debug"></span>**同一 Wi-Fi 真机调试（局域网）**　确认本机接口已分配、与手机同网的私有 IPv4 地址和端口。MacOS 之外，如有多张网卡，先按 fzf 列表选择与手机同网的地址。健康检查通过后终端给出用户端、API 和二维码。默认端口为 `8080`，例如 Safari 使用 `https://192.168.1.15:8080/client/`，Flutter 调试使用 `--dart-define=API_BASE_URL=https://192.168.1.15:8080/api/v1`；以终端实际输出为准。该模式用于可信内网的合成测试数据。首次访问时先在手机上信任公开 CA。[证书信任步骤](../README.md#debug-https)
-“临时公网穿透”：首次设置两组密码，确认本次公网发布后编译；本次进程强制production、回环监听与同源策略，不覆盖已有配置文件。脚本先拒绝已占用端口，再启动本次后端，回环 HTTPS 通过严格验证且该子进程仍存活后才创建 Cloudflare Quick Tunnel，隧道使用公开 CA 验证回环 HTTPS 源站；终端显示实际 `/client/` 与 `/admin/` URL。无需Cloudflare账号、自有域名或先购买套餐。大陆网络可能无法连接，不能承诺一次即通；45秒无随机地址即停止并回收本次进程，查看日志或使用下述cpolar备选。可仅为当前进程设置 `TUNNEL_START_TIMEOUT` 为1至300秒，不代表延长服务商可用性保证。
+<span id="lan-debug"></span>**同一 Wi-Fi 真机调试（局域网）**　确认本机接口已分配、与手机同网的私有 IPv4 地址和端口。MacOS 之外，如有多张网卡，先按 fzf 列表选择与手机同网的地址。健康检查通过后，手机使用局域网地址、API 和二维码。默认端口为 `8080`，例如 Safari 使用 `https://192.168.1.15:8080/client/`，Flutter 调试使用 `--dart-define=API_BASE_URL=https://192.168.1.15:8080/api/v1`；以终端实际输出为准。该模式用于可信内网的合成测试数据。首次访问时先在手机上信任公开 CA。[证书信任步骤](../README.md#debug-https)
+
+在部署电脑上，可从浏览器菜单打开用户端和已构建的管理端，或直接使用终端单列的 `127.0.0.1` 链接。两个地址与局域网共用端口，分别对应 `/client/` 和 `/admin/`。同网调试另签发回环证书 `loopback.pem`，与局域网证书共用本轮 `server.key`。首次访问时核对并信任公开 CA，私钥仅留在部署电脑上。
+
+**Cloudflare Tunnel（临时公网）**　独立确认后才开启。单项目使用本轮独立合成数据，隔离已有库和 SMTP 配置。脚本严格校验回环 HTTPS，再用浏览器默认信任校验临时网址、健康接口、用户页和已构建的管理页。浏览器用公信 HTTPS 地址，无需导入项目 CA。连接器使用 `--protocol http2`，继续校验源站 CA 和证书主机名。通过后，浏览器和二维码优先使用临时公网地址。
+
+每轮默认倒计时 60 秒，可用本进程的 `TUNNEL_START_TIMEOUT` 调整为 1 至 300 秒。超时后自动复检原隧道一次。仍未通过时，在 `fzf` 选择下一步。
+
+- 「继续等待」保留原隧道，再等一轮。连接器已退出时不提供此项。
+- 「重新 Tunnel 穿透」回收本轮连接器，重新申请临时域名。请使用新显示的网址和二维码。
+- 「退回本机部署」结束穿透，保留健康的本机 HTTPS。按 `Esc`、`←` 或菜单不可用时也退回本机。按 `Ctrl+C` 则停止本轮服务。
 
 “服务器部署”：保留原监听/数据库配置，编译并前台运行后端，不启动隧道、不开放防火墙。部署方配置反向代理或固定域名入口时使用该模式，并按实际正式方案配置源站与 TLS。
 
@@ -71,7 +124,7 @@ sh './【FreeBSD】部署.sh/【FreeBSD】部署.sh'
 
 可通过当前进程 `GO_BIN`、`FZF_BIN`、`CLOUDFLARED_BIN` 指向已验证的原生工具；正常部署仍比较本次官方最新稳定版本，显式旧路径不合要求时停止而不擅自覆盖。平台是否有当前正式资产以本次官方元数据为准；缺包返回unsupported，不下载另一架构或拿旧锁冒充最新。仅已安装原生工具达到该正式版本且健康时可继续；否则按平台说明另行准备后重试。Alpine仍检查musl执行兼容，不混装edge或glibc。
 
-首次配置时使用 `127.0.0.1:8080`，数据库连接串留空即为单实例文件模式；管理员与客户各设置不同的非默认密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。再次启动会复用 `../../代码/项目代码/后端/后端代码/.runtime/config.env`，应先确认它的监听、账户与数据目标；不要为了重新输入密码删除现有数据或配置。默认文件模式不需要先安装 PostgreSQL。窗口保持运行，再开一个终端做健康检查。只有选择公网穿透才自动启动 Quick Tunnel。下面手动客户端段落用于替代路线与固定地址。
+首次配置时使用 `127.0.0.1:8080`，持久部署需填写独立的 PostgreSQL 19.x 连接串；管理员与客户各设置不同的非默认密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。再次启动会复用 `../../代码/项目代码/后端/后端代码/.runtime/config.env`，应先确认它的监听、账户与数据目标；不要为了重新输入密码删除现有数据或配置。持久部署与调试库配置见[PostgreSQL 19 切换说明](../README.md#postgres19-cutover)。窗口保持运行，再开一个终端做健康检查。只有选择公网穿透才自动启动 Quick Tunnel。下面手动客户端段落用于替代路线与固定地址。
 
 ```shell
 curl --fail --cacert '/本轮公开CA目录/root-ca.pem' 'https://127.0.0.1:8080/healthz'
@@ -105,7 +158,7 @@ tar -xf './cpolar-stable-freebsd-amd64.zip'
 | `academic` | `https://127.0.0.1:8080` | 在学术服务部署的私有配置中先设置 `PUBLIC_BASE_URL` 为此隧道已分配的 HTTPS 入口。页面、`/api/v1/`、私有文件共用一个 HTTPS 主机名 |
 | `repair` | 按李林哲项目自己的部署说明 | 李林哲项目整站使用另一个 HTTPS 主机名；先在其项目中启动对应后端 |
 
-两个项目各自保留原数据目录、配置和账号。不能让文件模式实例共享一个 `state.json`，不能让 Mac 与 Windows 同时写同步盘中的同一份状态。默认Quick路线分别在两个项目选择本地模式，会得到两个不同随机HTTPS地址，各窗口只管理本次后端和隧道。选择 cpolar 手动路线时，先确定已分配的 HTTPS 入口，并写入学术服务的 `PUBLIC_BASE_URL`。启动对应的 cpolar 隧道和两项目的服务器模式，核对各自健康响应。只运行本项目时只启动 `academic`。
+两个项目各自保留原数据目录、配置和账号。学术服务的旧 `state.json` 与切换凭据须保留，跨主机切换前先核对独立数据库及角色。默认Quick路线分别在两个项目选择本地模式，会得到两个不同随机HTTPS地址，各窗口只管理本次后端和隧道。选择 cpolar 手动路线时，先确定已分配的 HTTPS 入口，并写入学术服务的 `PUBLIC_BASE_URL`。启动对应的 cpolar 隧道和两项目的服务器模式，核对各自健康响应。只运行本项目时只启动 `academic`。
 
 在工程目录之外的客户端私有目录新建 `cpolar-private.yml`。下例只有占位文本，必须把 `REPLACE_WITH_PRIVATE_TOKEN` 在本机编辑器中替换为本账户 Token；不要将真实值放入仓库、聊天、截图或命令历史。若用已有 cpolar 服务或 GUI 管理配置，先备份原文件并增量合并，保留其它隧道，不要用这个示例覆盖现有配置。
 
@@ -153,13 +206,7 @@ tunnels:
 
 ### 3.5、<span id="local-tunnel-cloudflare">Cloudflare 手动临时与固定隧道</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-FreeBSD备选包来自 [FreeBSD Ports 的 `net/cloudflared`](https://cgit.freebsd.org/ports/tree/net/cloudflared/Makefile)，由FreeBSD软件仓维护，不是Cloudflare下载页提供的FreeBSD成品。先查询本机受信仓与当前ABI/架构是否有包：
-
-```sh
-pkg search -x cloudflared
-```
-
-有候选时再由管理员执行 `pkg install cloudflared`，之后 `cloudflared --version`；无候选则停止，不拿Linux包代替。版本、系统支持和ARM64可用性以目标机仓库为准，尚未实机验收。
+Cloudflare 没有提供与本机 ABI 对应的资产时，部署脚本使用 [FreeBSD 官方签名软件仓](https://docs.freebsd.org/en/books/handbook/ports/) 的 `net/cloudflared`。使用已准备的原生 `/usr/local/sbin/pkg` 和系统信任根，独立查询并验证仓库，下载后核对包身份和版本，仅提取原生程序，按摘要、包版本和实际能力复检。包目录与下载日志纳入本轮缓存归属。缓存位于项目外的归属目录，系统软件包、软件源与原有工具保留。分别打印 Cloudflare 上游版本和 FreeBSD 签名仓版本。原生包或 `pkg` 不可用时复检已有程序，无健康候选则保留本机 HTTPS。FreeBSD 实机下载及启动待验。
 
 自动穿透由部署入口管理。需要手动调试 Quick Tunnel 时，在单项目入口选择「仅本机／模拟器」，确认回环 HTTPS 健康后，使用终端所示公开 CA 同目录的 `root-ca.pem` 和实际 HTTPS 地址。
 
@@ -169,6 +216,7 @@ printf '{}\n' > "$quick_config"
 cloudflared tunnel \
   --config "$quick_config" \
   --no-autoupdate \
+  --protocol http2 \
   --origin-ca-pool "/本轮公开CA目录/root-ca.pem" \
   --url https://127.0.0.1:8080
 ```
@@ -189,7 +237,7 @@ cloudflared tunnel \
 
 5、睡眠、合盖、关机、宽带断开或系统重启都会影响访问。无桌面服务器也须确认宿主机、虚拟机和网络不会被暂停。需要常驻时再按本系统的systemd/OpenRC/rc.d能力审阅服务定义、运行账户、绝对运行路径与停止方式；后端和隧道须分别管理。本文不自动注册系统服务或改变电源策略。 速度取决于主机宽带上行、隧道套餐及真实网络，低访问量也不能保证大附件快速传输。
 
-6、自动本地模式在本项目窗口按 `Ctrl+C`，脚本只回收本次创建的后端与隧道，不按进程名或端口杀其它服务；任一子进程先退出，也会停止另一进程。Shell先TERM宽限最多5秒，再强制结束本次仍存活的子进程；Windows只操作本次Process对象。手动模式停止时先关闭这两个公网隧道：前台进程按 `Ctrl+C`；GUI/服务模式只禁用对应两条隧道，不停止其它项目的共用服务。再从外部网络发一个新的健康请求，确认入口已不能到达本机；缓存页面仍显示不代表隧道仍在线。长期不用时，在提供商后台撤销对应路由/域名绑定；Token疑似泄露时在后台撤销并重新签发，不能只隐藏网址。
+6、自动本地模式在本项目窗口按 `Ctrl+C`，脚本只回收本次创建的后端与隧道，不按进程名或端口杀其它服务。后端退出时回收本轮隧道。后端健康而连接器退出时，可重新穿透或退回本机。Shell先TERM宽限最多5秒，再强制结束本次仍存活的子进程；Windows只操作本次Process对象。手动模式停止时先关闭这两个公网隧道：前台进程按 `Ctrl+C`；GUI/服务模式只禁用对应两条隧道，不停止其它项目的共用服务。再从外部网络发一个新的健康请求，确认入口已不能到达本机；缓存页面仍显示不代表隧道仍在线。长期不用时，在提供商后台撤销对应路由/域名绑定；Token疑似泄露时在后台撤销并重新签发，不能只隐藏网址。
 
 7、随后在后端窗口按 `Ctrl+C`，正常退出后备份整个 `../../代码/项目代码/后端/后端代码/data/` 与有效部署配置。公网域名、隧道停用不会自动删除本地数据；卸载客户端也不等于后台路由已经撤销。密钥/Token与业务备份分开保管，恢复前保留当前数据副本，不用重装覆盖原文件。
 
@@ -199,7 +247,7 @@ cloudflared tunnel \
 | --- | --- |
 | fzf取消/空选/报错 | 业务尚未启动；排查终端是否交互、工具版本能力和日志，再重新明确选择，不使用参数绕过菜单 |
 | 没有原生工具资产 | 查看平台/架构与受信仓候选，健康原生工具可按当前进程变量指定；不使用其它架构或修改系统源蒙混安装 |
-| 隧道地址45秒超时 | 查看cloudflared子日志、网络与官方Quick限制；可按本平台cpolar备选操作；失败已回收本次后端与隧道 |
+| 隧道超时且复检未通过 | 查看 `.tunnel.log`、网络与 Quick 限制。按菜单继续等待、重新穿透或退回本机，也可另按本平台 cpolar 备选步骤操作 |
 | 502 / 无法连接本机 | 先看本机 `/healthz`，再核对隧道目标端口与所在主机；不要先开放防火墙或改监听为全网 |
 | 首页能开，提交被拒 | 检查公网 `Host` 是否被改成 localhost、浏览器 `Origin` 是否同源、实际 API 是否请求同一 HTTPS 主机 |
 | 页面显示演示样例 | 检查健康/API响应、前端实际服务地址和服务端日志；通过真实写入刷新重读判断是否连通 |

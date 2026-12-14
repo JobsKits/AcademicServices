@@ -22,19 +22,53 @@ zsh './【MacOS】反部署.command' --plan
 zsh './【MacOS】反部署.command'
 ```
 
+### <span id="undeployment-flow">反部署流程</span>
+
+[运行脚本](./【MacOS】反部署.command) · [配对部署流程](../【MacOS】部署.command/README.md#deployment-flow)
+
+```mermaid
+flowchart TD
+    start["【MacOS】反部署.command"] --> args{"运行方式"}
+    args -->|--check 或 --plan| preview["只读核对部署记录后退出"]
+    args -->|交互反部署| intro{"阅读自述后回车？"}
+    intro -->|取消| cancel["不停止服务，不执行反部署"]
+    intro -->|继续| origin{"核对 MacOS 部署原点与进度"}
+    origin -->|无有效原点或旧数据事务未完成| hold["保留现场与恢复记录，核对后重试"]
+    origin -->|已经完成| skip["直接结束，不重复回收"]
+    origin -->|数据步骤已完成| choice
+    origin -->|首次处理| policy{"是否申请归零？"}
+    policy -->|回车，申请归零| choice
+    policy -->|输入内容后回车，保留数据| choice
+    choice{"核对影响范围，确认反部署？"}
+    choice -->|默认取消| cancel
+    choice -->|确认| verify{"最后复核"}
+    verify -->|左键返回| choice
+    verify -->|其它输入| cancel
+    verify -->|直接回车| lock["核验并停止已登记进程，取得操作锁"]
+    lock -->|无法核验或占用| hold
+    lock -->|通过| data{"尚需归零？"}
+    data -->|是| reset["校验配置，按菜单核对备份与归零"]
+    reset -->|取消或失败| hold
+    reset -->|成功| restore
+    data -->|保留数据或沿用已完成步骤| restore
+    restore["按清单恢复程序、配置和专属缓存"] --> check{"复核结果"}
+    check -->|冲突或失败| hold
+    check -->|通过| done["登记完成，保留原点及审计记录"]
+```
+
 - `--check`／`--plan`只读，不停止服务、不下载工具、不写清单。缺少完整原点时返回未完成并保留现场。
 - 阅读自述并回车后，直接回车进入[共用数据库归零](../../README.md#database-reset)，输入任意内容后回车跳过并保留数据。反部署危险确认默认取消，选中执行后还须按回车复核。归零完成或跳过后按原点恢复资源。
 - 依赖系统 zsh、文件复制与SHA256工具，以及健康的 fzf；优先使用现有 PATH、`FZF_BIN` 或已登记的工程内工具，不自动联网安装。最低系统与机器配置沿用[MacOS部署说明](../README.md#minimum-machine)，备份另需至少一份完整数据、配置及清理暂存的空间。
 
 ## 二、<span id="scope">数据与环境恢复</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-部署在写入前将 `.runtime/`、`.tools/` 的原状态、必要原件与后态登记在后端代码目录的 `.deployment-state/`；各平台共用归属门禁，不能在另一系统上猜测接管。反部署只恢复原件仍可信且目标未后改的资源，原有、共享、不明和冲突内容保留并明确报告。旧部署缺少记录时停止；不能补一份空清单后声称能够还原旧环境。
+部署在写入前将 `.runtime/`、`.tools/` 的原状态、必要原件与后态登记在后端代码目录的 `.deployment-state/`。各平台共用归属门禁。反部署只恢复原件仍可信且目标未后改的资源，已归档的手工配置修改保留在 `.runtime/config.env` 并列为未完全恢复。原有、共享、归属不明和冲突内容保留并报告。旧部署缺少记录时停止。 [配置与恢复协议](../../README.md#lifecycle-protocol)
 
 所选的业务快照、存档与恢复方式见[数据库归零与恢复](../../README.md#database-reset)。归零或跳过结果已登记时，后续重试继续恢复资源。
 
 只停止记录中 PID、启动时间与命令身份均匹配的部署进程；被复用的 PID、未知服务锁和仍活跃的数据锁会阻止清理。手工启动的服务、独立隧道及手工注册的常驻项仍由其管理入口处理。处理失败后保留原点、备份与检查点，按提示核对后重试；若仍有保留项，结果为部分完成。
 
-双项目调试只回收当前学术会话启动并登记的 JobsIM 子进程。JobsIM 项目源码、独立线上部署及其存储由 JobsIM 自己的管理入口负责。本轮两个测试目录位于各自的临时状态路径，保留供检查。
+当前部署连接由独立入口运行的 JobsIM。反部署只处理学术服务登记的资源。对历史会话内归属明确的 JobsIM 进程，仍可按原登记完成回收。
 
 ## 三、<span id="validation">验证与排查</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 

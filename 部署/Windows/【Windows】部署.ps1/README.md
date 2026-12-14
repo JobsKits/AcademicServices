@@ -1,6 +1,65 @@
 # Windows 部署入口
 
-正常入口手输或拖入独立 JobsIM 工程根目录。空回车或校验失败时重新输入，输入结束或 Ctrl+C 可取消。路径校验通过后选择调试／线上模式。原本地及服务器菜单通过 `-Standalone` 进入。[联合部署操作](../README.md#jobsim-deployment-modes)
+## <span id="deployment-flow">部署流程</span>
+
+[运行脚本](./【Windows】部署.ps1) · [配对反部署流程](../【Windows】反部署.ps1/README.md#undeployment-flow) · [系统部署说明](../README.md#deployment-flow)
+
+```mermaid
+flowchart TD
+    start["【Windows】部署.ps1"] --> args{"运行方式"}
+    args -->|-Check 或 -Plan| preview["只读检查或显示计划后退出"]
+    args -->|交互部署| consent{"阅读自述后回车？"}
+    consent -->|否| stop["取消或报告失败，结束本轮"]
+    consent -->|是| source{"Windows 系统和源码匹配？"}
+    source -->|否| stop
+    source -->|默认| kit["选择并校验 JobsIMKits 目录"]
+    kit --> joint{"选择接入方式"}
+    joint -->|取消| stop
+    joint -->|联合调试| lan["确认局域网地址，可另行确认公开"]
+    lan --> debug["校验 JobsIM 来源，使用隔离数据"]
+    debug -->|跳过业务库归零询问| origin
+    joint -->|线上| online["核验现有 JobsIM 的 HTTPS 和授权"]
+    online --> reset
+    source -->|-Standalone| single["已有部署先选本轮模式"]
+    single --> reset
+    reset{"是否申请数据库归零？"}
+    reset -->|直接回车，保留数据| origin
+    reset -->|输入内容后回车，申请归零| origin
+    origin["核验并交接旧会话，保存部署原点"] --> policy{"已申请归零？"}
+    policy -->|是| clear["按共用菜单核对数据、备份和归零操作"]
+    clear -->|失败或取消| stop
+    clear -->|完成或无可处理数据| config
+    policy -->|否| config
+    config["首次单项目部署选择模式"] --> setup["检查工具、账户与访问配置"]
+    setup -->|失败或取消| stop
+    setup -->|通过| build["构建后端并签发 HTTPS 证书"]
+    build --> connect{"联合调试？"}
+    connect -->|是| jobs["启动或连接独立 JobsIM，核验就绪回执"]
+    jobs -->|失败| stop
+    jobs -->|通过| launch
+    connect -->|否| launch
+    launch["启动学术后端，核验 PostgreSQL 19.x 与 HTTPS"] --> healthy{"服务健康？"}
+    healthy -->|否| stop
+    healthy -->|是| access{"访问方式"}
+    access -->|本机、局域网或服务器| ready["显示已验证的访问地址"]
+    access -->|临时公网| tunnel{"隧道可用且校验通过？"}
+    tunnel -->|是| ready
+    tunnel -->|否| fallback["保留可用的本地 HTTPS 入口"]
+    fallback --> ready
+    ready --> run["前台运行，退出时回收本轮进程并保留记录"]
+```
+
+## 运行说明
+
+正常入口手输或拖入 JobsIMKits 组件目录或指向该目录的 `.lnk` 文件夹快捷方式、目录符号链接、目录联接（Junction）。脚本只读取链接的目标路径，按真实目录校验项目归属、清单和 Web 摘要后选择调试或线上。空回车、失效链接、非目录目标或组件校验失败时继续询问。结束输入或按 `Ctrl+C` 可取消。原本地及服务器菜单通过 `-Standalone` 进入。 [联合部署操作](../README.md#jobsim-deployment-modes)
+
+「本地调试访问方式」默认「局域网 IP（同网真机，默认）」，也可选「局域网 IP ＋ 临时 HTTPS 域名（Cloudflare Tunnel）」。先确认同网地址。选择临时公网时还须确认公开。部署自动启动本轮 JobsIM 并核验私有回执。公网入口通过验证后与局域网入口一起显示。局域网调试时，部署机浏览器优先使用已核验的 `127.0.0.1` 链接，扫码和 Flutter 真机继续使用局域网 IP。部署机和手机分别确认公开 CA 的信任范围。
+
+穿透使用 HTTP/2。默认等待 60 秒，域名和 HTTPS 提前就绪即可访问。到点后自动复检一次，仍失败时用 `fzf` 继续等待、重新 Tunnel 穿透或退回局域网部署。进程退出后只可重建或退回。单项目退回本机。按 `Esc` 或无法交互时退回，按 `Ctrl+C` 停止本轮服务。[穿透设置和诊断](../README.md#local-tunnel)
+
+使用 `-Standalone` 再次部署时，先用现有 fzf 完成模式和访问范围选择。选择 Cloudflare Tunnel 时先确认公开，再停止当前工程的旧会话。取消选择或公开时，旧会话继续运行。
+
+联合调试与单项目临时公网自动使用本机已登记的学术 PostgreSQL 19 库建立本轮独立模式。显式设置 `ACADEMIC_DEBUG_DATABASE_URL` 可指定专用调试库。部署中无需手输调试连接串，JobsIM 自行管理数据库。 [学术数据库配置](../../README.md#postgres19-cutover)
 
 邮箱可以留空注册。使用邮箱验证码时，在后端的私有 `.runtime/config.env` 中配置可用的 SMTP 发件服务，或从启动进程传入。首次创建的配置已列出注释模板。 联合调试默认隔离邮件，需显式传入独立调试 SMTP 并设置 `ACADEMIC_DEBUG_SMTP=1`。 [配置与收件验收](../../README.md#email-verification)
 
@@ -10,11 +69,11 @@
 
 开始部署预检时，终端会显示当前阶段。受管资源扫描、保存原件与资源封存会显示已用时间和实际项数。已有部署在核验通过后提示准备打开所选的归零菜单。旧程序离线编译时继续显示耗时。可着色的控制台用绿色打印通过的阶段，日志保留纯文本。[部署预检与恢复协议](../../README.md#lifecycle-protocol)
 
-部署成功后可在当前终端的 `fzf` 菜单打开前端用户页、后端管理页或两者，也可跳过。局域网调试可先打开本轮公开 CA 并手动信任。[打开页面与证书信任](../../README.md#debug-https)
+部署成功后可在当前终端的 `fzf` 菜单打开前端用户页、后端管理页或两者，也可跳过。调试选择 Tunnel 后，浏览器直接使用已验证的公网 HTTPS。直接访问本机或局域网时可先打开本轮公开 CA 并核对信任。[打开页面与证书信任](../../README.md#debug-https)
 
 ## 当前商城页面与Demo模式
 
-本地部署＋内网穿透固定使用 `DEMO_MODE=1`、`PAYMENT_MODE=mock`。登录页会展示并允许复制当前配置的管理员、客户实际测试账号密码，支付按模拟成功处理；请为此模式使用专用演示账户与合成数据。服务器部署显式设 `DEMO_MODE=0`，覆盖继承的Demo开关，接口不返回密码；支付沿用显式进程配置，未设置时由后端默认mock。这两个开关不写入 `.runtime/config.env`，终端日志不打印密码；Windows退出时还原调用进程原有环境。
+本地部署＋内网穿透固定使用 `DEMO_MODE=1`、`PAYMENT_MODE=mock`。单项目 Tunnel 每次使用独立演示数据和临时客户密码，登录页展示演示账号，支付按模拟成功处理。已有文件库、数据库和邮件配置保留。联合调试沿用隔离数据和独立 JobsIM。服务器部署显式设 `DEMO_MODE=0`，覆盖继承的Demo开关，接口不返回密码；支付沿用显式进程配置，未设置时由后端默认mock。这两个开关不写入 `.runtime/config.env`，终端日志不打印密码；Windows退出时还原调用进程原有环境。
 
 入口按各自 `index.html` 是否存在，分别优先选用 `代码/项目代码/前端/移动端/Flutter/Dist/ShopClient` 与 `代码/项目代码/前端/后台管理端/Flutter/Dist/ShopAdmin`。完整工程请保留这些已构建目录；独立后端分发未携带对应构建包时，分别回退到 `代码/项目代码/后端/后端代码/client-web`、`admin-web` 随包页面。启动日志显示最终目录，不自动构建Flutter、不复制或覆盖静态目录及运行数据。路径从脚本自身位置解析，改名、中文空格和工程外启动不影响选择。
 
@@ -38,7 +97,7 @@ powershell.exe -NoProfile -File '.\【Windows】部署.ps1' -Plan
 powershell.exe -NoProfile -File '.\【Windows】部署.ps1'
 ```
 
-阅读自述回车，fzf选“本地部署＋内网穿透”或“服务器部署”；取消/空/非法结果不启动业务。静态锁只用于引导；选模式后每次检查Go／fzf及本地模式的cloudflared最新稳定版，达到版本且健康才复用，否则校验后采用项目外缓存；不改全局PATH/执行策略/防火墙/自启。首次两个密码不同且至少12位，数据库留空为本机文件存储。
+阅读自述回车后，默认选择 JobsIMKits 和接入模式。传入 `-Standalone` 可单独部署本地或服务器环境；取消/空/非法结果不启动业务。静态锁只用于引导；选模式后每次检查Go／fzf及本地模式的cloudflared最新稳定版，达到版本且健康才复用，否则校验后采用项目外缓存；不改全局PATH/执行策略/防火墙/自启。首次两个密码不同且至少12位，持久部署使用[独立业务库](../../README.md#postgres19-cutover)。
 
 本地部署的回环和选定私有 IP 使用 HTTPS，自动公网穿透严格校验 HTTPS 源站。首次打开浏览器前核对并信任终端所示的公开 CA。[证书信任步骤](../../README.md#debug-https)
 

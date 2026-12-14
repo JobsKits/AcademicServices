@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -38,7 +39,7 @@ func resetFileDeployment(ctx context.Context, root string, confirm confirmDeploy
 		}
 		release, err := acquireFileStoreLock(dataDir)
 		if err != nil {
-			return fmt.Errorf("不能独占本项目数据目录，请正常停止后端再重试：%w", err)
+			return fmt.Errorf("不能独占本项目数据目录，归零已停止：%w", err)
 		}
 		store := &FileStore{state: state, dir: dataDir, releaseLock: release}
 		defer store.Close()
@@ -72,21 +73,46 @@ func verifyResetSource(root string, initialInfo os.FileInfo, original []byte) er
 
 const resetPGTable = "academic_runtime_state"
 
-func resetPostgresDeployment(ctx context.Context, databaseURL string, confirm confirmDeploymentReset) error {
+// verifyPostgresResetOrigin checks the registered target and holds its row during backup and reset.
+func verifyPostgresResetOrigin(ctx context.Context, connection postgresQuerier, originTable string, receipt deploymentStorageReceipt, lock bool) error {
+	if !receipt.Committed {
+		return errors.New("PostgreSQL 归零需要已提交的本机切换凭据")
+	}
+	query := "SELECT origin_id::text, source_sha256 FROM " + originTable + " WHERE id=1"
+	if lock {
+		query += " FOR SHARE NOWAIT"
+	}
+	var originID, digest string
+	if err := connection.QueryRow(ctx, query).Scan(&originID, &digest); err != nil || originID != receipt.OriginID || digest != receipt.SourceSHA256 {
+		return errors.New("PostgreSQL 归零目标与本地切换凭据不匹配")
+	}
+	return nil
+}
+
+func resetPostgresDeployment(ctx context.Context, databaseURL string, receipt deploymentStorageReceipt, out io.Writer, confirm confirmDeploymentReset) error {
+	if !receipt.Committed {
+		return errors.New("PostgreSQL 归零需要已提交的本机切换凭据")
+	}
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return errors.New("部署配置中的 PostgreSQL 连接设置无法解析")
 	}
+	if err = requireVerifiedPostgresTransport(&config.Config); err != nil {
+		return err
+	}
 	if reservedResetDB(config.Database) {
 		return errors.New("请在部署配置中明确指定本项目专用的 PostgreSQL 库")
 	}
-	connectCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	conn, err := pgx.ConnectConfig(connectCtx, config)
+	conn, recovered, err := connectDeploymentPostgres(ctx, config, receipt, out, os.Getenv("ACADEMIC_RECOVER_LOCAL_POSTGRES") == "1")
 	if err != nil {
-		return errors.New("无法连接部署配置中的 PostgreSQL，请检查目标和服务状态")
+		return err
 	}
 	defer conn.Close(context.Background())
+	connectCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	if err = requirePostgres19(connectCtx, conn); err != nil {
+		return err
+	}
 
 	var database, schema string
 	err = conn.QueryRow(connectCtx, "SELECT current_database(), n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass($1) AND c.relkind = 'r'", resetPGTable).Scan(&database, &schema)
@@ -95,6 +121,10 @@ func resetPostgresDeployment(ctx context.Context, databaseURL string, confirm co
 	}
 	if reservedResetDB(database) || database != config.Database {
 		return errors.New("当前连接与配置的业务数据库不一致，未归零")
+	}
+	originTable := pgx.Identifier{schema, "academic_storage_origin"}.Sanitize()
+	if err = verifyPostgresResetOrigin(connectCtx, conn, originTable, receipt, false); err != nil {
+		return err
 	}
 	table := pgx.Identifier{schema, resetPGTable}.Sanitize()
 	query := "SELECT tableoid::text, xmin::text, schema_version, payload::text FROM ONLY " + table + " WHERE id=1"
@@ -107,6 +137,9 @@ func resetPostgresDeployment(ctx context.Context, databaseURL string, confirm co
 	if _, err := decodeResetState([]byte(payload)); err != nil {
 		return err
 	}
+	if recovered {
+		fmt.Fprintln(out, "本机 PostgreSQL 19 已就绪，业务库已通过归零目标校验。")
+	}
 	target := fmt.Sprintf("PostgreSQL %s / 库 %q / 表 %s", conn.PgConn().Conn().RemoteAddr(), database, table)
 	return confirm(target, true, func(beforeReset func([]byte) error) error {
 		lockCtx, stop := context.WithTimeout(ctx, 12*time.Second)
@@ -117,7 +150,10 @@ func resetPostgresDeployment(ctx context.Context, databaseURL string, confirm co
 		}
 		defer tx.Rollback(context.Background())
 		if _, err := tx.Exec(lockCtx, "LOCK TABLE ONLY "+table+" IN ACCESS EXCLUSIVE MODE NOWAIT"); err != nil {
-			return errors.New("无法独占业务表，请停止本项目后端后重试")
+			return errors.New("无法独占 PostgreSQL 业务表，归零已停止")
+		}
+		if err = verifyPostgresResetOrigin(lockCtx, tx, originTable, receipt, true); err != nil {
+			return err
 		}
 		var active bool
 		err = tx.QueryRow(lockCtx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid())").Scan(&active)

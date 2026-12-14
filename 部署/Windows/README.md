@@ -16,23 +16,82 @@
 
 ## <span id="section-1">一、用途与操作</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-正常入口先展示自述并等待确认，再手输或拖入独立 JobsIM 项目根目录。空回车、仅输入空白或目录校验失败时会重新提示。通过 Windows 部署入口、后端模块和聊天组件校验后，选择调试模式或线上模式。输入结束或 Ctrl+C 可退出目录选择，既有运行会话和部署原点保留。前台运行期间按 Ctrl+C 可停止本轮服务。
+后续部署确认与部署前归零按屏幕提示用 `←` 返回实际上一页。
 
-聊天组件支持 JobsIM 当前的 `代码/项目代码/项目代码/Web` 和原 `代码/项目代码/前端/Web` 布局。目录校验失败会显示具体缺项或原因。
+正常入口先展示自述并等待确认，再手输或拖入 **JobsIMKits 组件目录** 或指向该目录的 `.lnk` 文件夹快捷方式、目录符号链接、目录联接（Junction）。脚本只读取链接的目标路径。空白、失效链接、非目录目标或组件校验失败时继续询问。校验通过后选择调试模式或线上模式，按 `Ctrl+C` 或结束输入可以退出。
+
+真实组件目录须通过学术项目外的归属检查，并含 `jobsim-kits.json`、`Web/` 和 `Flutter/`。目录或 Web 摘要校验失败会显示具体缺项或原因。
 
 ### 1.1、<span id="jobsim-deployment-modes">联合调试与线上接入</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
 | 模式 | 操作与范围 |
 | --- | --- |
-| 调试 | 独立 JobsIM 使用 PowerShell 7.4 或更新稳定版启动回环 HTTPS，学术服务用本轮私有 CA、令牌和隔离数据连接。默认本机 `https://127.0.0.1:8180/client/`，也可明确选择同 Wi-Fi 私有 IPv4；本轮端口由 `ACADEMIC_DEBUG_PORT` 覆盖。健康后显示账号和 Flutter 买方／协调员入口。 |
-| 线上 | 复用已独立部署的 JobsIM。地址和令牌优先取当前进程，其次取学术 `.runtime/config.env`，缺项时提示输入。公信 HTTPS、带授权的健康接口和 Web 组件先通过，学术平台才按原生产配置和正式收款方式启动。 |
+| 调试 | 本地调试访问方式默认「局域网 IP（同网真机，默认）」，可选「局域网 IP ＋ 临时 HTTPS 域名（Cloudflare Tunnel）」。两项均确认局域网地址，第二项还须确认公开。学术部署自动启动本轮 JobsIM 并核验私有就绪回执。 |
+| 线上 | 复用已独立部署的 JobsIM。地址和令牌优先取当前进程，其次取学术 `.runtime/config.env`，缺项时提示输入。公信 HTTPS 与带授权的健康接口先通过，学术平台才按原生产配置和正式收款方式启动。 |
 | 单项目 | 给原部署启动器传入 `-Standalone`，进入原本地／服务器模式。本地继续支持回环、同 Wi-Fi 和需再次确认的临时公网穿透。 |
 
-联合调试在两套私有目录中使用独立的本轮数据，正式配置、数据库和收款码不参与。关闭终端或任一服务退出时回收本轮进程；正常收尾调用 JobsIM 的专属停止入口，Windows Job Object 回收本轮两服务子树。再次启动在确认模式后与同一原点登记的旧联合会话协作交接，身份不明或仍在变更资源的操作保持原锁。调试账号仅显示在当前终端，路径和诊断见运行日志。线上 JobsIM 继续独立管理。
+已有部署时，单项目入口先复用可用的 fzf 选择模式和访问范围，再交接旧会话。选择临时公网还须先确认发布。取消模式或公网发布时，旧会话继续运行。首次部署按原流程准备选择器。
 
-浏览器或真机按终端地址和公开证书路径访问。Flutter 使用终端打印的 `lib/main.dart` 与 `lib/main_coordinator.dart` 命令。源码、隔离预检／恢复已核验，Windows 原生控制台、Job Object 回收、真实双服务启动和设备连接待验。[HTTPS 信任步骤](../README.md#debug-https)
+联合调试只需选择一次组件目录。学术部署从组件目录的父目录或学术项目旁的 `JobsIM` 目录定位与所选 Web 组件摘要一致的完整工程，使用其 `host-run` 生成本轮私有 `host-chat-ready.json`。已独立启动宿主调试服务时，可用 `ACADEMIC_JOBSIM_READY_FILE` 指定该实例的回执。联合调试及单项目临时公网默认在已经登记的本机学术 PostgreSQL 19 库中创建本轮独立模式，流程无须输入数据库连接串。需要专用调试库时，可事先设置 `ACADEMIC_DEBUG_DATABASE_URL`。JobsIM 使用自己独立的数据库及配置。关窗回收本轮自动启动的 JobsIM、学术服务及隧道。显式复用的 JobsIM 实例由原终端管理。 [学术数据库配置](../README.md#postgres19-cutover)
+
+学术 Tunnel 只转发学术服务。临时域名通过公网 HTTPS 检查后可直接打开。选择局域网或从穿透退回时，部署机浏览器菜单优先使用已通过本轮 CA 检查的 `127.0.0.1` 入口。手机扫码和 Flutter 真机继续使用同网 IP。下载公开 CA 后，按终端指纹确认各设备的证书信任。Flutter 使用终端打印的 `lib/main.dart` 与 `lib/main_coordinator.dart` 命令。源码、隔离预检／恢复已核验，Windows 原生控制台、Job Object 回收、真实双服务启动和设备连接待验。[HTTPS 信任步骤](../README.md#debug-https)
 
 完整依赖、平台/架构边界、检查命令、配置、日志、备份和HTTPS说明见[部署总说明](../README.md)。当前系统的真实验证状态也在总说明中，不能将源码存在等同实机部署通过。
+
+### 1.2、<span id="deployment-flow">部署流程</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+
+联合调试直接使用本轮隔离数据，归零菜单用于线上或单项目部署中明确申请归零的情况。联合调试在访问范围确认后定位 JobsIM 工程或核验显式回执。
+
+[在浏览器中缩放此流程图](../部署流程阅读版.html#Windows)。
+
+```mermaid
+flowchart TD
+    begin["双击 Windows 快捷入口或运行 PowerShell 脚本"] --> confirm{"阅读自述并确认"}
+    confirm -->|取消| stop["结束本次部署"]
+    confirm -->|回车| preflight["校验系统与源码"]
+    preflight --> launch{"使用哪个部署入口？"}
+    launch -->|默认入口| kits["输入或拖入 JobsIMKits 目录或链接<br/>按真实目录校验清单与 Web 摘要"]
+    launch -->|-Standalone| reset["确认是否申请数据库归零"]
+    kits --> joint{"选择调试模式或线上模式"}
+    joint -->|调试| scope{"本地调试访问方式"}
+    scope -->|局域网默认 / 局域网加临时 HTTPS| lan["确认同网 IPv4 地址和端口"]
+    lan -->|仅局域网| debug["定位匹配的 JobsIM 工程或核验显式回执"]
+    lan -->|加临时 HTTPS| consent["确认公开学术服务"]
+    consent --> debug
+    scope -->|取消| stop
+    debug -->|来源不可用| stop
+    lan -->|返回| scope
+    consent -->|返回| lan
+    joint -->|线上| online["核验已有 JobsIM HTTPS 及带授权的健康接口"]
+    online --> reset
+    reset --> origin["预检并登记资源原点<br/>申请归零时打开归零菜单"]
+    origin -->|取消或失败| stop
+    origin -->|通过| configure["沿用线上选择或配置单项目模式"]
+    debug --> isolation["预检并登记资源原点，准备本轮隔离调试数据"]
+    isolation --> build
+    configure --> build["准备工具与账户配置，构建后端并签发 HTTPS 证书"]
+    build --> connection{"联合调试？"}
+    connection -->|是| jobsim["自动启动独立 JobsIM 或复用指定实例<br/>核验私有回执和回环 HTTPS"]
+    jobsim -->|通过| launchServer["启动学术服务并验证 PostgreSQL 19.x 存储目标"]
+    jobsim -->|失败| stop
+    connection -->|否| launchServer
+    launchServer --> healthy{"本轮 HTTPS 源站健康？"}
+    healthy -->|否| stop
+    healthy -->|是| access{"检查所选 HTTPS 入口"}
+    access -->|本机或同一 Wi-Fi| direct["分别核验本机浏览器和真机入口，提示证书信任"]
+    access -->|临时公网| tunnel{"等待域名及公网 HTTPS<br/>默认 60 秒，到点重试一次"}
+    tunnel -->|是| public["显示临时公网地址，联合调试同时显示局域网入口"]
+    tunnel -->|复检失败或进程退出| recovery{"选择穿透处理方式"}
+    recovery -->|继续等待，限存活进程| tunnel
+    recovery -->|重建| reconnect["回收旧隧道，申请新域名"]
+    reconnect --> tunnel
+    recovery -->|退回、Esc 或无交互| fallback["回收隧道，联合调试回到局域网，单项目回到本机"]
+    access -->|线上或服务器| server["运行 HTTPS 源站，验证已配置的公网反向代理"]
+    direct --> run["前台运行，退出时回收本轮学术服务及自动启动的 JobsIM"]
+    public --> run
+    fallback --> run
+    server --> run
+```
 
 ## 二、<span id="minimum-machine">最低支持机器配置</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
@@ -69,15 +128,21 @@ powershell.exe -NoProfile -File '.\【Windows】部署.ps1\【Windows】部署.p
 .\【Windows】部署.cmd\【Windows】部署.cmd -Standalone
 ```
 
-传入 `-Standalone` 后阅读自述并回车，用 fzf 选择「本地部署」或「服务器部署」。本地默认「仅本机／模拟器」，也可另选「同一 Wi-Fi 真机调试（局域网）」或「临时公网穿透」。Esc、空结果和选择异常均停止。初始回车授权必要的引导工具准备；静态锁只用于Bootstrap。模式确认后正常部署每次查询官方最新稳定Go／fzf，临时公网穿透另查cloudflared；达到该版本且健康的工具可复用，否则在项目外版本缓存校验后采用，不覆盖全局安装。
+传入 `-Standalone` 后阅读自述并回车，用 fzf 选择「本地部署」或「服务器部署」。本地访问范围首项为「Cloudflare Tunnel（临时公网）」，也可另选「仅本机／模拟器」或「同一 Wi-Fi 真机调试（局域网）」。Esc、空结果和选择异常均停止。初始回车授权必要的引导工具准备；静态锁只用于Bootstrap。模式确认后正常部署每次查询官方最新稳定Go／fzf，确认 Tunnel 后查询 cloudflared 的官方稳定版。缺少时准备，旧版尝试升级，健康目标版复用。校验后使用项目外版本缓存，失败时复检已有健康工具。
 
 
-**仅本机／模拟器（默认）**　提供回环 HTTPS。首次打开浏览器前，核对并信任终端显示的公开 CA。回环地址以可复制文字显示。[证书信任步骤](../README.md#debug-https)
+**仅本机／模拟器**　提供回环 HTTPS。首次打开浏览器前，核对并信任终端显示的公开 CA。回环地址以可复制文字显示。[证书信任步骤](../README.md#debug-https)
 
 **编译用时**　版本解析器、后端与需要时构建的二维码工具分别显示开始、每约 5 秒的已用时间、结束用时及结果。构建失败见本轮日志，按 Ctrl+C 可取消。
 
 <span id="lan-debug"></span>**同一 Wi-Fi 真机调试（局域网）**　确认本机接口已分配、与手机同网的私有 IPv4 地址和端口。MacOS 之外，如有多张网卡，先按 fzf 列表选择与手机同网的地址。健康检查通过后终端给出用户端、API 和二维码。默认端口为 `8080`，例如 Safari 使用 `https://192.168.1.15:8080/client/`，Flutter 调试使用 `--dart-define=API_BASE_URL=https://192.168.1.15:8080/api/v1`；以终端实际输出为准。该模式用于可信内网的合成测试数据。首次访问时先在手机上信任公开 CA。[证书信任步骤](../README.md#debug-https)
-“临时公网穿透”：首次设置两组密码，确认本次公网发布后编译；本次进程强制production、回环监听与同源策略，不覆盖已有配置文件。脚本先拒绝已占用端口，再启动本次后端，回环 HTTPS 通过严格验证且该子进程仍存活后才创建 Cloudflare Quick Tunnel，隧道使用公开 CA 验证回环 HTTPS 源站；终端显示实际 `/client/` 与 `/admin/` URL。无需Cloudflare账号、自有域名或先购买套餐。大陆网络可能无法连接，不能承诺一次即通；45秒无随机地址即停止并回收本次进程，查看日志或使用下述cpolar备选。可仅为当前进程设置 `TUNNEL_START_TIMEOUT` 为1至300秒，不代表延长服务商可用性保证。
+「Cloudflare Tunnel（临时公网）」独立确认后才开启。单项目使用本轮独立合成数据，隔离已有库和 SMTP 配置。连接器通过 HTTP/2 连接 Cloudflare，严格核验 HTTPS 源站 CA 和证书主机名。脚本使用系统信任校验临时网址的健康接口、用户页和已构建的管理页，全部通过后再显示公网入口。
+
+终端默认倒计时 60 秒，提前就绪即显示地址。可用当前进程的 `TUNNEL_START_TIMEOUT` 设置每轮 1 至 300 秒。倒计时结束会重新读取当前域名并复检一次，仍未通过时用 `fzf` 选择后续操作。
+
+- **继续等待**保留当前隧道，重新计时。进程已退出时只提供重建和退回。
+- **重新 Tunnel 穿透**先回收本轮连接器，再申请新域名。每次重建都读取独立日志，不重启后端或 JobsIM。
+- **退回局域网部署**回收隧道，保留联合调试的局域网入口。单项目模式退回本机。按 `Esc` 或无法交互时也会退回。按 `Ctrl+C` 停止本轮服务。
 
 “服务器部署”：保留原监听/数据库配置，编译并前台运行后端，不启动隧道、不开放防火墙。部署方配置反向代理或固定域名入口时使用该模式，并按实际正式方案配置源站与 TLS。
 
@@ -85,7 +150,7 @@ powershell.exe -NoProfile -File '.\【Windows】部署.ps1\【Windows】部署.p
 
 可通过当前进程 `GO_BIN`、`FZF_BIN`、`CLOUDFLARED_BIN` 指向已验证的原生工具；正常部署仍比较本次官方最新稳定版本，显式旧路径不合要求时停止而不擅自覆盖。平台是否有当前正式资产以本次官方元数据为准；缺包返回unsupported，不下载另一架构或拿旧锁冒充最新。仅已安装原生工具达到该正式版本且健康时可继续；否则按平台说明另行准备后重试。Alpine仍检查musl执行兼容，不混装edge或glibc。
 
-首次配置时使用 `127.0.0.1:8080`，数据库连接串留空即为单实例文件模式；管理员与客户各设置不同的非默认密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。再次启动会复用 `../../代码/项目代码/后端/后端代码/.runtime/config.env`，应先确认它的监听、账户与数据目标；不要为了重新输入密码删除现有数据或配置。默认文件模式不需要先安装 PostgreSQL。窗口保持运行，再开一个终端做健康检查。只有选择公网穿透才自动启动 Quick Tunnel。下面手动客户端段落用于替代路线与固定地址。
+首次配置时使用 `127.0.0.1:8080`，持久部署需填写独立的 PostgreSQL 19.x 连接串；管理员与客户各设置不同的非默认密码（MacOS 本地调试至少4字符；服务器及其它平台至少12字符）。再次启动会复用 `../../代码/项目代码/后端/后端代码/.runtime/config.env`，应先确认它的监听、账户与数据目标；不要为了重新输入密码删除现有数据或配置。持久部署与调试库配置见[PostgreSQL 19 切换说明](../README.md#postgres19-cutover)。窗口保持运行，再开一个终端做健康检查。只有选择公网穿透才自动启动 Quick Tunnel。下面手动客户端段落用于替代路线与固定地址。
 
 ```powershell
 curl.exe --fail --cacert 'C:\本轮公开CA目录\root-ca.pem' 'https://127.0.0.1:8080/healthz'
@@ -122,7 +187,7 @@ $env:PROCESSOR_ARCHITEW6432
 | `academic` | `https://127.0.0.1:8080` | 在学术服务部署的私有配置中先设置 `PUBLIC_BASE_URL` 为此隧道已分配的 HTTPS 入口。页面、`/api/v1/`、私有文件共用一个 HTTPS 主机名 |
 | `repair` | 按李林哲项目自己的部署说明 | 李林哲项目整站使用另一个 HTTPS 主机名；先在其项目中启动对应后端 |
 
-两个项目各自保留原数据目录、配置和账号。不能让文件模式实例共享一个 `state.json`，不能让 Mac 与 Windows 同时写同步盘中的同一份状态。默认Quick路线分别在两个项目选择本地模式，会得到两个不同随机HTTPS地址，各窗口只管理本次后端和隧道。选择 cpolar 手动路线时，先确定已分配的 HTTPS 入口，并写入学术服务的 `PUBLIC_BASE_URL`。启动对应的 cpolar 隧道和两项目的服务器模式，核对各自健康响应。只运行本项目时只启动 `academic`。
+两个项目各自保留原数据目录、配置和账号。学术服务的旧 `state.json` 与切换凭据须保留，跨主机切换前先核对独立数据库及角色。默认Quick路线分别在两个项目选择本地模式，会得到两个不同随机HTTPS地址，各窗口只管理本次后端和隧道。选择 cpolar 手动路线时，先确定已分配的 HTTPS 入口，并写入学术服务的 `PUBLIC_BASE_URL`。启动对应的 cpolar 隧道和两项目的服务器模式，核对各自健康响应。只运行本项目时只启动 `academic`。
 
 在工程目录之外的客户端私有目录新建 `cpolar-private.yml`。下例只有占位文本，必须把 `REPLACE_WITH_PRIVATE_TOKEN` 在本机编辑器中替换为本账户 Token；不要将真实值放入仓库、聊天、截图或命令历史。若用已有 cpolar 服务或 GUI 管理配置，先备份原文件并增量合并，保留其它隧道，不要用这个示例覆盖现有配置。
 
@@ -180,6 +245,8 @@ $quickConfig = Join-Path (Get-Location) ('quick-' + [guid]::NewGuid().ToString('
 .\cloudflared.exe tunnel `
   --config $quickConfig `
   --no-autoupdate `
+  --protocol http2 `
+  --origin-server-name localhost `
   --origin-ca-pool 'C:\本轮公开CA目录\root-ca.pem' `
   --url https://127.0.0.1:8080
 ```
@@ -200,7 +267,7 @@ $quickConfig = Join-Path (Get-Location) ('quick-' + [guid]::NewGuid().ToString('
 
 5、睡眠、合盖、关机、宽带断开或系统重启都会影响访问。Windows先检查当前电源计划、笔记本合盖动作及更新重启时间；需要常驻时再由操作者选择服务或任务计划，明确运行账户、工作目录与日志位置。本文不默认修改电源计划、注册后台任务或更改防火墙。 速度取决于主机宽带上行、隧道套餐及真实网络，低访问量也不能保证大附件快速传输。
 
-6、自动本地模式在本项目窗口按 `Ctrl+C`，脚本只回收本次创建的后端与隧道，不按进程名或端口杀其它服务；任一子进程先退出，也会停止另一进程。Shell先TERM宽限最多5秒，再强制结束本次仍存活的子进程；Windows只操作本次Process对象。手动模式停止时先关闭这两个公网隧道：前台进程按 `Ctrl+C`；GUI/服务模式只禁用对应两条隧道，不停止其它项目的共用服务。再从外部网络发一个新的健康请求，确认入口已不能到达本机；缓存页面仍显示不代表隧道仍在线。长期不用时，在提供商后台撤销对应路由/域名绑定；Token疑似泄露时在后台撤销并重新签发，不能只隐藏网址。
+6、自动本地模式在本项目窗口按 `Ctrl+C`，脚本只回收本轮创建的进程。隧道单独退出时保留后端，可重建穿透或退回本地。手动模式先关闭公网隧道，前台进程按 `Ctrl+C`，GUI／服务模式只禁用对应隧道，不停止其它项目的共用服务。再从外部网络发一个新的健康请求，确认入口已不能到达本机。缓存页面仍显示不代表隧道仍在线。长期不用时，在提供商后台撤销对应路由或域名绑定。Token 疑似泄露时应撤销并重新签发。
 
 7、随后在后端窗口按 `Ctrl+C`，正常退出后备份整个 `../../代码/项目代码/后端/后端代码/data/` 与有效部署配置。公网域名、隧道停用不会自动删除本地数据；卸载客户端也不等于后台路由已经撤销。密钥/Token与业务备份分开保管，恢复前保留当前数据副本，不用重装覆盖原文件。
 
@@ -210,7 +277,7 @@ $quickConfig = Join-Path (Get-Location) ('quick-' + [guid]::NewGuid().ToString('
 | --- | --- |
 | fzf取消/空选/报错 | 业务尚未启动；排查终端是否交互、工具版本能力和日志，再重新明确选择，不使用参数绕过菜单 |
 | 没有原生工具资产 | 查看平台/架构与受信仓候选，健康原生工具可按当前进程变量指定；不使用其它架构或修改系统源蒙混安装 |
-| 隧道地址45秒超时 | 查看cloudflared子日志、网络与官方Quick限制；可按本平台cpolar备选操作；失败已回收本次后端与隧道 |
+| 60 秒倒计时后仍未就绪 | 核对最后一次检查的路径、HTTP 状态及 curl 退出码，查看当前连接器日志。按菜单续等、重建或退回。 |
 | 502 / 无法连接本机 | 先看本机 `/healthz`，再核对隧道目标端口与所在主机；不要先开放防火墙或改监听为全网 |
 | 首页能开，提交被拒 | 检查公网 `Host` 是否被改成 localhost、浏览器 `Origin` 是否同源、实际 API 是否请求同一 HTTPS 主机 |
 | 页面显示演示样例 | 检查健康/API响应、前端实际服务地址和服务端日志；通过真实写入刷新重读判断是否连通 |
@@ -232,7 +299,7 @@ $quickConfig = Join-Path (Get-Location) ('quick-' + [guid]::NewGuid().ToString('
 ## 四、<span id="undeployment">反部署与数据去向</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
 - 双击 [【Windows】双击反部署（快捷入口）.cmd](./【Windows】双击反部署（快捷入口）.cmd)，实际逻辑位于 [【Windows】反部署.ps1](./【Windows】反部署.ps1/【Windows】反部署.ps1)，详细操作见其[就近说明](./【Windows】反部署.ps1/README.md)。先关闭部署运行窗口，再执行反部署；活动/未知锁不强抢。
-- 部署写入前记录 `.runtime`、`.tools` 的原文件、摘要与权限，封存实际变化；原点位于后端的 `.deployment-state/windows/`。共用 owner 防止跨系统把同一后端资源误当本系统新建对象。无原点旧部署、后来变化或归属不明对象保留并报错。
+- 部署写入前记录 `.runtime`、`.tools` 的原文件、摘要与权限，封存实际变化。原点位于后端的 `.deployment-state/windows/`。再次部署会校验并私有备份已登记的 `.runtime/config.env` 内容修改，反部署保留手工修改的配置。共用 owner 校验平台归属，无原点旧部署、其它后来变化或归属不明对象保留并报告。 [配置与恢复协议](../README.md#lifecycle-protocol)
 - 反部署时回车进入[共用数据库归零](../README.md#database-reset)，任意非空行跳过并保留数据。完成默认取消的危险确认和空格复核后，只停止登记进程并按原点恢复资源。
 - 外部 PostgreSQL 的业务记录由共用归零入口按已配置的专用数据库处理；原有 SDK、共享和未知资源按原点核验保留。
 - 收据含原配置，备份含匹配账户资料，须私有保管。失败保持相同数据策略重试；备份变化、源快照变化、未知锁和后续文件变化均先保留现场。部署完成记录不自动清除，重复反部署只读确认，无二次清理；再次部署前先将整个 `.deployment-state` 私密归档到项目外，不自动复用旧原点。

@@ -30,7 +30,7 @@ func ResetDeployedDatabase(ctx context.Context, root, desktop, pathBase string, 
 
 func resetDeployedDatabase(ctx context.Context, root, desktop, pathBase string, in io.Reader, out io.Writer, allowMissingFileState bool, menuForRoot func(context.Context, string) (resetMenu, error)) error {
 	fmt.Fprintln(out, "学术服务平台｜数据库数据归零（高危）")
-	fmt.Fprintln(out, "请先停止独立调试实例的后端。归零后恢复项目默认数据。选择菜单用 ↑/↓、回车，按 Esc 或 Ctrl+C 可取消。")
+	fmt.Fprintln(out, "归零后恢复项目默认数据。在归零菜单用 ↑/↓、回车，按 Esc 或 Ctrl+C 可取消。")
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return err
@@ -43,6 +43,28 @@ func resetDeployedDatabase(ctx context.Context, root, desktop, pathBase string, 
 	databaseURL, err := resetDatabaseURL(config)
 	if err != nil {
 		return err
+	}
+	receiptPath := filepath.Join(root, "data", ".postgres-cutover.json")
+	receipt, hasReceipt, err := readDeploymentStorageReceipt(receiptPath)
+	if err != nil {
+		return err
+	}
+	if databaseURL != "" && (!hasReceipt || !receipt.Committed) {
+		return errors.New("PostgreSQL 归零缺少已提交的本机切换凭据。请先核对目标并完成数据库切换")
+	}
+	if hasReceipt && databaseURL == "" {
+		return errors.New("本地记录了 PostgreSQL 切换，请先核对已提交的目标，保留两侧数据")
+	}
+	verifyDeployment := func() error {
+		current, err := readResetFile(root, ".runtime", "config.env")
+		if err != nil || !bytes.Equal(current, config) {
+			return errors.New("部署配置有变更，已停止归零。请重新运行并核对目标")
+		}
+		currentReceipt, currentExists, err := readDeploymentStorageReceipt(receiptPath)
+		if err != nil || currentExists != hasReceipt || currentReceipt != receipt {
+			return errors.New("数据库切换凭据有变更，已停止归零")
+		}
+		return ctx.Err()
 	}
 	if desktop == "" {
 		home, _ := os.UserHomeDir()
@@ -62,6 +84,9 @@ func resetDeployedDatabase(ctx context.Context, root, desktop, pathBase string, 
 			return err
 		}
 		beforeReset := func(payload []byte) error {
+			if err := verifyDeployment(); err != nil {
+				return err
+			}
 			if backupDir != "" {
 				location, err := saveResetBackup(backupDir, target, postgres, payload)
 				if err != nil {
@@ -69,27 +94,17 @@ func resetDeployedDatabase(ctx context.Context, root, desktop, pathBase string, 
 				}
 				fmt.Fprintf(out, "备份已校验：%s\n", location)
 			}
-			current, err := readResetFile(root, ".runtime", "config.env")
-			if err != nil || !bytes.Equal(current, config) {
-				return errors.New("部署配置有变更，已停止归零。请重新运行并核对目标")
-			}
-			return ctx.Err()
+			return verifyDeployment()
 		}
 		if err := run(beforeReset); err != nil {
 			return err
 		}
-		const completed = "归零完成。重新启动后端即可使用默认数据。"
-		_, noColor := os.LookupEnv("NO_COLOR")
-		if stream, ok := out.(*os.File); ok && stream == os.Stdout &&
-			os.Getenv("ACADEMIC_RESET_COLOR") == "1" && !noColor && os.Getenv("PLAIN_OUTPUT") != "1" {
-			fmt.Fprintln(out, "\x1b[1;32m"+completed+"\x1b[0m")
-		} else {
-			fmt.Fprintln(out, completed)
-		}
+		writeResetStyled(out, "归零完成。重新启动后端即可使用默认数据。", "1;32")
+		fmt.Fprintln(out)
 		return nil
 	}
 	if databaseURL != "" {
-		return resetPostgresDeployment(ctx, databaseURL, reset)
+		return resetPostgresDeployment(ctx, databaseURL, receipt, out, reset)
 	}
 	if allowMissingFileState {
 		if _, err := os.Lstat(filepath.Join(root, "data", "state.json")); errors.Is(err, os.ErrNotExist) {
@@ -128,7 +143,22 @@ const (
 	resetRetryConfirm  = "重新输入确认词"
 	resetMenuBack      = "返回上一层"
 	resetMenuCancel    = "取消本轮"
+	resetDangerPrompt  = "不备份将永久清除业务数据。请输入全大写 YES 确认（区分大小写，Ctrl+C 取消）："
 )
+
+func writeResetStyled(out io.Writer, text, style string) {
+	_, noColor := os.LookupEnv("NO_COLOR")
+	term := os.Getenv("TERM")
+	if out == os.Stdout && os.Getenv("ACADEMIC_RESET_COLOR") == "1" && !noColor &&
+		os.Getenv("PLAIN_OUTPUT") != "1" && os.Getenv("IS_SOURCETREE_RUNTIME") != "1" &&
+		term != "dumb" && (term != "" || runtime.GOOS == "windows") {
+		if info, err := os.Stdout.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			fmt.Fprintf(out, "\x1b[%sm%s\x1b[0m", style, text)
+			return
+		}
+	}
+	fmt.Fprint(out, text)
+}
 
 func chooseResetBackup(ctx context.Context, menu resetMenu, in *bufio.Reader, out io.Writer, root, desktop, pathBase string) (string, error) {
 	for {
@@ -157,7 +187,7 @@ func chooseResetBackup(ctx context.Context, menu resetMenu, in *bufio.Reader, ou
 
 func confirmResetWithoutBackup(ctx context.Context, menu resetMenu, in *bufio.Reader, out io.Writer) error {
 	for {
-		fmt.Fprint(out, "不备份将永久清除业务数据。输入全大写 YES 确认（区分大小写，Ctrl+C 取消）：")
+		writeResetStyled(out, resetDangerPrompt, "1;31")
 		answer, err := readResetLine(ctx, in)
 		if err != nil {
 			return err

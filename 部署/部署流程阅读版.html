@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>学术服务平台 · 部署流程图</title>
+    <link rel="stylesheet" href="../需求/阅读资源/reading-diagrams.css">
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; background: #f5f6f1; color: #1c362c; font: 16px/1.7 system-ui, sans-serif; }
+        main { max-width: 1180px; margin: auto; padding: clamp(16px, 4vw, 40px); }
+        header, section { border-bottom: 1px solid #d5ded3; padding-bottom: 16px; }
+        header nav, main > nav { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+        h1 { margin: .6rem 0; line-height: 1.25; }
+        h2 { margin: 2rem 0 .25rem; }
+        a { color: #145f44; text-underline-offset: .2em; }
+        p { margin: .5rem 0; }
+        pre { max-width: 100%; overflow: auto; background: #e7ede3; padding: 1rem; border-radius: .75rem; }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <nav aria-label="相关文档">
+            <a href="./README.md">部署说明</a>
+            <a href="../代码/工程总览/工程总览阅读版.html">工程总览</a>
+        </nav>
+        <h1>学术服务平台 · 部署流程图</h1>
+    </header>
+    <!-- BEGIN DEPLOYMENT DIAGRAMS -->
+    <nav aria-label="操作系统">
+        <a href="#MacOS">MacOS</a>
+        <a href="#Windows">Windows</a>
+        <a href="#Ubuntu">Ubuntu</a>
+        <a href="#Debian">Debian</a>
+        <a href="#RockyLinux">RockyLinux</a>
+        <a href="#AlibabaCloudLinux">AlibabaCloudLinux</a>
+        <a href="#Alpine">Alpine</a>
+        <a href="#FreeBSD">FreeBSD</a>
+    </nav>
+    <section id="MacOS">
+        <h2>MacOS</h2>
+        <p><a href="./MacOS/README.md#deployment-flow">部署步骤原稿</a> · <a href="./MacOS/代码地图/代码地图阅读版.html">本平台代码地图</a></p>
+        <pre class="mermaid">flowchart TD
+    begin["双击 MacOS 快捷入口或运行包内脚本"] --&gt; confirm{"阅读自述并确认"}
+    confirm --&gt;|取消| stop["结束本次部署"]
+    confirm --&gt;|回车| preflight["校验系统与源码"]
+    preflight --&gt; launch{"使用哪个部署入口？"}
+    launch --&gt;|默认入口| kits["输入或拖入 JobsIMKits 目录或链接&lt;br/&gt;按真实目录校验清单与 Web 摘要"]
+    launch --&gt;|--standalone| standalone["选择单项目的本机、同一 Wi-Fi、临时公网或服务器入口"]
+    kits --&gt; mode{"选择调试模式或线上模式"}
+    mode --&gt;|调试| scope{"本地调试访问方式"}
+    scope --&gt;|局域网默认 / 局域网加临时 HTTPS| lan["确认同网 IPv4 地址和端口"]
+    lan --&gt;|仅局域网| debug["定位匹配的 JobsIM 工程或核验显式回执"]
+    lan --&gt;|加临时 HTTPS| consent["确认公开学术服务"]
+    consent --&gt; debug
+    scope --&gt;|取消| stop
+    debug --&gt;|来源不可用| stop
+    lan --&gt;|返回| scope
+    consent --&gt;|返回| lan
+    mode --&gt;|线上| online["使用已通过 HTTPS 和授权健康检查的 JobsIM"]
+    debug --&gt; prepare["完成归零选择，预检并登记资源原点，按选择执行归零"]
+    online --&gt; prepare
+    standalone --&gt; prepare
+    prepare --&gt;|取消或失败| stop
+    prepare --&gt;|通过| build["准备工具与账户配置，构建后端并签发 HTTPS 证书"]
+    build --&gt; connection{"联合调试？"}
+    connection --&gt;|是| jobsim["自动启动独立 JobsIM 或复用指定实例&lt;br/&gt;核验私有回执和回环 HTTPS"]
+    jobsim --&gt;|通过| launchServer["启动学术服务并验证 PostgreSQL 19.x 存储目标"]
+    jobsim --&gt;|失败| stop
+    connection --&gt;|否| launchServer
+    launchServer --&gt; healthy{"本轮 HTTPS 源站健康？"}
+    healthy --&gt;|否| stop
+    healthy --&gt;|是| access{"检查所选 HTTPS 入口"}
+    access --&gt;|本机或同一 Wi-Fi| direct["本机浏览器用回环地址，同网手机扫码"]
+    access --&gt;|临时公网| tunnel{"60 秒内或到时复检通过？"}
+    tunnel --&gt;|是| public["显示临时公网地址，联合调试同时显示局域网入口"]
+    tunnel --&gt;|否| recovery{"fzf 选择恢复方式"}
+    recovery --&gt;|继续等待或重新穿透| tunnel
+    recovery --&gt;|退回局域网或本机| direct
+    access --&gt;|线上或服务器| server["运行 HTTPS 源站，验证已配置的公网反向代理"]
+    direct --&gt; run["前台运行，退出时回收本轮学术服务及自动启动的 JobsIM"]
+    public --&gt; run
+    server --&gt; run
+</pre>
+    </section>
+    <section id="Windows">
+        <h2>Windows</h2>
+        <p><a href="./Windows/README.md#deployment-flow">部署步骤原稿</a> · <a href="./Windows/代码地图/代码地图阅读版.html">本平台代码地图</a></p>
+        <pre class="mermaid">flowchart TD
+    begin["双击 Windows 快捷入口或运行 PowerShell 脚本"] --&gt; confirm{"阅读自述并确认"}
+    confirm --&gt;|取消| stop["结束本次部署"]
+    confirm --&gt;|回车| preflight["校验系统与源码"]
+    preflight --&gt; launch{"使用哪个部署入口？"}
+    launch --&gt;|默认入口| kits["输入或拖入 JobsIMKits 目录或链接&lt;br/&gt;按真实目录校验清单与 Web 摘要"]
+    launch --&gt;|-Standalone| reset["确认是否申请数据库归零"]
+    kits --&gt; joint{"选择调试模式或线上模式"}
+    joint --&gt;|调试| scope{"本地调试访问方式"}
+    scope --&gt;|局域网默认 / 局域网加临时 HTTPS| lan["确认同网 IPv4 地址和端口"]
+    lan --&gt;|仅局域网| debug["定位匹配的 JobsIM 工程或核验显式回执"]
+    lan --&gt;|加临时 HTTPS| consent["确认公开学术服务"]
+    consent --&gt; debug
+    scope --&gt;|取消| stop
+    debug --&gt;|来源不可用| stop
+    lan --&gt;|返回| scope
+    consent --&gt;|返回| lan
+    joint --&gt;|线上| online["核验已有 JobsIM HTTPS 及带授权的健康接口"]
+    online --&gt; reset
+    reset --&gt; origin["预检并登记资源原点&lt;br/&gt;申请归零时打开归零菜单"]
+    origin --&gt;|取消或失败| stop
+    origin --&gt;|通过| configure["沿用线上选择或配置单项目模式"]
+    debug --&gt; isolation["预检并登记资源原点，准备本轮隔离调试数据"]
+    isolation --&gt; build
+    configure --&gt; build["准备工具与账户配置，构建后端并签发 HTTPS 证书"]
+    build --&gt; connection{"联合调试？"}
+    connection --&gt;|是| jobsim["自动启动独立 JobsIM 或复用指定实例&lt;br/&gt;核验私有回执和回环 HTTPS"]
+    jobsim --&gt;|通过| launchServer["启动学术服务并验证 PostgreSQL 19.x 存储目标"]
+    jobsim --&gt;|失败| stop
+    connection --&gt;|否| launchServer
+    launchServer --&gt; healthy{"本轮 HTTPS 源站健康？"}
+    healthy --&gt;|否| stop
+    healthy --&gt;|是| access{"检查所选 HTTPS 入口"}
+    access --&gt;|本机或同一 Wi-Fi| direct["分别核验本机浏览器和真机入口，提示证书信任"]
+    access --&gt;|临时公网| tunnel{"等待域名及公网 HTTPS&lt;br/&gt;默认 60 秒，到点重试一次"}
+    tunnel --&gt;|是| public["显示临时公网地址，联合调试同时显示局域网入口"]
+    tunnel --&gt;|复检失败或进程退出| recovery{"选择穿透处理方式"}
+    recovery --&gt;|继续等待，限存活进程| tunnel
+    recovery --&gt;|重建| reconnect["回收旧隧道，申请新域名"]
+    reconnect --&gt; tunnel
+    recovery --&gt;|退回、Esc 或无交互| fallback["回收隧道，联合调试回到局域网，单项目回到本机"]
+    access --&gt;|线上或服务器| server["运行 HTTPS 源站，验证已配置的公网反向代理"]
+    direct --&gt; run["前台运行，退出时回收本轮学术服务及自动启动的 JobsIM"]
+    public --&gt; run
+    fallback --&gt; run
+    server --&gt; run
+</pre>
+    </section>
+    <section id="Ubuntu">
+        <h2>Ubuntu</h2>
+        <p><a href="./Ubuntu/README.md#deployment-flow">部署步骤原稿</a> · <a href="./Ubuntu/代码地图/代码地图阅读版.html">本平台代码地图</a></p>
+        <pre class="mermaid">flowchart TD
+    begin["运行 Ubuntu 部署入口&lt;br/&gt;桌面快捷入口或 Bash 脚本"] --&gt; confirm{"阅读自述并确认"}
+    confirm --&gt;|取消| stop["结束本次部署"]
+    confirm --&gt;|回车| preflight["校验系统与源码&lt;br/&gt;已有部署时先选择本轮模式"]
+    preflight --&gt; reset{"是否申请数据库归零？"}
+    reset --&gt;|直接回车| reuse["保留现有业务数据"]
+    reset --&gt;|输入内容后回车| pending["记录归零选择"]
+    reuse --&gt; origin["预检、核验旧进程并登记资源原点"]
+    pending --&gt; origin
+    origin --&gt; cleanup{"已申请归零？"}
+    cleanup --&gt;|是| erase["打开归零菜单，确认后执行"]
+    erase --&gt;|完成| configure
+    erase --&gt;|取消或失败| stop
+    cleanup --&gt;|否| configure["首次运行时选择本地或服务器部署&lt;br/&gt;准备工具、配置账户和监听地址"]
+    configure --&gt; build["按锁定的业务依赖构建后端并签发本轮 HTTPS 证书"]
+    build --&gt; database["验证 PostgreSQL 19.x 和本轮存储目标"]
+    database --&gt; healthy{"本轮 HTTPS 源站健康？"}
+    healthy --&gt;|否| stop
+    healthy --&gt;|是| access{"按所选方式开放入口"}
+    access --&gt;|本机或同一 Wi-Fi| direct["显示本机地址与证书信任信息&lt;br/&gt;同网调试另给局域网地址和二维码"]
+    access --&gt;|临时公网| connect["启动 HTTP/2 隧道"]
+    connect --&gt; tunnel{"默认倒计时 60 秒，超时复检一次&lt;br/&gt;公网 HTTPS、健康接口及页面通过？"}
+    tunnel --&gt;|是| public["显示临时公网地址与二维码"]
+    tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
+    choice --&gt;|继续等待，限原连接器仍在运行| tunnel
+    choice --&gt;|重新 Tunnel 穿透| connect
+    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|Ctrl+C| stop
+    access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
+    direct --&gt; run["前台运行，终端退出时回收本轮进程"]
+    public --&gt; run
+    fallback --&gt; run
+    server --&gt; run
+</pre>
+    </section>
+    <section id="Debian">
+        <h2>Debian</h2>
+        <p><a href="./Debian/README.md#deployment-flow">部署步骤原稿</a> · <a href="./Debian/代码地图/代码地图阅读版.html">本平台代码地图</a></p>
+        <pre class="mermaid">flowchart TD
+    begin["运行 Debian 部署入口&lt;br/&gt;桌面快捷入口或 Bash 脚本"] --&gt; confirm{"阅读自述并确认"}
+    confirm --&gt;|取消| stop["结束本次部署"]
+    confirm --&gt;|回车| preflight["校验系统与源码&lt;br/&gt;已有部署时先选择本轮模式"]
+    preflight --&gt; reset{"是否申请数据库归零？"}
+    reset --&gt;|直接回车| reuse["保留现有业务数据"]
+    reset --&gt;|输入内容后回车| pending["记录归零选择"]
+    reuse --&gt; origin["预检、核验旧进程并登记资源原点"]
+    pending --&gt; origin
+    origin --&gt; cleanup{"已申请归零？"}
+    cleanup --&gt;|是| erase["打开归零菜单，确认后执行"]
+    erase --&gt;|完成| configure
+    erase --&gt;|取消或失败| stop
+    cleanup --&gt;|否| configure["首次运行时选择本地或服务器部署&lt;br/&gt;准备工具、配置账户和监听地址"]
+    configure --&gt; build["按锁定的业务依赖构建后端并签发本轮 HTTPS 证书"]
+    build --&gt; database["验证 PostgreSQL 19.x 和本轮存储目标"]
+    database --&gt; healthy{"本轮 HTTPS 源站健康？"}
+    healthy --&gt;|否| stop
+    healthy --&gt;|是| access{"按所选方式开放入口"}
+    access --&gt;|本机或同一 Wi-Fi| direct["显示本机地址与证书信任信息&lt;br/&gt;同网调试另给局域网地址和二维码"]
+    access --&gt;|临时公网| connect["启动 HTTP/2 隧道"]
+    connect --&gt; tunnel{"默认倒计时 60 秒，超时复检一次&lt;br/&gt;公网 HTTPS、健康接口及页面通过？"}
+    tunnel --&gt;|是| public["显示临时公网地址与二维码"]
+    tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
+    choice --&gt;|继续等待，限原连接器仍在运行| tunnel
+    choice --&gt;|重新 Tunnel 穿透| connect
+    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|Ctrl+C| stop
+    access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
+    direct --&gt; run["前台运行，终端退出时回收本轮进程"]
+    public --&gt; run
+    fallback --&gt; run
+    server --&gt; run
+</pre>
+    </section>
+    <section id="RockyLinux">
+        <h2>RockyLinux</h2>
+        <p><a href="./RockyLinux/README.md#deployment-flow">部署步骤原稿</a> · <a href="./RockyLinux/代码地图/代码地图阅读版.html">本平台代码地图</a></p>
+        <pre class="mermaid">flowchart TD
+    begin["运行 Rocky Linux 部署入口&lt;br/&gt;桌面快捷入口或 Bash 脚本"] --&gt; confirm{"阅读自述并确认"}
+    confirm --&gt;|取消| stop["结束本次部署"]
+    confirm --&gt;|回车| preflight["校验系统与源码&lt;br/&gt;已有部署时先选择本轮模式"]
+    preflight --&gt; reset{"是否申请数据库归零？"}
+    reset --&gt;|直接回车| reuse["保留现有业务数据"]
+    reset --&gt;|输入内容后回车| pending["记录归零选择"]
+    reuse --&gt; origin["预检、核验旧进程并登记资源原点"]
+    pending --&gt; origin
+    origin --&gt; cleanup{"已申请归零？"}
+    cleanup --&gt;|是| erase["打开归零菜单，确认后执行"]
+    erase --&gt;|完成| configure
+    erase --&gt;|取消或失败| stop
+    cleanup --&gt;|否| configure["首次运行时选择本地或服务器部署&lt;br/&gt;准备工具、配置账户和监听地址"]
+    configure --&gt; build["按锁定的业务依赖构建后端并签发本轮 HTTPS 证书"]
+    build --&gt; database["验证 PostgreSQL 19.x 和本轮存储目标"]
+    database --&gt; healthy{"本轮 HTTPS 源站健康？"}
+    healthy --&gt;|否| stop
+    healthy --&gt;|是| access{"按所选方式开放入口"}
+    access --&gt;|本机或同一 Wi-Fi| direct["显示本机地址与证书信任信息&lt;br/&gt;同网调试另给局域网地址和二维码"]
+    access --&gt;|临时公网| connect["启动 HTTP/2 隧道"]
+    connect --&gt; tunnel{"默认倒计时 60 秒，超时复检一次&lt;br/&gt;公网 HTTPS、健康接口及页面通过？"}
+    tunnel --&gt;|是| public["显示临时公网地址与二维码"]
+    tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
+    choice --&gt;|继续等待，限原连接器仍在运行| tunnel
+    choice --&gt;|重新 Tunnel 穿透| connect
+    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|Ctrl+C| stop
+    access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
+    direct --&gt; run["前台运行，终端退出时回收本轮进程"]
+    public --&gt; run
+    fallback --&gt; run
+    server --&gt; run
+</pre>
+    </section>
+    <section id="AlibabaCloudLinux">
+        <h2>AlibabaCloudLinux</h2>
+        <p><a href="./AlibabaCloudLinux/README.md#deployment-flow">部署步骤原稿</a> · <a href="./AlibabaCloudLinux/代码地图/代码地图阅读版.html">本平台代码地图</a></p>
+        <pre class="mermaid">flowchart TD
+    begin["运行 Alibaba Cloud Linux 部署入口&lt;br/&gt;桌面快捷入口或 Bash 脚本"] --&gt; confirm{"阅读自述并确认"}
+    confirm --&gt;|取消| stop["结束本次部署"]
+    confirm --&gt;|回车| preflight["校验系统与源码&lt;br/&gt;已有部署时先选择本轮模式"]
+    preflight --&gt; reset{"是否申请数据库归零？"}
+    reset --&gt;|直接回车| reuse["保留现有业务数据"]
+    reset --&gt;|输入内容后回车| pending["记录归零选择"]
+    reuse --&gt; origin["预检、核验旧进程并登记资源原点"]
+    pending --&gt; origin
+    origin --&gt; cleanup{"已申请归零？"}
+    cleanup --&gt;|是| erase["打开归零菜单，确认后执行"]
+    erase --&gt;|完成| configure
+    erase --&gt;|取消或失败| stop
+    cleanup --&gt;|否| configure["首次运行时选择本地或服务器部署&lt;br/&gt;准备工具、配置账户和监听地址"]
+    configure --&gt; build["按锁定的业务依赖构建后端并签发本轮 HTTPS 证书"]
+    build --&gt; database["验证 PostgreSQL 19.x 和本轮存储目标"]
+    database --&gt; healthy{"本轮 HTTPS 源站健康？"}
+    healthy --&gt;|否| stop
+    healthy --&gt;|是| access{"按所选方式开放入口"}
+    access --&gt;|本机或同一 Wi-Fi| direct["显示本机地址与证书信任信息&lt;br/&gt;同网调试另给局域网地址和二维码"]
+    access --&gt;|临时公网| connect["启动 HTTP/2 隧道"]
+    connect --&gt; tunnel{"默认倒计时 60 秒，超时复检一次&lt;br/&gt;公网 HTTPS、健康接口及页面通过？"}
+    tunnel --&gt;|是| public["显示临时公网地址与二维码"]
+    tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
+    choice --&gt;|继续等待，限原连接器仍在运行| tunnel
+    choice --&gt;|重新 Tunnel 穿透| connect
+    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|Ctrl+C| stop
+    access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
+    direct --&gt; run["前台运行，终端退出时回收本轮进程"]
+    public --&gt; run
+    fallback --&gt; run
+    server --&gt; run
+</pre>
+    </section>
+    <section id="Alpine">
+        <h2>Alpine</h2>
+        <p><a href="./Alpine/README.md#deployment-flow">部署步骤原稿</a> · <a href="./Alpine/代码地图/代码地图阅读版.html">本平台代码地图</a></p>
+        <pre class="mermaid">flowchart TD
+    begin["运行 Alpine Linux 部署入口&lt;br/&gt;桌面快捷入口或系统 sh 脚本"] --&gt; confirm{"阅读自述并确认"}
+    confirm --&gt;|取消| stop["结束本次部署"]
+    confirm --&gt;|回车| preflight["校验系统与源码&lt;br/&gt;已有部署时先选择本轮模式"]
+    preflight --&gt; reset{"是否申请数据库归零？"}
+    reset --&gt;|直接回车| reuse["保留现有业务数据"]
+    reset --&gt;|输入内容后回车| pending["记录归零选择"]
+    reuse --&gt; origin["预检、核验旧进程并登记资源原点"]
+    pending --&gt; origin
+    origin --&gt; cleanup{"已申请归零？"}
+    cleanup --&gt;|是| erase["打开归零菜单，确认后执行"]
+    erase --&gt;|完成| configure
+    erase --&gt;|取消或失败| stop
+    cleanup --&gt;|否| configure["首次运行时选择本地或服务器部署&lt;br/&gt;准备工具、配置账户和监听地址"]
+    configure --&gt; build["按锁定的业务依赖构建后端并签发本轮 HTTPS 证书"]
+    build --&gt; database["验证 PostgreSQL 19.x 和本轮存储目标"]
+    database --&gt; healthy{"本轮 HTTPS 源站健康？"}
+    healthy --&gt;|否| stop
+    healthy --&gt;|是| access{"按所选方式开放入口"}
+    access --&gt;|本机或同一 Wi-Fi| direct["显示本机地址与证书信任信息&lt;br/&gt;同网调试另给局域网地址和二维码"]
+    access --&gt;|临时公网| connect["启动 HTTP/2 隧道"]
+    connect --&gt; tunnel{"默认倒计时 60 秒，超时复检一次&lt;br/&gt;公网 HTTPS、健康接口及页面通过？"}
+    tunnel --&gt;|是| public["显示临时公网地址与二维码"]
+    tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
+    choice --&gt;|继续等待，限原连接器仍在运行| tunnel
+    choice --&gt;|重新 Tunnel 穿透| connect
+    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|Ctrl+C| stop
+    access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
+    direct --&gt; run["前台运行，终端退出时回收本轮进程"]
+    public --&gt; run
+    fallback --&gt; run
+    server --&gt; run
+</pre>
+    </section>
+    <section id="FreeBSD">
+        <h2>FreeBSD</h2>
+        <p><a href="./FreeBSD/README.md#deployment-flow">部署步骤原稿</a> · <a href="./FreeBSD/代码地图/代码地图阅读版.html">本平台代码地图</a></p>
+        <pre class="mermaid">flowchart TD
+    begin["运行 FreeBSD 部署入口&lt;br/&gt;桌面快捷入口或 sh 脚本"] --&gt; confirm{"阅读自述并确认"}
+    confirm --&gt;|取消| stop["结束本次部署"]
+    confirm --&gt;|回车| preflight["校验系统与源码&lt;br/&gt;已有部署时先选择本轮模式"]
+    preflight --&gt; reset{"是否申请数据库归零？"}
+    reset --&gt;|直接回车| reuse["保留现有业务数据"]
+    reset --&gt;|输入内容后回车| pending["记录归零选择"]
+    reuse --&gt; origin["预检、核验旧进程并登记资源原点"]
+    pending --&gt; origin
+    origin --&gt; cleanup{"已申请归零？"}
+    cleanup --&gt;|是| erase["打开归零菜单，确认后执行"]
+    erase --&gt;|完成| configure
+    erase --&gt;|取消或失败| stop
+    cleanup --&gt;|否| configure["首次运行时选择本地或服务器部署&lt;br/&gt;准备工具、配置账户和监听地址"]
+    configure --&gt; build["按锁定的业务依赖构建后端并签发本轮 HTTPS 证书"]
+    build --&gt; database["验证 PostgreSQL 19.x 和本轮存储目标"]
+    database --&gt; healthy{"本轮 HTTPS 源站健康？"}
+    healthy --&gt;|否| stop
+    healthy --&gt;|是| access{"按所选方式开放入口"}
+    access --&gt;|本机或同一 Wi-Fi| direct["显示本机地址与证书信任信息&lt;br/&gt;同网调试另给局域网地址和二维码"]
+    access --&gt;|临时公网| connect["启动 HTTP/2 隧道"]
+    connect --&gt; tunnel{"默认倒计时 60 秒，超时复检一次&lt;br/&gt;公网 HTTPS、健康接口及页面通过？"}
+    tunnel --&gt;|是| public["显示临时公网地址与二维码"]
+    tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
+    choice --&gt;|继续等待，限原连接器仍在运行| tunnel
+    choice --&gt;|重新 Tunnel 穿透| connect
+    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|Ctrl+C| stop
+    access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
+    direct --&gt; run["前台运行，终端退出时回收本轮进程"]
+    public --&gt; run
+    fallback --&gt; run
+    server --&gt; run
+</pre>
+    </section>
+    <!-- END DEPLOYMENT DIAGRAMS -->
+</main>
+<script src="../需求/阅读资源/mermaid.min.js"></script>
+<script src="../需求/阅读资源/diagram-viewport.js"></script>
+<script src="../需求/阅读资源/reading-diagrams.js"></script>
+<script>
+    renderReadingDiagrams({
+        theme: "base",
+        themeVariables: {
+            fontFamily: "system-ui", primaryColor: "#e6eee1",
+            primaryTextColor: "#1c362c", lineColor: "#526e5d"
+        }
+    });
+</script>
+</body>
+</html>

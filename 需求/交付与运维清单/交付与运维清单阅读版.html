@@ -73,6 +73,7 @@
 <p>构建包、SDK、依赖缓存、运行配置与业务数据按现有忽略规则不入库。干净克隆只取得已纳入版本管理的源码；<code>后端/后端代码/admin-web</code>、<code>client-web</code> 与本机桌面 APP／DMG 等发布资源须另行构建或随正式发布包交接。不能把本机目录中可见的产物视为 Git 克隆已携带。</p>
 <p>候选源码版本、未提交差异摘要、构建时间、目标系统／架构、资源清单、签名及包哈希：</p>
 <h2 id="deployment-heading">二、<span id="deployment">部署系统、入口与资源基线</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
+<p>各平台的部署和反部署脚本都放入与脚本全名相同的目录。名称采用实际系统名，例如【RockyLinux】部署.sh 和【RockyLinux】反部署.sh。每个包的 README 分别用 <a href="https://mermaid.js.org/"><strong>Mermaid</strong></a> 说明该脚本的执行流程。双击快捷入口保留在系统目录。</p>
 <p>当前八类系统有独立说明和入口，具体操作以<a href="../../%E9%83%A8%E7%BD%B2/README.md">部署总说明</a>及本系统文档为准。表中是已有验证的边界，具体系统版本与架构的本期签收矩阵仍需填写。</p>
 <table>
 <thead>
@@ -94,27 +95,27 @@
 </tr>
 <tr>
 <td><a href="https://ubuntu.com/"><strong>Ubuntu</strong></a></td>
-<td><code>../../部署/Ubuntu/【Linux】部署.sh/【Linux】部署.sh</code>／桌面入口；<a href="../../%E9%83%A8%E7%BD%B2/Ubuntu/%E5%8F%8C%E5%87%BB%E9%83%A8%E7%BD%B2%EF%BC%88%E5%BF%AB%E6%8D%B7%E5%85%A5%E5%8F%A3%EF%BC%89.desktop">快捷入口</a>；<a href="../../%E9%83%A8%E7%BD%B2/Ubuntu/README.md">说明</a></td>
+<td><code>../../部署/Ubuntu/【Ubuntu】部署.sh/【Ubuntu】部署.sh</code>／桌面入口；<a href="../../%E9%83%A8%E7%BD%B2/Ubuntu/%E5%8F%8C%E5%87%BB%E9%83%A8%E7%BD%B2%EF%BC%88%E5%BF%AB%E6%8D%B7%E5%85%A5%E5%8F%A3%EF%BC%89.desktop">快捷入口</a>；<a href="../../%E9%83%A8%E7%BD%B2/Ubuntu/README.md">说明</a></td>
 <td>语法／静态／夹具，目标机待验</td>
 </tr>
 <tr>
 <td><a href="https://www.debian.org/"><strong>Debian</strong></a></td>
-<td><code>../../部署/Debian/【Linux】部署.sh/【Linux】部署.sh</code>／桌面入口；<a href="../../%E9%83%A8%E7%BD%B2/Debian/%E5%8F%8C%E5%87%BB%E9%83%A8%E7%BD%B2%EF%BC%88%E5%BF%AB%E6%8D%B7%E5%85%A5%E5%8F%A3%EF%BC%89.desktop">快捷入口</a>；<a href="../../%E9%83%A8%E7%BD%B2/Debian/README.md">说明</a></td>
+<td><code>../../部署/Debian/【Debian】部署.sh/【Debian】部署.sh</code>／桌面入口；<a href="../../%E9%83%A8%E7%BD%B2/Debian/%E5%8F%8C%E5%87%BB%E9%83%A8%E7%BD%B2%EF%BC%88%E5%BF%AB%E6%8D%B7%E5%85%A5%E5%8F%A3%EF%BC%89.desktop">快捷入口</a>；<a href="../../%E9%83%A8%E7%BD%B2/Debian/README.md">说明</a></td>
 <td>同上</td>
 </tr>
 <tr>
 <td><a href="https://rockylinux.org/"><strong>Rocky Linux</strong></a></td>
-<td><code>../../部署/RockyLinux/【Linux】部署.sh/【Linux】部署.sh</code>／桌面入口；<a href="../../%E9%83%A8%E7%BD%B2/RockyLinux/%E5%8F%8C%E5%87%BB%E9%83%A8%E7%BD%B2%EF%BC%88%E5%BF%AB%E6%8D%B7%E5%85%A5%E5%8F%A3%EF%BC%89.desktop">快捷入口</a>；<a href="../../%E9%83%A8%E7%BD%B2/RockyLinux/README.md">说明</a></td>
+<td><code>../../部署/RockyLinux/【RockyLinux】部署.sh/【RockyLinux】部署.sh</code>／桌面入口；<a href="../../%E9%83%A8%E7%BD%B2/RockyLinux/%E5%8F%8C%E5%87%BB%E9%83%A8%E7%BD%B2%EF%BC%88%E5%BF%AB%E6%8D%B7%E5%85%A5%E5%8F%A3%EF%BC%89.desktop">快捷入口</a>；<a href="../../%E9%83%A8%E7%BD%B2/RockyLinux/README.md">说明</a></td>
 <td>同上，不作为 <a href="https://www.redhat.com/en/technologies/linux-platforms/enterprise-linux"><strong>RHEL</strong></a> 或 <a href="https://www.centos.org/"><strong>CentOS</strong></a> 的替代验收</td>
 </tr>
 <tr>
 <td><a href="https://www.alibabacloud.com/help/en/alinux/"><strong>Alibaba Cloud Linux</strong></a></td>
-<td><code>../../部署/AlibabaCloudLinux/【Linux】部署.sh/【Linux】部署.sh</code>／桌面入口；<a href="../../%E9%83%A8%E7%BD%B2/AlibabaCloudLinux/%E5%8F%8C%E5%87%BB%E9%83%A8%E7%BD%B2%EF%BC%88%E5%BF%AB%E6%8D%B7%E5%85%A5%E5%8F%A3%EF%BC%89.desktop">快捷入口</a>；<a href="../../%E9%83%A8%E7%BD%B2/AlibabaCloudLinux/README.md">说明</a></td>
+<td><code>../../部署/AlibabaCloudLinux/【AlibabaCloudLinux】部署.sh/【AlibabaCloudLinux】部署.sh</code>／桌面入口；<a href="../../%E9%83%A8%E7%BD%B2/AlibabaCloudLinux/%E5%8F%8C%E5%87%BB%E9%83%A8%E7%BD%B2%EF%BC%88%E5%BF%AB%E6%8D%B7%E5%85%A5%E5%8F%A3%EF%BC%89.desktop">快捷入口</a>；<a href="../../%E9%83%A8%E7%BD%B2/AlibabaCloudLinux/README.md">说明</a></td>
 <td>同上</td>
 </tr>
 <tr>
 <td><a href="https://alpinelinux.org/"><strong>Alpine</strong></a></td>
-<td><code>../../部署/Alpine/【Linux】部署.sh/【Linux】部署.sh</code>；<a href="../../%E9%83%A8%E7%BD%B2/Alpine/%E5%8F%8C%E5%87%BB%E9%83%A8%E7%BD%B2%EF%BC%88%E5%BF%AB%E6%8D%B7%E5%85%A5%E5%8F%A3%EF%BC%89.desktop">快捷入口</a>；<a href="../../%E9%83%A8%E7%BD%B2/Alpine/README.md">说明</a></td>
+<td><code>../../部署/Alpine/【Alpine】部署.sh/【Alpine】部署.sh</code>；<a href="../../%E9%83%A8%E7%BD%B2/Alpine/%E5%8F%8C%E5%87%BB%E9%83%A8%E7%BD%B2%EF%BC%88%E5%BF%AB%E6%8D%B7%E5%85%A5%E5%8F%A3%EF%BC%89.desktop">快捷入口</a>；<a href="../../%E9%83%A8%E7%BD%B2/Alpine/README.md">说明</a></td>
 <td>sh／静态保护，目标机待验；桌面入口有额外环境条件</td>
 </tr>
 <tr>
@@ -201,7 +202,7 @@
 <td>默认保留业务数据；删除应展示准确对象并单独确认；正式迁移核对域名、回调、备份及回退</td>
 </tr>
 </tbody></table>
-<p><span style="color:#d32f2f;">【不确定 Q-009】当前以源码编译／前台运行为主，未提供通用规范要求的预构建优先及全生命周期入口；隧道超时或退出会清理已启动的后端，与“穿透失败保留健康本地服务”的规范不同。</span>这是现状差异，尚无已确认例外；不得写为符合全部部署要求。是否调整行为及实现范围在主评审收口。</p>
+<p><span style="color:#d32f2f;">【不确定 Q-009】当前以源码编译／前台运行为主，未提供通用规范要求的预构建优先及全生命周期入口。</span>预构建及全生命周期入口的范围仍待确认。临时隧道超时或退出时保留健康后端。默认倒计时 60 秒，复检仍未通过可继续等待、重新穿透或回退。连接器已退出时只可重建或回退。</p>
 <p>客户端仍按 API 优先和隔离演示合同工作；失败回退不代表后端可用，演示写不补发正式环境。列表空态、重载和本地素材兜底按 AC-11／AC-12 检查。完整工具链及 Web 资源就绪后才能离线预览；鸿蒙在线宿主离线首启不能加载页面。</p>
 <h2 id="operations-cases-heading">四、<span id="operations-cases">部署与运维验收用例</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <p>OP 是正式目标环境验收场景组，与<a href="../../%E6%B5%8B%E8%AF%95/%E6%B5%8B%E8%AF%95%E4%B8%8E%E5%88%86%E7%BA%A7%E9%AA%8C%E6%94%B6/%E6%B5%8B%E8%AF%95%E4%B8%8E%E5%88%86%E7%BA%A7%E9%AA%8C%E6%94%B6.md#cases">业务 AC 用例</a>共享候选版本。下表未执行，预期不是已实现声明；若能力缺失，执行时记录失败或阻塞及对应 GAP，不能修改预期绕过规范。</p>
@@ -246,9 +247,9 @@
 <tr>
 <td>OP-05；故障、重连与停止</td>
 <td>健康本地实例；模拟隧道失败／断网／睡眠恢复→诊断／重试→终止</td>
-<td>本地与公网状态分明；按规范保留健康本地服务并可关闭；当前行为差异 Q-009 必须记录</td>
-<td>未执行</td>
-<td></td>
+<td>超时后自动复检，保留健康后端，可续等、重新穿透、回退或停止</td>
+<td>部分通过</td>
+<td>MacOS 伪终端与模拟公网已验证。真实断网和睡眠恢复待验</td>
 </tr>
 <tr>
 <td>OP-06；目标系统与资源</td>
@@ -414,7 +415,7 @@
 </tr>
 <tr>
 <td>GAP-08</td>
-<td>源码构建／前台为主；无统一生命周期入口，隧道失败终止健康后端</td>
+<td>源码构建／前台为主；无统一生命周期入口。真实断网及恢复仍待验证</td>
 <td>Q-009；实施方案与例外确认，OP-03—OP-05 复验</td>
 <td></td>
 </tr>

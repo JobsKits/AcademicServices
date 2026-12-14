@@ -1069,12 +1069,18 @@ lc_generated_manifest_changes() {
       member=substr(path,length(moved_qr)+2)
       return member ~ /^(0[12]\.(png|svg)|display\.log|index\.html)$/
     }
-    function difference(path, module_lock_delta, migrated_delta) {
+    # 已登记的私有配置允许操作人改值；权限及文件类型仍必须一致。
+    function private_config(row, fields) {
+      split(row,fields,"\t")
+      return fields[1]=="F" && length(fields[2])==64 && fields[2] ~ /^[0-9a-f]+$/ && fields[3]=="600"
+    }
+    function difference(path, module_lock_delta, migrated_delta, config_delta) {
       if (previous[path]==current[path]) return
       migrated_delta=migrated_runtime(path,previous[path],current[path])
+      config_delta = path==".runtime/config.env" && private_config(previous[path]) && private_config(current[path])
       module_lock_delta = (previous[path]=="" && ((2,path) in module_locks) && substr(current[path],1,1)==module_locks[2,path]) ||
         (current[path]=="" && ((1,path) in module_locks) && substr(previous[path],1,1)==module_locks[1,path])
-      if (!module_lock_delta && !migrated_delta &&
+      if (!module_lock_delta && !migrated_delta && !config_delta &&
           (!generated(path,previous[path]) || !generated(path,current[path]))) {
         if (++invalid<=10) print "保留未授权变化：" path > "/dev/stderr"
         return
@@ -1180,6 +1186,15 @@ lc_redeploy_generated_resources() {
       [ ! -L "$SERVER_ROOT/$lc_parent" ] || return 1
       case "$lc_parent" in */*) lc_parent="${lc_parent%/*}";; *) break;; esac
     done
+    if [ "$lc_rel" = .runtime/config.env ]; then
+      if [ ! -O "$SERVER_ROOT/$lc_rel" ] || ! LC_ALL=C awk '
+        /^($|#)/ { next }
+        !/^(APP_ENV|LISTEN_ADDR|ADMIN_PASSWORD|DEMO_CUSTOMER_PASSWORD|DATABASE_URL|CORS_ORIGINS|GOPROXY|PUBLIC_BASE_URL|JOBS_IM_BASE_URL|JOBS_IM_HOST_CHAT_TOKEN|SHOP_PAYMENT_QR|SMTP_HOST|SMTP_PORT|SMTP_USERNAME|SMTP_PASSWORD|SMTP_FROM|SMTP_TLS_MODE)=/ { exit 1 }
+      ' "$SERVER_ROOT/$lc_rel"; then
+        lc_message '部署配置的归属或格式异常，保留文件并停止。'
+        return 1
+      fi
+    fi
     if [ "$lc_kind" = D ]; then
       [ -d "$SERVER_ROOT/$lc_rel" ] && [ "$(lc_mode "$SERVER_ROOT/$lc_rel")" = "$lc_perm" ] || return 1
       mkdir -p "$lc_archive/files/$lc_rel" || return 1
@@ -1201,6 +1216,13 @@ lc_redeploy_generated_resources() {
   cmp -s "$LC_STATE/after.tsv" "$lc_archive/previous-after.tsv" && \
     cmp -s "$LC_STATE/redeploy-check.tsv" "$lc_archive/current.tsv" || return 1
   printf 'verified\n' > "$lc_archive/verified" || return 1
+  if [ -f "$lc_archive/files/.runtime/config.env" ]; then
+    # 新的后态可以记录当前配置，但不能把操作人的变更变成可撤回的产物。
+    if [ ! -e "$LC_STATE/operator-config" ] && [ ! -L "$LC_STATE/operator-config" ]; then
+      (set -C; printf '%s\n' "$lc_archive" > "$LC_STATE/operator-config") || return 1
+    fi
+    lc_message '已私密备份修改后的部署配置，并保留当前配置。'
+  fi
   if [ -n "$lc_recovered" ] && [ -s "$lc_recovered" ]; then
     # 只补记已备份的旧会话文件，避免本轮在新封存前取消时丢失旧回执资格。
     cp -p "$lc_recovered" "$lc_archive/recovered.tsv" || return 1
@@ -1288,9 +1310,9 @@ lc_finalize_resources() {
     lc_qr_rel="${QR_OUTPUT:-}"
     lc_qr_rel="${lc_qr_rel#"$SERVER_ROOT/"}"
     lc_manifest "$SERVER_ROOT" "$LC_STATE/finalize.tsv" runtime-selected \
-      "$lc_log_rel" "$lc_log_rel.server.log" "$lc_log_rel.tunnel.log" \
+      "$lc_log_rel" "$lc_log_rel.server.log" "$lc_log_rel.tunnel.log" "$lc_log_rel.jobsim.log" \
       "$lc_quick_rel" "$lc_qr_rel" || return 1
-    awk -F '\t' -v log_path="$lc_log_rel" -v quick="$lc_quick_rel" -v qr="$lc_qr_rel" 'function owned() { return $4==log_path || $4==log_path ".server.log" || $4==log_path ".tunnel.log" || (quick!="" && $4==quick) || (qr!="" && ($4==qr || index($4,qr "/")==1)) } FILENAME==ARGV[1] { if (owned()) next; print; next } owned() {print}' "$LC_STATE/after.tsv" "$LC_STATE/finalize.tsv" | LC_ALL=C sort > "$LC_STATE/after.tsv.next" || return 1
+    awk -F '\t' -v log_path="$lc_log_rel" -v quick="$lc_quick_rel" -v qr="$lc_qr_rel" 'function owned() { return $4==log_path || $4==log_path ".server.log" || $4==log_path ".tunnel.log" || $4==log_path ".jobsim.log" || (quick!="" && $4==quick) || (qr!="" && ($4==qr || index($4,qr "/")==1)) } FILENAME==ARGV[1] { if (owned()) next; print; next } owned() {print}' "$LC_STATE/after.tsv" "$LC_STATE/finalize.tsv" | LC_ALL=C sort > "$LC_STATE/after.tsv.next" || return 1
     mv "$LC_STATE/after.tsv.next" "$LC_STATE/after.tsv" || return 1
   fi
   return 0
@@ -1323,33 +1345,46 @@ lc_stop_recorded() {
 }
 # 隔离fzf的宿主默认参数，菜单仅接受明确ID。
 lc_pick() {
-  FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$LC_FZF" --height=45% --layout=reverse --border --no-multi --delimiter="$LC_TAB" --with-nth=2 --accept-nth=1 --prompt="$1" --header='方向键/Tab选择，回车确认；Esc取消'
+  local prompt="$1" allow_back="${2:-0}" header='方向键/Tab选择，回车确认；Esc取消'
+  set -- --height=45% --layout=reverse --border --no-multi --delimiter="$LC_TAB" --with-nth=2 --accept-nth=1 --prompt="$prompt" --bind='up:up,down:down,esc:abort,ctrl-c:abort'
+  if [ "$allow_back" = 1 ]; then set -- "$@" --expect=left,shift-left,alt-left,ctrl-left,ctrl-shift-left,alt-shift-left,ctrl-alt-left,ctrl-alt-shift-left; header="$header；← 回到上一页配置"; fi
+  FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$LC_FZF" "$@" --header="$header"
 }
 # 复用本系统已有健康选择器，反部署不下载工具。
 lc_find_fzf() {
   if [ -n "${ZSH_VERSION:-}" ]; then setopt local_options no_nomatch; fi
-  LC_FZF="${FZF_BIN:-}"
-  if [ -z "$LC_FZF" ]; then LC_FZF="$(command -v fzf 2>/dev/null || true)"; fi
-  if [ -z "$LC_FZF" ]; then
-    for lc_candidate in "$SERVER_ROOT"/.tools/deploy-fzf-*/fzf; do
-      [ -x "$lc_candidate" ] || continue
-      [ -z "$LC_FZF" ] || { lc_error '找到多份fzf，请用FZF_BIN指定本系统健康工具。'; return 1; }
-      LC_FZF="$lc_candidate"
-    done
+  LC_FZF=''
+  if [ "${1:-}" != --sealed-only ]; then
+    LC_FZF="${FZF_BIN:-}"
+    if [ -z "$LC_FZF" ]; then LC_FZF="$(command -v fzf 2>/dev/null || true)"; fi
+    if [ -z "$LC_FZF" ]; then
+      for lc_candidate in "$SERVER_ROOT"/.tools/deploy-fzf-*/fzf; do
+        [ -x "$lc_candidate" ] || continue
+        [ -z "$LC_FZF" ] || { lc_error '找到多份fzf，请用FZF_BIN指定本系统健康工具。'; return 1; }
+        LC_FZF="$lc_candidate"
+      done
+    fi
   fi
   if [ -z "$LC_FZF" ] && [ -f "$LC_STATE/cache-origin/root" ] && [ -f "$LC_STATE/cache-origin/after.tsv" ]; then
+    [ ! -L "$LC_STATE/cache-origin" ] && [ ! -L "$LC_STATE/cache-origin/root" ] &&
+      [ ! -L "$LC_STATE/cache-origin/after.tsv" ] || return 1
     lc_cache_root || return 1
+    [ ! -L "$LC_CACHE_ROOT/.tools" ] && [ ! -L "$LC_CACHE_ROOT/.tools/fzf" ] || return 1
     [ "$(cat "$LC_STATE/cache-origin/root")" = "$LC_CACHE_ROOT" ] || return 1
     local lc_relative lc_expected
     for lc_candidate in "$LC_CACHE_ROOT"/.tools/fzf/*/*/fzf; do
       [ -f "$lc_candidate" ] && [ -x "$lc_candidate" ] && [ ! -L "$lc_candidate" ] || continue
+      [ ! -L "${lc_candidate%/*}" ] && [ ! -L "$(dirname -- "${lc_candidate%/*}")" ] || continue
       lc_relative="${lc_candidate#"$LC_CACHE_ROOT"/}"
       lc_expected="$(awk -F "$LC_TAB" -v path="$lc_relative" '$1=="F" && $4==path {print $2}' "$LC_STATE/cache-origin/after.tsv")"
       [ -n "$lc_expected" ] && [ "$(lc_hash "$lc_candidate")" = "$lc_expected" ] || continue
       if FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$lc_candidate" --help 2>/dev/null | grep -- '--accept-nth' >/dev/null; then LC_FZF="$lc_candidate"; break; fi
     done
   fi
-  [ -n "$LC_FZF" ] && [ -x "$LC_FZF" ] || { lc_error '缺少健康fzf；未安装工具或删除数据。'; return 1; }
+  if [ -z "$LC_FZF" ] || [ ! -x "$LC_FZF" ]; then
+    if [ "${1:-}" != --sealed-only ]; then lc_error '缺少健康fzf；未安装工具或删除数据。'; fi
+    return 1
+  fi
   FZF_DEFAULT_COMMAND= FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= "$LC_FZF" --help 2>/dev/null | grep -- '--accept-nth' >/dev/null || { lc_error 'fzf不支持当前选择协议。'; return 1; }
 }
 # 以持久事务阶段保护备份、移动、复核与可重试清源。
@@ -1439,6 +1474,11 @@ lc_backup_and_clear_data() {
 # 按前后摘要逐项恢复，保留共享或后续变更。
 lc_restore_resources() {
   local lc_kind lc_digest lc_perm lc_rel lc_current lc_before lc_bkind lc_bdigest lc_bperm lc_brel lc_conflicts=0
+  local lc_keep_config=0
+  if [ -e "$LC_STATE/operator-config" ] || [ -L "$LC_STATE/operator-config" ]; then
+    lc_keep_config=1
+    lc_message '保留操作人修改的部署配置：.runtime/config.env'
+  fi
   lc_manifest "$SERVER_ROOT" "$LC_STATE/current.tsv" '.runtime .tools' || return 1
   while IFS="$LC_TAB" read -r lc_kind lc_digest lc_perm lc_rel; do
     if ! awk -F '\t' -v p="$lc_rel" '$4==p {found=1} END {exit !found}' "$LC_STATE/after.tsv"; then
@@ -1448,6 +1488,7 @@ lc_restore_resources() {
   # 部署删除过的原对象也有恢复依据；当前仍缺失时恢复，后来新建的同名对象保留。
   while IFS="$LC_TAB" read -r lc_kind lc_digest lc_perm lc_rel; do
     lc_safe_relative "$lc_rel" || return 1
+    if [ "$lc_keep_config" = 1 ] && [ "$lc_rel" = .runtime/config.env ]; then continue; fi
     if ! awk -F '\t' -v p="$lc_rel" '$4==p {found=1} END {exit !found}' "$LC_STATE/after.tsv"; then
       if [ -e "$SERVER_ROOT/$lc_rel" ] || [ -L "$SERVER_ROOT/$lc_rel" ]; then
         lc_current=''
@@ -1468,6 +1509,7 @@ lc_restore_resources() {
   done < "$LC_STATE/before.tsv"
   while IFS="$LC_TAB" read -r lc_kind lc_digest lc_perm lc_rel; do
     lc_safe_relative "$lc_rel" || return 1
+    if [ "$lc_keep_config" = 1 ] && [ "$lc_rel" = .runtime/config.env ]; then continue; fi
     [ "$lc_kind" = F ] || continue
     lc_before="$(awk -F '\t' -v p="$lc_rel" '$4==p {print}' "$LC_STATE/before.tsv")"
     lc_current=''
@@ -1528,30 +1570,67 @@ lc_undeploy_main() {
     *) lc_error '只接受 --check / --plan 或无参数。'; return 2;;
   esac
   [ -t 0 ] || { lc_error '请在交互终端运行。'; return 1; }
-  jobs_prompt_output printf '已了解范围，回车继续；其它输入取消：' >&2
-  IFS= read -r lc_intro || return 130
-  [ -z "$lc_intro" ] || return 130
-  lc_validate_owner || return 1
-  if [ -f "$LC_STATE/completed" ]; then lc_message '反部署已完成；审计与恢复副本仍保留，无重复删除。'; return 0; fi
-  lc_find_fzf || return 1
-  local reset_requested=0 choice_status reset_entry="$DEPLOY_ROOT/公共组件/数据库数据归零/启动.sh"
-  if [ ! -f "$LC_STATE/data-completed" ]; then
-    [ ! -e "$LC_STATE/data-pending" ] || { lc_error '上一轮的数据事务未完成；请按旧收据恢复或核对，当前入口保留现场。'; return 1; }
-    if /bin/sh "$reset_entry" --ask-undeploy; then
-      reset_requested=1
-    else
-      choice_status=$?
-      [ "$choice_status" = 3 ] || return "$choice_status"
-    fi
-  fi
-  lc_message "准确数据范围：$SERVER_ROOT/data；配置：$SERVER_ROOT/.runtime/config.env"
-  if [ -f "$LC_STATE/cache-origin/root" ]; then lc_message "外置专属依赖范围：$(cat "$LC_STATE/cache-origin/root")/.tools 与 .runtime；仅按子收据精确恢复。"; fi
-  lc_message '仅回收清单归属资源，原有与共享环境保留。'
-  lc_confirm="$(printf 'cancel\t取消（默认）\napply\t确认反部署\n' | lc_pick '危险操作确认 > ')" || return 130
-  [ "$lc_confirm" = apply ] || return 130
-  jobs_prompt_output printf '直接回车复核授权并执行；其它输入取消：' >&2
-  IFS= read -r lc_authorization || return 130
-  [ -z "$lc_authorization" ] || return 130
+  . "$DEPLOY_ROOT/公共组件/配置导航.sh" || return $?
+  local reset_requested=0 choice_status lc_authorization reset_entry="$DEPLOY_ROOT/公共组件/数据库数据归零/启动.sh"
+  local page=introduction previous=introduction newline='
+'
+  while :; do
+    choice_status=0
+    case "$page" in
+      introduction)
+        jobs_prompt_output printf '已了解范围，回车继续；其它输入取消：' >&2
+        IFS= read -r lc_intro || return 130
+        [ -z "$lc_intro" ] || return 130
+        lc_validate_owner || return 1
+        if [ -f "$LC_STATE/completed" ]; then lc_message '反部署已完成；审计与恢复副本仍保留，无重复删除。'; return 0; fi
+        lc_find_fzf || return 1
+        if [ ! -f "$LC_STATE/data-completed" ]; then
+          [ ! -e "$LC_STATE/data-pending" ] || { lc_error '上一轮的数据事务未完成；请按旧收据恢复或核对，当前入口保留现场。'; return 1; }
+          page=reset
+        else
+          previous=introduction
+          page=operation
+        fi
+        ;;
+      reset)
+        /bin/sh "$reset_entry" --ask-undeploy-back || choice_status=$?
+        case "$choice_status" in
+          10) lc_show_intro; page=introduction; continue ;;
+          0) reset_requested=1 ;;
+          3) reset_requested=0 ;;
+          *) return "$choice_status" ;;
+        esac
+        previous=reset
+        page=operation
+        ;;
+      operation)
+        lc_message "准确数据范围：$SERVER_ROOT/data；配置：$SERVER_ROOT/.runtime/config.env"
+        if [ -f "$LC_STATE/cache-origin/root" ]; then lc_message "外置专属依赖范围：$(cat "$LC_STATE/cache-origin/root")/.tools 与 .runtime；仅按子收据精确恢复。"; fi
+        lc_message '仅回收清单归属资源，原有与共享环境保留。'
+        lc_message '将核验并停止本项目仍在运行的受管部署会话，等待退出后再执行已选操作。'
+        lc_confirm="$(printf 'cancel\t取消（默认）\napply\t确认反部署\n' | lc_pick '危险操作确认 > ' 1)" || choice_status=$?
+        case "$choice_status:${lc_confirm%%"$newline"*}" in
+          0:left|1:left|0:*-left|1:*-left)
+            academic_config_discard_pending < /dev/tty || return $?
+            if [ "$previous" = introduction ]; then lc_show_intro; fi
+            page="$previous"
+            continue
+            ;;
+        esac
+        case "$choice_status" in 0) ;; 1|130) return 130 ;; *) return "$choice_status" ;; esac
+        [ "${lc_confirm#"$newline"}" = apply ] || return 130
+        page=confirm
+        ;;
+      confirm)
+        lc_authorization="$(academic_config_read '直接回车复核授权并执行；其它输入取消：')" || choice_status=$?
+        case "$choice_status" in
+          10) page=operation ;;
+          0) [ -z "$lc_authorization" ] || return 130; break ;;
+          *) return "$choice_status" ;;
+        esac
+        ;;
+    esac
+  done
   lc_stop_recorded || return 1
   lc_acquire_lock || return 1
   LC_AUDIT_ACTIVE=1

@@ -4,8 +4,10 @@ package platform
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,11 +20,13 @@ import (
 )
 
 const jobsIMUploadLimit = 12 << 20
+const jobsIMWidgetLimit = 512 << 10
 
 type JobsIMBridge struct {
-	baseURL string
-	token   string
-	client  *http.Client
+	baseURL      string
+	token        string
+	client       *http.Client
+	widgetSource []byte
 }
 
 type jobsIMChatInput struct {
@@ -80,6 +84,27 @@ func loadJobsIMDebugRoots(environment, baseURL, path string) (*x509.CertPool, er
 		return nil, errors.New("invalid JobsIM debug CA")
 	}
 	return roots, nil
+}
+
+func loadJobsIMWidget(path, expectedHash string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > jobsIMWidgetLimit {
+		return nil, errors.New("invalid local JobsIMKits browser asset")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("unable to open local JobsIMKits browser asset")
+	}
+	defer file.Close()
+	payload, err := io.ReadAll(io.LimitReader(file, jobsIMWidgetLimit+1))
+	if err != nil || len(payload) == 0 || len(payload) > jobsIMWidgetLimit {
+		return nil, errors.New("invalid local JobsIMKits browser asset")
+	}
+	hash := sha256.Sum256(payload)
+	if hex.EncodeToString(hash[:]) != expectedHash {
+		return nil, errors.New("local JobsIMKits browser asset did not match its selected SHA-256")
+	}
+	return payload, nil
 }
 
 func newJobsIMBridge(baseURL, token string) *JobsIMBridge {
@@ -147,6 +172,10 @@ func (bridge *JobsIMBridge) widget(ctx context.Context, w http.ResponseWriter) e
 	if bridge == nil {
 		return jobsIMUnavailable()
 	}
+	if len(bridge.widgetSource) > 0 {
+		writeJobsIMWidget(w, bridge.widgetSource)
+		return nil
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bridge.baseURL+"/JobsIMHostChat.js", nil)
 	if err != nil {
 		return jobsIMUnavailable()
@@ -160,15 +189,19 @@ func (bridge *JobsIMBridge) widget(ctx context.Context, w http.ResponseWriter) e
 	if response.StatusCode != http.StatusOK || (contentType != "application/javascript" && contentType != "text/javascript" && contentType != "application/ecmascript") {
 		return jobsIMUnavailable()
 	}
-	const limit = 512 << 10
-	payload, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || len(payload) == 0 || len(payload) > limit {
+	payload, err := io.ReadAll(io.LimitReader(response.Body, jobsIMWidgetLimit+1))
+	if err != nil || len(payload) == 0 || len(payload) > jobsIMWidgetLimit {
 		return jobsIMUnavailable()
 	}
+	writeJobsIMWidget(w, payload)
+	return nil
+}
+
+func writeJobsIMWidget(w http.ResponseWriter, payload []byte) {
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(payload)
-	return nil
 }
 
 func (e *Engine) jobsIMPeer(ctx context.Context, user User, orderID string) (string, error) {

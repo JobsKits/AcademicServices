@@ -1,21 +1,22 @@
 ﻿# 脚本自述：复用学术服务后端的数据库归零入口。
 
 # 通过控制台宿主显示颜色，保留终端重定向和记录的原文。
-function Write-AcademicResetStatus([string]$Text, [ConsoleColor]$Color) {
+function Test-AcademicResetColor {
     if ($null -ne [Environment]::GetEnvironmentVariable('NO_COLOR', 'Process') -or
         $env:TERM -ieq 'dumb' -or ($env:OS -ne 'Windows_NT' -and -not $env:TERM) -or
         $env:PLAIN_OUTPUT -eq '1' -or $env:IS_SOURCETREE_RUNTIME -eq '1' -or
         $Host.Name -cne 'ConsoleHost' -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
-        Write-Host $Text
-        return
+        return $false
     }
     foreach ($name in [Environment]::GetEnvironmentVariables('Process').Keys) {
-        if ($name -match '^(SOURCETREE|SOURCE_TREE)') {
-            Write-Host $Text
-            return
-        }
+        if ($name -match '^(SOURCETREE|SOURCE_TREE)') { return $false }
     }
-    Write-Host $Text -ForegroundColor $Color
+    return $true
+}
+
+function Write-AcademicResetStatus([string]$Text, [ConsoleColor]$Color) {
+    if (Test-AcademicResetColor) { Write-Host $Text -ForegroundColor $Color }
+    else { Write-Host $Text }
 }
 
 # 按部署后端路径派生专属 SDK 缓存，与部署脚本使用同一规则。
@@ -68,7 +69,7 @@ function Invoke-ResetBuild([string]$Go, [string]$Backend, [string]$ModFile, [str
     }
 }
 
-# 静态查找归零菜单标记，避免旧版把 -h 当成正常启动。
+# 静态核对已部署程序包含当前的归零菜单和确认提示。
 function Invoke-Reset([string]$Backend) {
     Write-Host '正在检查当前部署的归零入口。'
     $binary = Join-Path $Backend '.runtime/bin/server.exe'
@@ -77,7 +78,9 @@ function Invoke-Reset([string]$Backend) {
         $hasResetMenu = $false
         try {
             $content = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($deployed.FullName))
-            $hasResetMenu = $content.Contains('交互式归零当前部署的业务数据库 [fzf menu]')
+            $hasResetMenu = $content.Contains('交互式归零当前部署的业务数据库 [fzf menu]') -and
+                $content.Contains('归零后恢复项目默认数据。在归零菜单用 ↑/↓、回车，按 Esc 或 Ctrl+C 可取消。') -and
+                $content.Contains('请输入全大写 YES 确认（区分大小写，Ctrl+C 取消）：')
         } catch [IO.IOException], [UnauthorizedAccessException] {
             # 无法读取现有程序时使用临时构建。
         }
@@ -195,13 +198,71 @@ function Invoke-Reset([string]$Backend) {
     }
 }
 
+# 保留行输入类型，以独立状态报告相邻配置页。
+# 退页前消费当前窗口排队的重复按键和回车。
+function Clear-JobsConfigPendingInput {
+    if ([Console]::IsInputRedirected) { return }
+    $maximum = [System.Diagnostics.Stopwatch]::StartNew()
+    $idle = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($idle.ElapsedMilliseconds -lt 180 -and $maximum.ElapsedMilliseconds -lt 1500) {
+        if ([Console]::KeyAvailable) {
+            $null = [Console]::ReadKey($true)
+            $idle.Restart()
+        } else {
+            Start-Sleep -Milliseconds 10
+        }
+    }
+    if ($idle.ElapsedMilliseconds -lt 180) { throw [OperationCanceledException]::new('返回时终端仍持续收到按键，本轮配置已取消。') }
+}
+
+function Read-AcademicConfigChoice([string]$Prompt, [switch]$Secret) {
+    if ([Console]::IsInputRedirected) { throw '请输入终端交互内容。' }
+    Write-AcademicResetStatus "$Prompt（← 回到上一页配置）" Red
+    $answer = if ($Secret) { [Security.SecureString]::new() } else { [Text.StringBuilder]::new() }
+    while ($true) {
+        $key = [Console]::ReadKey($true)
+        if ($key.Key -in @('Escape','LeftArrow')) {
+            if ($Secret) { $answer.Dispose() }
+            if ($key.Key -eq 'LeftArrow') { Clear-JobsConfigPendingInput }
+            Write-Host ''
+            return @{ Back = $key.Key -eq 'LeftArrow'; Answer = $null }
+        }
+        switch ($key.Key) {
+            Enter {
+                Write-Host ''
+                if ($Secret) { return @{ Back = $false; Answer = $answer } }
+                return @{ Back = $false; Answer = $answer.ToString() }
+            }
+            Backspace {
+                if ($answer.Length -gt 0) {
+                    if ($Secret) { $answer.RemoveAt($answer.Length - 1) } else { $answer.Length-- }
+                    [Console]::Write("`b `b")
+                }
+            }
+            default {
+                if (![char]::IsControl($key.KeyChar)) {
+                    if ($Secret) { $answer.AppendChar($key.KeyChar); [Console]::Write('*') }
+                    else { [void]$answer.Append($key.KeyChar); [Console]::Write($key.KeyChar) }
+                }
+            }
+        }
+    }
+}
+
 # 部署和反部署共用此选择，但空行含义相反。
-function Read-AcademicResetPreference([switch]$Undeploy) {
+function Read-AcademicResetPreference([switch]$Undeploy, [switch]$AllowBack) {
     if ([Console]::IsInputRedirected) { throw '请在交互式终端运行数据库数据归零。' }
     $prompt = if ($Undeploy) { '反部署数据库归零：回车进入归零；输入任意内容后回车跳过。' }
         else { '部署前数据库归零：回车跳过；输入任意内容后回车进入归零。' }
-    Write-AcademicResetStatus $prompt Red
-    $answer = [Console]::ReadLine()
+    $prompt += '进入归零时，会先停止本项目正在运行的后端。'
+    if ($AllowBack) {
+        $reply = Read-AcademicConfigChoice $prompt
+        if ($reply.Back) { return 'back' }
+        $answer = $reply.Answer
+    } else {
+        Write-AcademicResetStatus $prompt Red
+        $answer = [Console]::ReadLine()
+    }
     if ($null -eq $answer) { throw [OperationCanceledException]::new('已取消。') }
     if ($Undeploy) { return ($answer.Length -eq 0) }
     return ($answer.Length -ne 0)
@@ -222,7 +283,7 @@ function Invoke-AcademicDatabaseReset([string]$ExpectedBackend, [string]$Fzf) {
             return 0
         }
     }
-    $keys = @('ACADEMIC_RESET_DESKTOP','ACADEMIC_RESET_PATH_BASE','ACADEMIC_RESET_ALLOW_MISSING_DATA','FZF_BIN',
+    $keys = @('ACADEMIC_RESET_DESKTOP','ACADEMIC_RESET_PATH_BASE','ACADEMIC_RESET_ALLOW_MISSING_DATA','ACADEMIC_RESET_COLOR','FZF_BIN',
         'GOTOOLCHAIN','GOTELEMETRY','CGO_ENABLED','GOENV','GOFLAGS','GOWORK','GOPROXY','GONOPROXY','GOSUMDB','GOVCS',
         'GOTMPDIR','GOMODCACHE','GOCACHE')
     $saved = @{}
@@ -231,6 +292,12 @@ function Invoke-AcademicDatabaseReset([string]$ExpectedBackend, [string]$Fzf) {
         $env:ACADEMIC_RESET_DESKTOP = [Environment]::GetFolderPath('DesktopDirectory')
         $env:ACADEMIC_RESET_PATH_BASE = (Get-Location).ProviderPath
         $env:ACADEMIC_RESET_ALLOW_MISSING_DATA = if ($ExpectedBackend) { '1' } else { '0' }
+        $virtualTerminal = $Host.UI.PSObject.Properties['SupportsVirtualTerminal']
+        $env:ACADEMIC_RESET_COLOR = if ((Test-AcademicResetColor) -and $null -ne $virtualTerminal -and [bool]$virtualTerminal.Value) {
+            '1'
+        } else {
+            '0'
+        }
         if ($Fzf) { $env:FZF_BIN = $Fzf }
         Push-Location -LiteralPath $backend
         try { return (Invoke-Reset $backend) }
@@ -241,9 +308,7 @@ function Invoke-AcademicDatabaseReset([string]$ExpectedBackend, [string]$Fzf) {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    try { exit (Invoke-AcademicDatabaseReset) }
-    catch {
-        [Console]::Error.WriteLine($_.Exception.Message)
-        exit 1
-    }
+    $entry = Join-Path $PSScriptRoot '【Windows】部署.ps1/【Windows】部署.ps1'
+    & $entry -DatabaseReset
+    exit $LASTEXITCODE
 }

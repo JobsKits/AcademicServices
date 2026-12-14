@@ -358,6 +358,9 @@ func run(args []string, out, errOut io.Writer, client *http.Client) int {
 	installed := flags.String("compare", "", "比较已安装正式版本")
 	latest := flags.String("at-least", "", "比较要求的正式版本")
 	moduleReport := flags.Bool("module-report", false, "只读检查临时模块副本的可用更新")
+	moduleUpdate := flags.Bool("apply-module-update", false, "按更新报告回归并发布模块锁")
+	updateReport := flags.String("update-report", "", "已确认的三列模块更新报告")
+	testsDir := flags.String("tests-dir", "", "后端外置 Go 测试目录")
 	goBin := flags.String("go-bin", "", "调用方已验证的Go SDK绝对路径")
 	moduleDir := flags.String("module-dir", "", "源码Go模块目录")
 	modfile := flags.String("modfile", "", "模块外运行目录中的临时.mod副本")
@@ -375,6 +378,15 @@ func run(args []string, out, errOut io.Writer, client *http.Client) int {
 	}
 	if flags.NArg() != 0 {
 		return failure(errors.New("不接受位置参数"))
+	}
+	if *moduleUpdate {
+		if *moduleReport || *goBin == "" || *moduleDir == "" || *modfile == "" || *updateReport == "" || *tool != "" || *platform != "" || *arch != "" || *minimum != "" || *lockPath != "" || *installed != "" || *latest != "" {
+			return failure(errors.New("apply-module-update 仅接受 go-bin、module-dir、modfile、update-report 和 tests-dir"))
+		}
+		return runModuleUpdate(*goBin, *moduleDir, *modfile, *updateReport, *testsDir, out, errOut)
+	}
+	if *updateReport != "" || *testsDir != "" {
+		return failure(errors.New("候选更新参数须与 apply-module-update 一起使用"))
 	}
 	if *moduleReport {
 		if *goBin == "" || *moduleDir == "" || *modfile == "" || *tool != "" || *platform != "" || *arch != "" || *minimum != "" || *lockPath != "" || *installed != "" || *latest != "" {

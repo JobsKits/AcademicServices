@@ -19,7 +19,11 @@
 
 部署与反部署的生命周期核心分别内嵌在本平台两份脚本中，覆盖原点、操作锁、进程身份、数据备份和资源恢复；两份脚本可分别执行，无须加载外部生命周期函数库。确认顺序、状态协议、数据策略及恢复边界见[原点与恢复协议](../../README.md#lifecycle-protocol)。
 
-各本地调试模式准备当前 HTTPS 证书，健康检查验证本轮 CA 和实际监听地址。自动公网穿透验证回环 HTTPS 源站。服务器部署使用部署方的正式 TLS 方案。[访问与证书](../../README.md#debug-https)
+联合调试默认局域网，可另行确认公开临时 HTTPS。`Select-JointDeploymentMode` 依次选择访问方式、确认同网地址、按需确认公开，再调用 `Resolve-JointJobsIMLauncher` 定位匹配的 JobsIM 工程或核验显式回执。`Connect-JointJobsIM` 在启动学术服务前自动接入独立 JobsIM，`Start-JointJobsIMDebug` 负责启动本轮调试实例并等待回执。超时复检仍失败时，按菜单继续等待、重建隧道或退回联合调试的局域网入口。连接器已退出时，菜单不再提供「继续等待」。单项目入口仍支持回环 HTTPS，服务器部署使用部署方的正式 TLS 方案。 [调试与线上模式](../README.md#jobsim-deployment-modes) · [访问与证书](../../README.md#debug-https)
+
+独立归零快捷入口经 `database-reset.ps1` 转交部署脚本的 `-DatabaseReset`。`Invoke-IndependentDatabaseReset` 等待回车确认，`Invoke-ConfirmedDatabaseReset` 核对并停止受管会话，持有操作锁调用归零菜单。 [数据库数据归零](../../README.md#database-reset)
+
+同网调试的本机浏览器和手机分别使用同端口的回环地址和局域网地址。穿透成功时优先使用已校验的公网地址。[入口与模块职责](./代码地图.md#modules)
 
 部署地址二维码共用[独立二维码工具](../../公共组件/地址二维码/README.md)，各平台只负责调用；源码、锁定依赖和离线输出说明以该单元为唯一归属。
 

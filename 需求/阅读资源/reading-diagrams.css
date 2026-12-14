@@ -1,0 +1,43 @@
+.reading-diagram-viewport {
+    --diagram-viewport-height: min(70vh, 700px);
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    height: min(70vh, 700px);
+    min-height: 14rem;
+    margin: 1.25rem 0;
+    overflow: hidden;
+    border: 1px solid #cbd8cb;
+    border-radius: .75rem;
+    background: #fff;
+    color: #20382d;
+}
+
+.reading-diagram-viewport:focus-visible {
+    outline: 2px solid #397453;
+    outline-offset: 3px;
+}
+
+.reading-diagram-hint {
+    margin: -.7rem 0 1.25rem;
+    font-size: .875rem;
+}
+
+@media print {
+    .reading-diagram-viewport {
+        block-size: auto !important;
+        min-height: 0;
+        overflow: visible !important;
+        break-inside: avoid;
+    }
+
+    .reading-diagram-viewport > div,
+    .reading-diagram-viewport svg {
+        width: 100% !important;
+        height: auto !important;
+    }
+
+    .reading-diagram-hint {
+        display: none;
+    }
+}

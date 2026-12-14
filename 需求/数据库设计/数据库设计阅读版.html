@@ -5,10 +5,19 @@
 
 <hr>
 <h2 id="前言-heading">🔥 <span id="前言">前言</span></h2>
-<p>本文记录已实现的自营课程／服务商品、交易订单、演示支付、交付、评价及写操作幂等。现有应用使用文件原子快照，或可选的数据库单行聚合事务；两种存储实现使用同一商城数据模型。实际建表定义见<a href="../../代码/项目代码/后端/后端代码/Migrations/001_runtime.sql">001_runtime.sql</a>。1.0.0 人工确认的数据职责见<a href="#manual-payment-data">订单协作设计</a>，业务要求见<a href="../%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1/%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1.md#manual-payment-v1">主评审</a>。</p>
+<p>本文记录已实现的自营课程／服务商品、交易订单、演示支付、交付、评价及写操作幂等。正式和受管部署使用 PostgreSQL 19.x。仅非生产环境本地直启且未配置部署存储模式和数据库连接时使用文件快照。实际建表定义见<a href="../../代码/项目代码/后端/后端代码/Migrations/001_runtime.sql">001_runtime.sql</a>。1.0.0 人工确认的数据职责见<a href="#manual-payment-data">订单协作设计</a>，业务要求见<a href="../%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1/%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1.md#manual-payment-v1">主评审</a>。</p>
 <h2 id="storage-heading">一、<span id="storage">实际存储与关系</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
+
+<p><span id="client-storage"><a href="../../代码/项目代码/前端/PC端/Web/databases.html">数据库与版本</a></span> 从买方商城页脚进入。各端通过 API 访问业务数据，未建立独立本地业务库。JobsIM 会话由独立服务保存。</p>
+<table><thead><tr><th>范围</th><th>存储及版本</th><th>实现依据</th></tr></thead><tbody>
+<tr><td>服务端</td><td>PostgreSQL 19.x，pgx/v5 5.11.0 为驱动，JSONB 聚合结构版本 2。隔离测试的 19.0 仅代表该次测试。</td><td><a href="../../代码/项目代码/后端/后端代码/cmd/server/main.go">启动分支</a> · <a href="../../代码/项目代码/后端/后端代码/internal/platform/deployment_postgres.go">主版本校验</a> · <a href="../../代码/项目代码/后端/后端代码/go.mod">驱动</a> · <a href="../../代码/项目代码/后端/后端代码/internal/platform/store.go">结构</a></td></tr>
+<tr><td>Web／H5 与鸿蒙</td><td>商城通过 localStorage 保存偏好，登录态和演示订单留在内存。ArkWeb 加载部署的商城，存储能力随宿主变化。</td><td><a href="../../代码/项目代码/前端/PC端/Web/shop.js">商城</a> · <a href="../../代码/项目代码/前端/移动端/鸿蒙/entry/src/main/ets/Pages/Index.ets">ArkWeb</a></td></tr>
+<tr><td>iOS／Android／管理后台</td><td>Flutter 使用 shared_preferences 2.5.6 保存偏好及待核对的操作，管理后台 Web 适配包 shared_preferences_web 为 2.4.3。</td><td><a href="../../代码/项目代码/前端/移动端/Flutter/lib/Shop/repository.dart">待核对操作</a> · <a href="../../代码/项目代码/前端/移动端/Flutter/pubspec.lock">移动端锁</a> · <a href="../../代码/项目代码/前端/后台管理端/Flutter/pubspec.lock">后台锁</a></td></tr>
+<tr><td>微信小程序</td><td>微信本地存储保存偏好及待核对的操作。</td><td><a href="../../代码/项目代码/前端/微信小程序/Utils/api.js">小程序存储</a></td></tr>
+<tr><td>桌面端</td><td>MacOS 使用 UserDefaults，Windows 与早期 Python 版各用本地 JSON 设置文件。</td><td><a href="../../代码/项目代码/前端/PC端/MacOS/Sources/ShopStore.swift">MacOS</a> · <a href="../../代码/项目代码/前端/PC端/Windows/ShopStore.cs">Windows</a> · <a href="../../代码/项目代码/前端/PC端/Python/Zhixu/src/zhixu/settings.py">Python</a></td></tr>
+</tbody></table>
 <ul>
-<li>沿用文件原子快照；可选 <a href="https://www.postgresql.org/"><strong>PostgreSQL</strong></a> 的 <code>academic_runtime_state</code> 单行 JSONB 聚合。业务、审计与收据在同一存储事务中提交，文件模式由现有实例锁／互斥锁保护，数据库模式由 <code>FOR UPDATE</code> 串行化写入。</li>
+<li>商城使用 <a href="https://www.postgresql.org/"><strong>PostgreSQL</strong></a> 19.x 的 <code>academic_runtime_state</code> 单行 JSONB 聚合。业务、审计与收据在同一存储事务中提交，文件模式由现有实例锁／互斥锁保护，数据库模式由 <code>FOR UPDATE</code> 串行化写入。</li>
 <li><code>State.products</code>：商品字典，以稳定商品ID索引；三大类别由 <code>services</code> 提供。</li>
 <li><code>State.shop_orders</code>：订单字典。买家ID只取认证会话，金额和商品快照只从事务内商品记录生成。</li>
 <li><code>State.shop_receipts</code>：当前身份＋幂等键唯一的商城写收据，保存请求摘要、资源类型、资源ID、动作和创建时间。</li>
@@ -156,7 +165,7 @@
 <p>现有支付驱动实现 mock 演示。显式选择 real 时，已有客户端 pay 动作返回渠道未接入，订单保持待付款。2.0.0 起按正式渠道的回调验签或查单结果原子推进订单，校验支付金额、商户和订单归属。</p>
 <p>所有写请求带8～120字符 <code>Idempotency-Key</code>；更新商品和订单动作带 <code>expected_version</code>。同键同文可安全重试，同键异文冲突；不同键并发付款时仅一笔成功。客户不能访问别人订单，不能编辑商品或交付；管理员不能替买方付款、确认或评价。数据库约束之外的这些业务规则由服务端事务负责。</p>
 <h3 id="manual-payment-data-heading">3.1、<span id="manual-payment-data">1.0.0 订单协作的数据职责</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
-<p>1.0.0 沿用当前文件快照或 PostgreSQL 聚合行。新增业务字段写入运行 JSON，无需改动聚合表 SQL。</p>
+<p>1.0.0 的新增业务字段写入现有聚合数据的 JSON，无需改动聚合表 SQL。</p>
 <table>
 <thead>
 <tr>
@@ -212,7 +221,7 @@
 <li>首次使用空数据目录或专用空数据库时初始化三分类、九个is_demo商品和空订单／收据。正式经营前由后台编辑实际名称、价格、图片与交付内容。</li>
 <li>文件模式读取DATA_DIR/state.json，写入使用临时文件、fsync及原子替换。数据库使用academic_runtime_state，写事务先FOR UPDATE，随后一次更新payload和schema_version。</li>
 <li>当前schema为2；结构不符合、关键集合缺失、记录损坏或版本不支持时拒绝覆盖，不自动清库。开发验证只使用干净的隔离目录与测试库。</li>
-<li>单行聚合把完整商城写操作串行化，适用于目前的演示与联调规模；容量尚未压测，不据此宣称完成高并发运营验收。当前没有文件与数据库互导命令。</li>
+<li>单行聚合把完整商城写操作串行化，适用于目前的演示与联调规模；容量尚未压测，不据此宣称完成高并发运营验收。首次部署切换会校验并导入旧文件快照，保留原件。</li>
 </ul>
 <h2 id="verification-heading">五、<span id="verification">验证合同及当前边界</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <ul>

@@ -19,6 +19,7 @@ import (
 )
 
 func TestDeployedDatabaseResetFile(t *testing.T) {
+	t.Setenv("ACADEMIC_RESET_COLOR", "1")
 	for _, test := range []struct {
 		name    string
 		choices []string
@@ -49,6 +50,15 @@ func TestDeployedDatabaseResetFile(t *testing.T) {
 			input := strings.ReplaceAll(test.input, "DRAGGED", dragged)
 			var out bytes.Buffer
 			err := runResetFixture(t, context.Background(), root, desktop, input, &out, test.choices...)
+			if strings.Contains(out.String(), "\x1b[") {
+				t.Fatal("a captured reset transcript contains terminal escape sequences")
+			}
+			if test.name == "strict confirmation retries" {
+				const dangerPrompt = "不备份将永久清除业务数据。请输入全大写 YES 确认（区分大小写，Ctrl+C 取消）："
+				if attempts := strings.Count(out.String(), dangerPrompt); attempts != 4 {
+					t.Fatalf("danger prompt appeared %d times instead of prompting again for each invalid answer", attempts)
+				}
+			}
 			path := filepath.Join(root, "data", "state.json")
 			state, readErr := os.ReadFile(path)
 			if readErr != nil {
@@ -211,10 +221,67 @@ func TestDeployedDatabaseResetPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	desktop := t.TempDir()
+	if err := runResetFixture(t, ctx, root, desktop, "", &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "缺少已提交") {
+		t.Fatalf("a PostgreSQL target without a receipt was allowed: %v", err)
+	}
+	dataDir := filepath.Join(root, "data")
+	if err := os.WriteFile(filepath.Join(dataDir, "state.json"), payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	boundStore, err := OpenDeploymentPostgres(ctx, endpoint.String(), dataDir, "persistent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundStore.Close()
+	receiptPath := filepath.Join(dataDir, ".postgres-cutover.json")
+	bound, exists, err := readDeploymentStorageReceipt(receiptPath)
+	if err != nil || !exists || !bound.Committed {
+		t.Fatal("failed to register dedicated reset fixture", err)
+	}
+	pending := bound
+	pending.Committed = false
+	if err := writeDeploymentStorageReceipt(receiptPath, pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := runResetFixture(t, ctx, root, desktop, "", &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "缺少已提交") {
+		t.Fatalf("a pending cutover was allowed: %v", err)
+	}
+	wrong := bound
+	wrong.OriginID = uuid()
+	if err := writeDeploymentStorageReceipt(receiptPath, wrong); err != nil {
+		t.Fatal(err)
+	}
+	if err := runResetFixture(t, ctx, root, desktop, "", &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "不匹配") {
+		t.Fatalf("a receipt for another database was allowed: %v", err)
+	}
+	if err := writeDeploymentStorageReceipt(receiptPath, bound); err != nil {
+		t.Fatal(err)
+	}
 	if err := runResetFixture(t, ctx, root, desktop, "YES\n", &bytes.Buffer{}, resetWithoutBackup); err == nil || !strings.Contains(err.Error(), "其它客户端") {
 		t.Fatalf("should refuse an existing client connection: %v", err)
 	}
 	if err := admin.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err = resetDeployedDatabase(ctx, root, desktop, "", strings.NewReader(""), &bytes.Buffer{}, false,
+		func(context.Context, string) (resetMenu, error) {
+			return func(_ context.Context, _ string, rows ...string) (string, error) {
+				if slices.Contains(rows, resetWithBackup) {
+					if err := writeDeploymentStorageReceipt(receiptPath, wrong); err != nil {
+						t.Fatal(err)
+					}
+					return resetWithBackup, nil
+				}
+				return resetUseDesktop, nil
+			}, nil
+		})
+	if err == nil || !strings.Contains(err.Error(), "切换凭据有变更") {
+		t.Fatalf("a changed receipt was allowed during confirmation: %v", err)
+	}
+	if backups, err := os.ReadDir(desktop); err != nil || len(backups) != 0 {
+		t.Fatalf("refused operations wrote a backup: %d, %v", len(backups), err)
+	}
+	if err := writeDeploymentStorageReceipt(receiptPath, bound); err != nil {
 		t.Fatal(err)
 	}
 	if err := runResetFixture(t, ctx, root, desktop, "", &bytes.Buffer{}, resetWithBackup, resetUseDesktop); err != nil {

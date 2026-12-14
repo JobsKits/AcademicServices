@@ -12,10 +12,13 @@
 
 ## 一、<span id="run">执行入口</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
+[数据库报告回归](./databases.test.mjs)核对商城入口、静态正文、十语资源、服务端主版本、驱动和各端插件锁。另在本地 HTTPS 预览执行 [DB-01](../../../测试与分级验收/测试与分级验收.md#cases)，记录实际页面与业务接口访问情况。
+
 在本目录使用 [**Node.js**](https://nodejs.org/) 20 或以上版本执行，不需要下载第三方依赖：
 
 ```shell
 node ./并发.mjs
+node --test ./databases.test.mjs
 ```
 
 测试按本文件位置解析源码和本地资源，不依赖启动工作目录。断言失败以非零状态退出，并显示具体场景；所有测试定时器在场景结束时回收。

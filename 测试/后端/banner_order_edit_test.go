@@ -380,7 +380,7 @@ func TestConfigDemoFlagAndForcedMock(t *testing.T) {
 	t.Setenv("PAYMENT_MODE", "real")
 	c, err := LoadConfig()
 	if err != nil || !c.DemoMode || c.PaymentMode != "mock" {
-		t.Fatalf("%+v %v", c, err)
+		t.Fatalf("demo mode=%t, payment mode=%q, config error=%v", c.DemoMode, c.PaymentMode, err)
 	}
 	t.Setenv("DEMO_MODE", "0")
 	c, err = LoadConfig()

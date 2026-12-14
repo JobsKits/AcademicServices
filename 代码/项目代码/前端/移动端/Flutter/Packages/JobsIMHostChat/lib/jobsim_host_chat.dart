@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 enum JobsIMOpeningMode { samePage, newPage }
+enum JobsIMConversationKind { direct, group }
 
 final class JobsIMImage {
   const JobsIMImage({
@@ -50,8 +51,17 @@ final class JobsIMChatTarget {
     required this.pickImage,
     required this.text,
     this.actions,
-  });
+  }) : kind = JobsIMConversationKind.direct;
 
+  const JobsIMChatTarget.room({
+    required this.label,
+    required this.transport,
+    required this.pickImage,
+    required this.text,
+    this.actions,
+  }) : kind = JobsIMConversationKind.group;
+
+  final JobsIMConversationKind kind;
   final String label;
   final JobsIMTransport transport;
   final Future<JobsIMImage?> Function() pickImage;

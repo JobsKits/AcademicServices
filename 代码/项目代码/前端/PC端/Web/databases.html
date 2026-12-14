@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>数据库与版本 · 知序</title>
+  <link rel="icon" href="Assets/icon.png">
+  <link rel="stylesheet" href="shop.css">
+  <link rel="stylesheet" href="databases.css">
+  <script defer src="databases.js"></script>
+</head>
+<body id="top">
+  <header>
+    <span class="brand"><img src="Assets/brand.svg" alt=""><strong>知序</strong></span>
+    <a href="./index.html" data-i="shop">学术商城</a>
+  </header>
+  <main>
+    <h1 data-i="databases">数据库与版本</h1>
+    <section class="server">
+      <p data-i="dbRequirement">正式部署要求</p>
+      <h2>PostgreSQL 19.x</h2>
+      <p data-i="dbServer">商城在服务端保存商品、订单、支付记录和评价。订单聊天由独立的 JobsIM 服务保存。</p>
+      <p><span data-i="dbDriver">Go 驱动</span> <strong>pgx/v5 5.11.0</strong></p>
+    </section>
+    <h2 id="clients" data-i="dbClients">各端的本地存储</h2>
+    <p data-i="dbScope">以下客户端通过接口读写商城数据，均未建立独立的本地业务数据库。</p>
+    <table aria-labelledby="clients">
+      <thead>
+        <tr>
+          <th scope="col" data-i="dbPlatform">平台</th>
+          <th scope="col" data-i="dbStorage">本地存储</th>
+          <th scope="col" data-i="dbData">保存内容</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Web / H5</th>
+          <td>localStorage</td>
+          <td data-i="dbBrowser">语言、主题和连接设置。登录状态与演示订单只保留在当前页面。</td>
+        </tr>
+        <tr>
+          <th scope="row">HarmonyOS · ArkWeb</th>
+          <td>DOM Storage</td>
+          <td data-i="dbEmbedded">沿用商城页面的存储</td>
+        </tr>
+        <tr>
+          <th scope="row">iOS · Flutter</th>
+          <td>UserDefaults<small>shared_preferences 2.5.6</small></td>
+          <td data-i="dbPending">偏好设置和待核对的操作</td>
+        </tr>
+        <tr>
+          <th scope="row">Android · Flutter</th>
+          <td>SharedPreferences<small>shared_preferences 2.5.6</small></td>
+          <td data-i="dbPending">偏好设置和待核对的操作</td>
+        </tr>
+        <tr>
+          <th scope="row"><span data-i="admin">商城管理</span> · Flutter Web</th>
+          <td>localStorage<small>shared_preferences 2.5.6</small><small>shared_preferences_web 2.4.3</small></td>
+          <td data-i="dbPending">偏好设置和待核对的操作</td>
+        </tr>
+        <tr>
+          <th scope="row" data-i="dbWeChat">微信小程序</th>
+          <td>wx.setStorageSync</td>
+          <td data-i="dbPending">偏好设置和待核对的操作</td>
+        </tr>
+        <tr>
+          <th scope="row">MacOS</th>
+          <td>UserDefaults</td>
+          <td data-i="dbPrefs">偏好设置</td>
+        </tr>
+        <tr>
+          <th scope="row">Windows</th>
+          <td>preferences.json</td>
+          <td data-i="dbPrefs">偏好设置</td>
+        </tr>
+        <tr>
+          <th scope="row">Python · <span data-i="dbLegacy">早期桌面版</span></th>
+          <td>settings.json</td>
+          <td data-i="dbPrefs">偏好设置</td>
+        </tr>
+      </tbody>
+    </table>
+    <p id="bottom" data-i="dbVersions">版本号按项目部署要求和依赖锁定值列出。系统和浏览器提供的存储随宿主更新。</p>
+  </main>
+  <div class="jumps" hidden>
+    <a href="#top" data-label="dbTop" aria-label="回到顶部">↑</a>
+    <a href="#bottom" data-label="dbBottom" aria-label="到底部">↓</a>
+  </div>
+</body>
+</html>

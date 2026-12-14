@@ -8,71 +8,291 @@
 
 ## 🔥 <span id="前言">前言</span>
 
-面向买方与站方运营的自营虚拟商品商城，销售毕业论文、普刊、编译三类课程与服务。课程业务主线为学生选择需求、协调人员分配老师、9.9 元试听 10 分钟、学生决定是否继续、正式付款和排课、协调人员核款、老师授课及回访。后台可编辑商品名称、详情、价格、图片、上下架和缺货状态。维护者 Jobs，项目别名“陈泉羽项目”，“知序”为实现暂名。
+<span id="entry"></span>
 
+学术服务平台是面向买方、教师协调人员和站方运营的自营虚拟商品商城，提供毕业论文、普刊和编译三类课程与服务。
 
-## 一、<span id="entry">功能与文档入口</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+- 买方可选购课程、预约试听，确认继续学习后付款和排课。协调人员分配老师、核对付款和跟进履约。
+- 课程在同一订单内分别核对试听费和正式课费。付款方扫码后通过 JobsIM 提交付款凭证，协调人员核实到账，平台保存业务确认。
+- 后台维护商品、价格、图片、库存展示、订单和轮播。买方可查看订单、管理账号和头像，验证过的邮箱可用于登录和找回密码。
+- 买方和运营可使用网页及相应原生客户端。调试可使用回环、同一局域网或经过验证的临时 HTTPS 入口。
 
-| 入口 | 内容与用途 |
-| --- | --- |
-| [项目需求与开发评审](./需求/项目需求与开发评审/项目需求与开发评审.md)／[离线阅读版](./需求/项目需求与开发评审/项目需求与开发评审阅读版.html) | 原始流程图、支付版本、JobsIM 协作、订单状态、商品管理、数据与验收 |
-| [测试与分级验收](./测试/测试与分级验收/测试与分级验收.md) | 基础可运行／可商用／工业化的准入条件、用例和执行证据 |
-| [交付与运维清单](./需求/交付与运维清单/交付与运维清单.md) | 各端产物、各系统部署、最低配置依据、升级恢复与资产责任 |
-| [部署说明](./部署/README.md) | 仓库根目录的独立部署入口、工具清单与临时服务生命周期。各系统部署和反部署共用[数据库数据归零](./部署/README.md#database-reset) |
-| [工程说明](./代码/项目代码/README.md) | 各端当前功能、运行构建命令、依赖、模块图与源码规模 |
-| [开始使用](./代码/使用指南/开始使用.html)／[使用说明](./代码/使用指南/使用说明.md) | 普通操作者的启动、登录、业务操作和停止步骤 |
+## 一、<span id="frontend-architecture">前端架构</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a>
 
-桌面采用 [**MacOS**](https://www.apple.com/macos/) [**SwiftUI**](https://developer.apple.com/documentation/swiftui) 与 [**Windows Forms**](https://learn.microsoft.com/dotnet/desktop/winforms/) 两套独立原生工程；Web 使用标准 HTML／CSS／JavaScript 并适配手机竖屏。移动与管理端继续采用 [**Flutter**](https://flutter.dev/)，后端采用 [**Go**](https://go.dev/)。原 Python 桌面源码保留为迁移参考，默认入口见[PC端](./代码/项目代码/前端/PC端/README.md)；源码、原生构建及实机边界见[资产盘点](./项目相关报告/桌面与Web资产盘点.md)。微信原生小程序已确认纳入本期独立前端交付，入口为[微信小程序工程](./代码/项目代码/前端/微信小程序/README.md)；开发者工具、真机业务、体验版、提审和发布仍须分别验证。鸿蒙宿主和其它端设备验收范围见主评审。
+<span id="layout"></span>
 
-原生PC个人中心提供预埋／本地静态与GIF头像、心情、系统只读UID和原样邮箱／手机号，以及共用订单入口；仅演示环境显示演示标识。首页轮播与联动分类卡片、左对齐设置及数据区居中订单空态已更新，当前构建与各端实测查[资产盘点](./项目相关报告/桌面与Web资产盘点.md)。
-
-1.0.0 已在标准 Web、Flutter 和 Go 后端实现微信扫码及人工收款确认。付款方经 JobsIM 发截图并标记已付款，指定协调人员核实到账后确认已收款。课程同一订单分别核验试听费和正式课费，平台保存业务确认。正式服务默认采用人工付款，显式 Demo 沿用模拟收银台。2.0.0 及以后接入支付宝／微信支付 SDK 和平台账。[支付与 JobsIM 接入](./部署/README.md#manual-payment-deployment)
-
-JobsIM 独立部署。MacOS 部署时手输或拖入 JobsIM 项目根目录，再选「调试模式」或「线上模式」。本机浏览器买方与 iPhone 17 Pro 模拟器协调人员已经走通同一订单的付款截图、收款确认与备注权限。调试使用独立测试数据，线上连接预检通过的 JobsIM HTTPS 服务。[MacOS 部署入口](./部署/MacOS/README.md#jobsim-deployment-modes) · [跨端验收](./项目相关报告/桌面与Web资产盘点.md#joint-debug-evidence)
-
-## 二、<span id="layout">目录与管理边界</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
-
-```text
-学术服务平台/
-├── README.md
-├── 代码/
-│   └── 项目代码/
-│       ├── README.md
-│       ├── 前端/
-│       │   ├── PC端/                # MacOS、Windows 原生桌面与响应式 Web
-│       │   ├── 移动端/              # Flutter 用户端和 ArkTS 宿主
-│       │   ├── 后台管理端/Flutter/   # 独立管理端，依赖共享业务包
-│       │   └── 微信小程序/          # 微信原生前端
-│       └── 后端/
-│           ├── 接口契约/            # 唯一接口说明
-│           └── 后端代码/            # Go 服务与运行迁移
-├── 部署/                        # 各操作系统平台独立部署入口
-├── 测试/                        # 按前端、后端、部署归类的测试、执行入口与证据
-└── 需求/                        # 唯一需求资料、设计、评审和交付说明
+```mermaid
+flowchart LR
+    web["响应式买方 Web /client/"] --> api["同源 HTTPS 业务 API"]
+    desktop["MacOS SwiftUI · Windows Forms"] --> api
+    flutter["iOS 和 Android Flutter 买方端"] --> api
+    harmony["鸿蒙 ArkTS / ArkWeb 宿主"] --> embedded["/client/ 买方界面"]
+    embedded --> api
+    mini["微信原生小程序"] --> api
+    admin["Flutter 管理后台 /admin/"] --> api
+    web --> chat["JobsIMKits 订单单聊"]
+    flutter --> chat
+    chat --> im["独立 JobsIM HTTPS 服务"]
 ```
 
-代码、测试、需求三个资料主目录的一级仅保留 `README.md` 与子目录；文档原稿、同主题阅读版及附件按职责或标题集中，入口由本页导航。
+[可缩放工程图](./代码/工程总览/工程总览阅读版.html#section-4) · [支付与 JobsIM 协作](./部署/README.md#manual-payment-deployment)
 
-自定义英文目录以大写字母开头，平台目录和自维护文案统一使用 `MacOS`；发布包放各工程 `Dist/`。保留用户指定专名 `iOS`，以及实际工具链固定目录和语言包身份（如 Flutter 的 `lib/ios/android/web`、Go 的 `cmd/server` 与 `internal/platform`、Python 的 `src/zhixu`）；不把这些内部例外用于任意自定义目录。具体迁移与验证见[目录命名核验](./测试/目录命名验证/目录命名验证.md)。
+## 二、<span id="backend-architecture">后端架构</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a>
 
-本仓为单一 Git 工作树，未登记 `.gitmodules`，四个职责目录统一由根仓管理。原外层需求资料合并至 `需求/`，核心代码内不保留重复需求、测试源码或测试报告。各端内部 `lib`、`src`、`ios`、`android`、`internal` 等工具链标准目录保留。不保留项目自维护的 `artifacts/`；存量产物已迁到对应工程的 `Dist/`。构建与安装包按现有忽略规则留在本地；不将发布包、SDK、依赖和生成代码混入自维护源码。没有 CodeGraph 索引，从[各独立工程的地图导航](./代码/工程总览/README.md)进入定位。
+```mermaid
+flowchart LR
+    client["买方端与管理员"] --> https["Go HTTPS 路由 · 登录和授权"]
+    https --> service["商品、订单、支付、通知及轮播"]
+    service --> store["pgx 聚合事务 · JSONB 行锁"]
+    store --> pg["外部 PostgreSQL 19.x"]
+    legacy["旧 state.json"] -.首次切换核对.-> store
+    https --> smtp["SMTP 邮件验证码"]
+    https --> bridge["JobsIM 宿主接入"]
+    bridge --> im["独立 JobsIM HTTPS"]
+```
 
-## 三、<span id="run">运行与验证</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+本项目业务数据库使用独立 [**PostgreSQL**](https://www.postgresql.org/) 19.x。服务读取实际服务器版本，首次切换在同一事务内导入旧文件快照并登记目标。再次部署会校验并备份对已登记的私有运行配置所做的内容修改。联合调试与公网 Demo 自动核验本机已登记的学术库并使用本轮独立模式，也可提前配置学术专用调试库。JobsIM 使用独立实例。 [数据库切换说明](./部署/README.md#postgres19-cutover)
 
-分发时同时复制根目录的 `代码/` 与 `部署/` 并保留原相对层级，再使用对应系统的入口。网页、API、JobsIM 对接及代理回源统一使用 HTTPS。本机调试首次访问时核对并信任终端给出的公开 CA，按实际网址打开网页或填写 API。服务器与线上模式使用正式公网证书，反向代理使用项目公开 CA 校验 HTTPS 源站。正常脚本会联网准备缺少的工具、编译并启动服务。初次配置不同的客户与管理员密码，取消不启动业务。**关闭此运行终端，服务将结束**。停止按 Ctrl+C，保留业务数据。最低资源目前是工程预算，未做下限硬件验收。[分平台部署](./部署/README.md) · [证书信任步骤](./部署/README.md#debug-https) · [服务器 HTTPS](./部署/README.md#server-https) · [MacOS 同网真机调试](./部署/MacOS/README.md#lan-debug)
+<span id="databases">[数据库与版本](./代码/项目代码/前端/PC端/Web/databases.html)</span> 可从买方商城页脚免登录查看。各端通过接口读写商城数据，本地存储用于偏好或待核对的操作。详见[各端版本依据](./需求/数据库设计/数据库设计.md#client-storage)。
 
-本项目部署后提供买方 Web `/client/` 和后台管理 `/admin/`。后台沿用管理员登录与授权，桌面终端可从 fzf 选择打开。发布包需包含已构建的 Flutter 管理端。本项目按业务范围交付上述两页。[部署访问入口](./部署/README.md#deployment-browser-access)
+## 三、<span id="deployment-flows">各操作系统部署流程</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a>
 
-买方注册只需用户名、密码和确认密码。联合调试的注册与重置密码至少四个字符，其他环境至少八个字符。邮箱可选填，默认填写后须输入邮箱验证码。完成验证的邮箱可用于登录和找回密码。部署可在私有配置中接入 SMTP 发信。[邮箱验证码配置](./部署/README.md#email-verification)
+<span id="run"></span>
 
-开发者也可手工准备调试证书并运行后端。[后端启动与配置](./代码/项目代码/后端/后端代码/README.md#run)
+[可缩放部署流程图](./部署/部署流程阅读版.html) · [八个系统的部署与反部署脚本及流程图](./部署/README.md#deployment-shortcuts) · [数据库切换与恢复](./部署/README.md#postgres19-cutover)
 
-独立测试环境、各端测试命令与未执行项见[测试计划](./测试/测试与分级验收/测试与分级验收.md#execution)和[统一测试入口](./测试/README.md)。构建、安装、目标环境业务验收和正式渠道发布分别登记；旧报告不能替代当前源码复测。
+MacOS／Windows 联合调试只需选择一次 JobsIMKits 目录。学术部署从匹配的完整 JobsIM 工程启动本轮回环 HTTPS 服务并核验就绪回执。学术端默认走局域网，也可在确认后加临时公网 HTTPS。电脑浏览器使用单列的回环 HTTPS 链接，手机使用局域网地址与二维码。穿透默认倒计时 60 秒，自动复检后仍未通过，可继续等待、重新穿透或退回本地。 [联合调试与设备访问](./部署/README.md#deployment-shortcuts)
 
-## 四、<span id="baseline">工程基线与维护</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+MacOS 分别列出用户端与管理端链接。公网验证通过后使用临时 HTTPS 网址与二维码。终端的本地二维码页链接保留中文目录名。在运行菜单可打开页面，按 Esc 或左键回到结果，再按回车重开菜单。联合调试可从菜单打开预填本轮账号的管理端，操作者仍在页面提交登录。 [部署运行菜单](./部署/README.md#deployment-browser-access)
 
-语言／SDK／直接依赖及许可见[工程依赖表](./代码/项目代码/README.md#section-6)，页面／HTTP 路由／模块／业务文件占比见[工程规模统计](./代码/项目代码/README.md#section-5)及[源码统计](./需求/工程资料/源码统计.json)。这些保留原统计日期与口径，不作为本轮重新计数或“最新稳定版”核验。
+<details>
+<summary>MacOS</summary>
 
-需求使用MALL编号，验收使用MC编号，外部依赖使用Q编号。变更前核对评审与用例，变更后同步相关接口、数据、操作说明与证据。没有提供的业务、性能、费用、排期和责任人字段保留空白。具体工作流见[主评审的工程约定](./需求/项目需求与开发评审/项目需求与开发评审.md#engineering)。
+```mermaid
+flowchart TD
+    entry["双击 .command 或运行包内脚本"] --> confirm{"阅读自述并确认"}
+    confirm -->|取消| stop["结束本轮"]
+    confirm -->|回车| mode{"选择部署入口"}
+    mode -->|默认| joint{"校验 JobsIMKits · 选择联合调试或线上"}
+    mode -->|--standalone| solo["选择单项目访问方式和归零意向"]
+    joint -->|联合调试| debug["确认局域网或临时公网 · 定位匹配的 JobsIM 工程"]
+    debug -->|来源不可用| stop
+    joint -->|线上| prepare["预检、登记原点和准备工具"]
+    debug --> prepare
+    solo --> prepare
+    prepare --> build["构建后端"]
+    build --> connect{"联合调试自动接入本轮 JobsIM"}
+    connect -->|已接入或非联合调试| healthy{"启动学术服务<br/>验证 PostgreSQL 19 存储和 HTTPS"}
+    connect -->|失败| stop
+    healthy -->|本机、同网或服务器| open["显示通过验证的访问地址"]
+    healthy -->|临时公网| check{"60 秒内或到时复检通过？"}
+    check -->|是| open
+    check -->|否| recovery{"选择恢复方式"}
+    recovery -->|续等或重新穿透| check
+    recovery -->|退回本地| open
+    healthy -->|失败| stop
+```
+
+[平台部署说明](./部署/MacOS/README.md#deployment-flow)
+
+</details>
+
+<details>
+<summary>Windows</summary>
+
+```mermaid
+flowchart TD
+    entry["双击快捷入口或运行 PowerShell"] --> confirm{"阅读自述并确认"}
+    confirm -->|取消| stop["结束本轮"]
+    confirm -->|回车| mode{"选择部署入口"}
+    mode -->|默认| joint{"校验 JobsIMKits · 选择调试或线上"}
+    mode -->|-Standalone| solo["选择归零意向和单项目访问方式"]
+    joint -->|联合调试| debug["确认局域网或临时公网 · 定位匹配的 JobsIM 工程"]
+    debug -->|来源不可用| stop
+    joint -->|线上| prepare["准备配置、工具和本轮数据范围"]
+    debug --> prepare
+    solo --> prepare
+    prepare --> build["构建后端"]
+    build --> connect{"联合调试自动接入本轮 JobsIM"}
+    connect -->|已接入或非联合调试| healthy{"启动学术服务<br/>验证 PostgreSQL 19 存储和 HTTPS"}
+    connect -->|失败| stop
+    healthy -->|本机、同网或服务器| open["显示已验证的入口 · 关窗回收本轮进程"]
+    healthy -->|临时公网| check{"60 秒内或到时复检通过？"}
+    check -->|是| open
+    check -->|否| recovery{"选择恢复方式"}
+    recovery -->|续等或重新穿透| check
+    recovery -->|退回本地| open
+    healthy -->|失败| stop
+```
+
+[平台部署说明](./部署/Windows/README.md#deployment-flow)
+
+</details>
+
+<details>
+<summary>Ubuntu</summary>
+
+```mermaid
+flowchart TD
+    entry["启动 Ubuntu 快捷入口或系统 Bash 脚本"] --> accept{"确认并核对系统与源码"}
+    accept -->|取消| stop["结束本轮"]
+    accept -->|回车| plan["选择归零意向 · 预检并登记原点"]
+    plan --> mode["选择本地或服务器模式"]
+    mode --> db["准备工具并构建后端 · 核验 PostgreSQL 19"]
+    db --> health{"验证本轮 HTTPS 源站"}
+    health -->|失败| stop
+    health -->|本机或同网| local["显示本机链接，同网另附手机二维码"]
+    health -->|临时公网| quick{"60 秒内或到时复检通过？"}
+    quick -->|是| public["显示公网入口"]
+    quick -->|否| recovery{"选择恢复方式"}
+    recovery -->|继续等待或重建| quick
+    recovery -->|退回本机| local
+    health -->|服务器| server["验证本机源站或公网反向代理"]
+```
+
+[平台部署说明](./部署/Ubuntu/README.md#deployment-flow)
+
+</details>
+
+<details>
+<summary>Debian</summary>
+
+```mermaid
+flowchart TD
+    entry["启动 Debian 快捷入口或系统 Bash 脚本"] --> accept{"确认并核对系统与源码"}
+    accept -->|取消| stop["结束本轮"]
+    accept -->|回车| plan["选择归零意向 · 预检并登记原点"]
+    plan --> mode["选择本地或服务器模式"]
+    mode --> db["准备工具并构建后端 · 核验 PostgreSQL 19"]
+    db --> health{"验证本轮 HTTPS 源站"}
+    health -->|失败| stop
+    health -->|本机或同网| local["显示本机链接，同网另附手机二维码"]
+    health -->|临时公网| quick{"60 秒内或到时复检通过？"}
+    quick -->|是| public["显示公网入口"]
+    quick -->|否| recovery{"选择恢复方式"}
+    recovery -->|继续等待或重建| quick
+    recovery -->|退回本机| local
+    health -->|服务器| server["验证本机源站或公网反向代理"]
+```
+
+[平台部署说明](./部署/Debian/README.md#deployment-flow)
+
+</details>
+
+<details>
+<summary>RockyLinux</summary>
+
+```mermaid
+flowchart TD
+    entry["启动 RockyLinux 快捷入口或系统 Bash 脚本"] --> accept{"确认并核对系统与源码"}
+    accept -->|取消| stop["结束本轮"]
+    accept -->|回车| plan["选择归零意向 · 预检并登记原点"]
+    plan --> mode["选择本地或服务器模式"]
+    mode --> db["准备工具并构建后端 · 核验 PostgreSQL 19"]
+    db --> health{"验证本轮 HTTPS 源站"}
+    health -->|失败| stop
+    health -->|本机或同网| local["显示本机链接，同网另附手机二维码"]
+    health -->|临时公网| quick{"60 秒内或到时复检通过？"}
+    quick -->|是| public["显示公网入口"]
+    quick -->|否| recovery{"选择恢复方式"}
+    recovery -->|继续等待或重建| quick
+    recovery -->|退回本机| local
+    health -->|服务器| server["验证本机源站或公网反向代理"]
+```
+
+[平台部署说明](./部署/RockyLinux/README.md#deployment-flow)
+
+</details>
+
+<details>
+<summary>AlibabaCloudLinux</summary>
+
+```mermaid
+flowchart TD
+    entry["启动 AlibabaCloudLinux 快捷入口或系统 Bash 脚本"] --> accept{"确认并核对系统与源码"}
+    accept -->|取消| stop["结束本轮"]
+    accept -->|回车| plan["选择归零意向 · 预检并登记原点"]
+    plan --> mode["选择本地或服务器模式"]
+    mode --> db["准备工具并构建后端 · 核验 PostgreSQL 19"]
+    db --> health{"验证本轮 HTTPS 源站"}
+    health -->|失败| stop
+    health -->|本机或同网| local["显示本机链接，同网另附手机二维码"]
+    health -->|临时公网| quick{"60 秒内或到时复检通过？"}
+    quick -->|是| public["显示公网入口"]
+    quick -->|否| recovery{"选择恢复方式"}
+    recovery -->|继续等待或重建| quick
+    recovery -->|退回本机| local
+    health -->|服务器| server["验证本机源站或公网反向代理"]
+```
+
+[平台部署说明](./部署/AlibabaCloudLinux/README.md#deployment-flow)
+
+</details>
+
+<details>
+<summary>Alpine</summary>
+
+```mermaid
+flowchart TD
+    entry["启动 Alpine 快捷入口或系统 sh 脚本"] --> accept{"确认并核对系统与源码"}
+    accept -->|取消| stop["结束本轮"]
+    accept -->|回车| plan["选择归零意向 · 预检并登记原点"]
+    plan --> mode["选择本地或服务器模式"]
+    mode --> db["准备工具并构建后端 · 核验 PostgreSQL 19"]
+    db --> health{"验证本轮 HTTPS 源站"}
+    health -->|失败| stop
+    health -->|本机或同网| local["显示本机链接，同网另附手机二维码"]
+    health -->|临时公网| quick{"60 秒内或到时复检通过？"}
+    quick -->|是| public["显示公网入口"]
+    quick -->|否| recovery{"选择恢复方式"}
+    recovery -->|继续等待或重建| quick
+    recovery -->|退回本机| local
+    health -->|服务器| server["验证本机源站或公网反向代理"]
+```
+
+[平台部署说明](./部署/Alpine/README.md#deployment-flow)
+
+</details>
+
+<details>
+<summary>FreeBSD</summary>
+
+```mermaid
+flowchart TD
+    entry["启动 FreeBSD 快捷入口或系统 sh 脚本"] --> accept{"确认并核对系统与源码"}
+    accept -->|取消| stop["结束本轮"]
+    accept -->|回车| plan["选择归零意向 · 预检并登记原点"]
+    plan --> mode["选择本地或服务器模式"]
+    mode --> db["准备工具并构建后端 · 核验 PostgreSQL 19"]
+    db --> health{"验证本轮 HTTPS 源站"}
+    health -->|失败| stop
+    health -->|本机或同网| local["显示本机链接，同网另附手机二维码"]
+    health -->|临时公网| quick{"60 秒内或到时复检通过？"}
+    quick -->|是| public["显示公网入口"]
+    quick -->|否| recovery{"选择恢复方式"}
+    recovery -->|继续等待或重建| quick
+    recovery -->|退回本机| local
+    health -->|服务器| server["验证本机源站或公网反向代理"]
+```
+
+[平台部署说明](./部署/FreeBSD/README.md#deployment-flow)
+
+</details>
+
+## 四、<span id="versions">工具与依赖版本</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a>
+
+<span id="baseline"></span>
+
+| 组件 | 版本依据 | 职责 |
+| --- | --- | --- |
+| [**PostgreSQL**](https://www.postgresql.org/) | 19.x · 隔离验证使用 19.0 | 业务聚合事务和独立调试模式 |
+| [**Go**](https://go.dev/) · [**pgx**](https://github.com/jackc/pgx) | `go.mod` 要求 Go 1.27.3 · pgx 5.11.0 | HTTPS API 和 PostgreSQL 驱动 |
+| [**Flutter**](https://flutter.dev/) · [**Dart**](https://dart.dev/) | 工程基线 Flutter 3.47.8 · Dart ≥3.13.7 且 <4.0.0 | 移动买方与管理后台 |
+| Flutter 直接依赖 | http 1.6.0 · shared_preferences 2.5.6 · file_picker 13.3.0 · url_launcher 6.3.3 | 网络、偏好、文件与外部导航 |
+| [**SwiftUI**](https://developer.apple.com/documentation/swiftui) · [**Windows Forms**](https://learn.microsoft.com/dotnet/desktop/winforms/) | MacOS 13+ · `net11.0-windows` | 原生桌面 |
+| [**HarmonyOS**](https://developer.huawei.com/consumer/cn/) | 编译 7.0.0（26） · 兼容 6.1.0（23） | ArkTS 与 ArkWeb 宿主 |
+| [**fzf**](https://github.com/junegunn/fzf) · [**cloudflared**](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) | 引导锁为 0.74.5 和 2026.10.7 | 模式选择与临时 HTTPS 隧道 |
+
+部署会核验 Go、fzf 和启用的隧道工具的稳定版本。引导锁用于恢复固定下载资产。 [工具锁清单](./部署/deploy-tools.lock.tsv)
 
 <a id="🔚" href="#前言" style="font-size:17px; color:green; font-weight:bold;">我是有底线的➤点我回到首页</a>

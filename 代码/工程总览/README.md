@@ -10,6 +10,8 @@
 
 本页只导航独立工程地图及跨单元依赖；具体文件、模块和本单元关系在对应地图维护。
 
+[数据库与版本](../项目代码/前端/PC端/Web/databases.html) · [各端存储依据](../../需求/数据库设计/数据库设计.md#client-storage)
+
 ## 一、<span id="unit-maps">独立工程代码地图</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
 | 实施单元 | 地图入口 |
@@ -41,6 +43,6 @@
 
 - [本导航离线阅读版](单元导航阅读版.html)
 - [代码工程说明](../项目代码/README.md)
-- [工程说明离线阅读版](工程总览阅读版.html)
+- [工程说明离线阅读版](工程总览阅读版.html#section-4)。工程总览与各单元地图的流程图可使用双指捏合、滚轮或键盘缩放。
 
 <a id="🔚" href="#前言" style="font-size:17px; color:green; font-weight:bold;">我是有底线的➤点我回到首页</a>

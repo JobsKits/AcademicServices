@@ -53,4 +53,6 @@
 }
 @media (max-width: 760px) { .details-link { align-self: stretch; } }
 #registration-code { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+.report-link { display: inline-flex; align-items: center; min-height: 44px; text-decoration: underline; text-underline-offset: .25em; }
+.report-link::after { content: "↗"; margin-inline-start: .3em; }
 #carousel{min-width:0}.banner-visual img{display:block}.banner-dots{display:flex;justify-content:center;gap:2px}.banner-dots button{display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;background:transparent}.banner-dots span{width:9px;height:9px;border:1px solid var(--accent);border-radius:50%;background:transparent}.banner-dots button[aria-pressed=true] span{background:var(--accent)}

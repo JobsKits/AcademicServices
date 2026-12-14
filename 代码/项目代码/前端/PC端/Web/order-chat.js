@@ -10,13 +10,15 @@ function readImage(file) {
 }
 
 function loadWidget() {
-  if (window.JobsIMHostChat) return Promise.resolve(window.JobsIMHostChat);
+  if (window.JobsIMDirectChat || window.JobsIMHostChat) {
+    return Promise.resolve(window.JobsIMDirectChat || window.JobsIMHostChat);
+  }
   if (!widgetScript) {
     widgetScript = new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = '/api/v1/jobsim/widget.js';
       script.onload = () => {
-        if (window.JobsIMHostChat) resolve(window.JobsIMHostChat);
+        if (window.JobsIMDirectChat || window.JobsIMHostChat) resolve(window.JobsIMDirectChat || window.JobsIMHostChat);
         else reject(new Error('JobsIM widget unavailable'));
       };
       script.onerror = () => {
@@ -77,6 +79,7 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
     if (typeof conversationId !== 'string' || activeOrder !== orderId) throw new Error(t('reselect'));
     const chat = (action, data, options) => send(action, {conversation_id:conversationId, ...data}, options);
     return {
+      kind: 'direct',
       conversationId,
       title: t('contactCoordinator'),
       async listMessages({signal}) {

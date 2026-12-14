@@ -78,6 +78,9 @@ func validateReportPaths(goBin, moduleDir, modfile string) (string, string, stri
 	if err != nil || !info.IsDir() {
 		return "", "", "", nil, errors.New("模块目录不存在")
 	}
+	if _, err := os.Lstat(filepath.Join(module, moduleUpdateGuard)); !os.IsNotExist(err) {
+		return "", "", "", nil, errors.New("源码依赖锁更新事务尚未完成，请核对目录 " + filepath.Join(module, moduleUpdateGuard))
+	}
 	sourceMod, err := snapshotFile(filepath.Join(module, "go.mod"), true)
 	if err != nil {
 		return "", "", "", nil, err

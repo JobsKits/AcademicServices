@@ -16,6 +16,9 @@ import (
 func TestMain(m *testing.M) {
 	mode := os.Getenv("JOBS_REPORT_TEST_MODE")
 	if mode == "" {
+		if scenario, err := os.ReadFile(".update-test-scenario"); err == nil {
+			os.Exit(runFakeUpdateSDK(os.Args[1:], string(scenario)))
+		}
 		os.Exit(m.Run())
 	}
 	if mode == "controller" {
