@@ -14,6 +14,14 @@
 
 | 位置 | 作用与执行组 |
 | --- | --- |
+| `deployment_admin_prefill_test.go` | 两端回环 HTTPS 直达、刷新、多标签、角色隔离、来源校验、过期和重放、改名后登录及正式部署隔离，属 go 组 |
+| `profile_avatar_test.go` | 本人头像历史、重选、去重、删除与默认图、容量限制、权限及持久化 |
+| `shop_debug_assets_test.go` | 调试报告与资源仅调试可读，含别名和转义路径 |
+| `banner_actions_test.go` | 轮播排序、版本冲突、权限、持久空列表与重试 |
+| `jobsim_inbox_test.go` | 客户和老师消息分组、图片、会话授权、回执重放与撤权 |
+| `jobsim_teacher_accounts_test.go` | 隔离的 HTTPS 服务核对代注册、初始密码仅返回一次、改密前拒绝、改密后登录、断线重试、重启与密码不落盘 |
+| `shop_mentoring_test.go` | 教师资料与越权拒绝、9.90 元试讲与普通收款分离、幂等和并发、跨周末截止、单次换师、独立收款与结算，使用隔离夹具 |
+| `mentoring_jobsim_test.go` | 在 go 组显式提供环境变量 `ACADEMIC_JOBSIM_READY_FILE`，指向当前回环联合调试实例的 `host-chat-ready.json`。会创建临时师生账号，实发测试留言与截图，核验号码、双方语音授权、工单回传、消息分组和临时账号改密前拒绝登录。缺少实例自动跳过，凭据不得写入日志 |
 | `auth_account_test.go` | 邮箱注册、两种账号登录、资料、头像、验证码用途／过期／错误次数／重放、找回密码撤销会话、SMTP缺失与正式门禁、Demo admin/1234、账户重启持久化；同属go组 |
 | `engine_test.go`、`http_test.go` | 状态、资金、幂等、存储与 HTTP 单元／并发测试，`--group go`；临时 overlay 保留同包访问 |
 | `shop_test.go` | 商品后台与版本、下架／缺货、商品快照、双渠道mock、买卖双方交付评价、幂等／并发／写失败回滚、文件重启和商城真实回环HTTP；同属go组 |

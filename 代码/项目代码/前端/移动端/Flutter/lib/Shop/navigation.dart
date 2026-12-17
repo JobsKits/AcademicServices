@@ -23,8 +23,13 @@ class ShopLocation {
   final String category, status;
   final String? productId, orderId;
 
-  factory ShopLocation.parse(Uri uri) {
+  factory ShopLocation.parse(Uri uri, {bool admin = false}) {
     final parts = uri.pathSegments;
+    if (admin && parts.length == 1) {
+      if (parts.first == 'teachers') return const ShopLocation(page: 5);
+      if (parts.first == 'messages') return const ShopLocation(page: 3);
+      if (parts.first == 'settings') return const ShopLocation(page: 4);
+    }
     final category = shopCategories.contains(uri.queryParameters['category'])
         ? uri.queryParameters['category']!
         : 'graduation';
@@ -37,10 +42,14 @@ class ShopLocation {
       return ShopLocation(productId: parts.last, category: category);
     }
     if (parts.isNotEmpty && parts.first == 'orders') {
+      final statuses = [
+        ...shopStatuses,
+        if (admin) ...['paid_users', 'ongoing'] else 'teaching',
+      ];
       return ShopLocation(
         page: 1,
         orderId: parts.length == 2 ? parts.last : null,
-        status: shopStatuses.contains(uri.queryParameters['status'])
+        status: statuses.contains(uri.queryParameters['status'])
             ? uri.queryParameters['status']!
             : 'all',
       );
@@ -58,6 +67,9 @@ class ShopLocation {
         queryParameters: status == 'all' ? null : {'status': status},
       );
     }
+    if (page == 3) return Uri(path: '/messages');
+    if (page == 4) return Uri(path: '/settings');
+    if (page == 5) return Uri(path: '/teachers');
     if (page == 2) return Uri(path: admin ? '/banners' : '/profile');
     if (productId != null) {
       return Uri(
@@ -84,7 +96,7 @@ class ShopRouteParser extends RouteInformationParser<ShopLocation> {
   @override
   Future<ShopLocation> parseRouteInformation(
     RouteInformation routeInformation,
-  ) async => ShopLocation.parse(routeInformation.uri);
+  ) async => ShopLocation.parse(routeInformation.uri, admin: admin);
   @override
   RouteInformation restoreRouteInformation(ShopLocation configuration) =>
       RouteInformation(uri: configuration.uri(admin: admin));
@@ -115,6 +127,10 @@ class ShopRouterDelegate extends RouterDelegate<ShopLocation>
     }
     if (here.orderId != null) {
       navigation.go(ShopLocation(page: 1, status: here.status));
+      return true;
+    }
+    if (here.page >= 3) {
+      navigation.go(const ShopLocation());
       return true;
     }
     return false;

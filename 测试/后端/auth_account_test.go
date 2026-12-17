@@ -79,6 +79,31 @@ func TestEmailRegistrationLoginProfileResetAndReplay(t *testing.T) {
 		t.Fatal("verification code replayed", status)
 	}
 }
+func TestRegistrationBindsOnlyChallengedMailbox(t *testing.T) {
+	_, server := authTestSetup(t, true)
+	const mailbox = "buyer+label@example.test"
+	code := authCode(t, server, "  BUYER+label@example.test ", "register")
+	body := map[string]string{
+		"email": "different@example.test", "username": "verified-user", "code": code,
+		"password": "password-original", "confirm_password": "password-original",
+	}
+	status, _ := request(t, server, "POST", "/api/v1/auth/register", "", "", body)
+	if status != 422 {
+		t.Fatal("code accepted for a different mailbox", status)
+	}
+	body["email"] = mailbox
+	status, _ = request(t, server, "POST", "/api/v1/auth/register", "", "", body)
+	if status != 200 {
+		t.Fatal("could not bind the challenged mailbox", status)
+	}
+	accountToken(t, server, mailbox, "password-original")
+	body["username"] = "replay-user"
+	status, _ = request(t, server, "POST", "/api/v1/auth/register", "", "", body)
+	if status != 422 {
+		t.Fatal("registration code reused", status)
+	}
+}
+
 func TestVerificationExpiryAttemptLimitAndPurpose(t *testing.T) {
 	api, server := authTestSetup(t, true)
 	email := "limit@example.test"
@@ -126,48 +151,41 @@ func TestFormalEmailUnavailableNeverReturnsDemoCodeAndAdminIsProtected(t *testin
 	}
 }
 
-func TestRegistrationWithoutEmailInFormalMode(t *testing.T) {
+func TestRegistrationRequiresVerifiedEmailInFormalMode(t *testing.T) {
 	_, server := authTestSetup(t, false)
 	const password = "password-original"
 	signup := map[string]string{
 		"username": "name-only-user", "password": password, "confirm_password": password,
 	}
-	for _, attempt := range []struct {
-		username string
-		email    string
-	}{
-		{username: "name-only-user"},
-		{username: "blank-email-user", email: " \t "},
-	} {
-		signup["username"] = attempt.username
-		if attempt.email != "" {
-			signup["email"] = attempt.email
+	for _, email := range []string{"", " \t ", "invalid-email", "name@host", "name@-host.test", "name@host..test", "name..name@host.test", strings.Repeat("a", 65) + "@example.test"} {
+		if email != "" {
+			signup["email"] = email
 		}
-		status, out := request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
-		if status != 200 || out["user"].(map[string]any)["email"] != nil {
-			t.Fatal(status, out)
+		status, _ := request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
+		if status != 422 {
+			t.Fatal("accepted missing or invalid email", email, status)
 		}
-		accountToken(t, server, attempt.username, password)
-	}
-	status, _ := request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
-	if status != 409 {
-		t.Fatal("duplicate username accepted", status)
-	}
-	signup["username"] = "invalid-email-user"
-	signup["email"] = "invalid-email"
-	status, _ = request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
-	if status != 422 {
-		t.Fatal("invalid supplied email accepted", status)
+		status, _ = request(t, server, "POST", "/api/v1/auth/email-code", "", "", map[string]string{"email": email, "purpose": "register"})
+		if status != 422 {
+			t.Fatal("invalid email sent to mail service", email, status)
+		}
 	}
 	delete(signup, "email")
 	signup["code"] = "123456"
-	status, _ = request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
-	if status != 422 {
-		t.Fatal("code without email accepted", status)
+	for _, route := range []string{"/api/v1/auth/register", "/api/v1/auth/reset-password"} {
+		status, _ := request(t, server, "POST", route, "", "", signup)
+		if status != 422 {
+			t.Fatal("code without email accepted", route, status)
+		}
 	}
-	status, _ = request(t, server, "POST", "/api/v1/auth/reset-password", "", "", signup)
+	signup["email"] = "unverified@example.test"
+	status, _ := request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
 	if status != 422 {
-		t.Fatal("reset without email accepted", status)
+		t.Fatal("unissued code accepted", status)
+	}
+	status, _ = request(t, server, "POST", "/api/v1/auth/login", "", "", map[string]string{"account": signup["username"], "password": password})
+	if status != 401 {
+		t.Fatal("rejected signup created a login", status)
 	}
 }
 
@@ -204,7 +222,15 @@ func TestAccountPasswordMinimumFollowsDebugDeployment(t *testing.T) {
 
 			signup := func(username, password string) int {
 				t.Helper()
+				mailbox := username + "@example.test"
+				now := api.engine.Now()
+				api.mu.Lock()
+				api.emailCodes[mailbox+":register"] = emailChallenge{
+					digest: challengeDigest(mailbox, "register", limitedCode), sent: now, expires: now.Add(time.Minute),
+				}
+				api.mu.Unlock()
 				status, _ := request(t, server, "POST", "/api/v1/auth/register", "", "", map[string]string{
+					"email": mailbox, "code": limitedCode,
 					"username": username, "password": password, "confirm_password": password,
 				})
 				return status
@@ -266,7 +292,7 @@ func TestDemoAdminUses1234AndPublicConfigMatches(t *testing.T) {
 	}
 }
 
-func TestRegistrationEmailPolicyPersistsAndProtectsRecovery(t *testing.T) {
+func TestRegistrationIgnoresLegacyOptOutAndProtectsRecovery(t *testing.T) {
 	const (
 		email       = "contact-only@example.test"
 		field       = "registration_email_verification_required"
@@ -310,16 +336,20 @@ func TestRegistrationEmailPolicyPersistsAndProtectsRecovery(t *testing.T) {
 		t.Fatal("missing boolean changed settings", status)
 	}
 	status, out = request(t, server, "PUT", adminRoute, admin, "", map[string]bool{field: false})
-	if status != 200 || out[field] != false || out["smtp_configured"] != false || out["email_delivery"] != "demo" {
-		t.Fatal(status, out)
+	if status != 422 {
+		t.Fatal("admin could disable email verification", status, out)
 	}
-	status, out = request(t, server, "GET", "/api/v1/shop-config", "", "", nil)
-	if status != 200 || out[field] != false {
-		t.Fatal(status, out)
-	}
-	status, out = request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
-	if status != 200 || out["user"].(map[string]any)["email"] != email {
-		t.Fatal(status, out)
+	// Simulate a pre-upgrade file that allowed unverified contact addresses.
+	if err = store.Update(context.Background(), func(s *State) error {
+		disabled := false
+		s.RegistrationEmailVerificationRequired = &disabled
+		contact := newAccount(User{ID: uuid(), Username: "contact-user", Name: "contact-user", Email: email, Role: "customer"}, "password-original")
+		unbound := ""
+		contact.AuthEmail = &unbound
+		s.Accounts = map[string]Account{contact.User.ID: contact}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	server.Close()
 	store.Close()
@@ -328,13 +358,20 @@ func TestRegistrationEmailPolicyPersistsAndProtectsRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	server = httptest.NewServer(NewAPI(NewEngine(store), config))
-	status, out = request(t, server, "GET", publicRoute, "", "", nil)
-	if status != 200 || out[field] != false {
-		t.Fatal("settings did not survive restart", status, out)
+	for _, route := range []string{publicRoute, "/api/v1/shop-config"} {
+		status, out = request(t, server, "GET", route, "", "", nil)
+		if status != 200 || out[field] != true {
+			t.Fatal("legacy setting affected public policy", route, status, out)
+		}
+	}
+	signup["username"] = "no-code-user"
+	status, _ = request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
+	if status != 422 {
+		t.Fatal("legacy setting allowed signup without code", status)
 	}
 	admin, _ = accountToken(t, server, "admin", "1234")
 	status, out = request(t, server, "GET", adminRoute, admin, "", nil)
-	if status != 200 || out[field] != false || out["email_delivery"] != "demo" {
+	if status != 200 || out[field] != true || out["smtp_configured"] != false || out["email_delivery"] != "demo" {
 		t.Fatal(status, out)
 	}
 	status, _ = request(t, server, "POST", "/api/v1/auth/login", "", "", map[string]string{"account": email, "password": "password-original"})
@@ -357,7 +394,7 @@ func TestRegistrationEmailPolicyPersistsAndProtectsRecovery(t *testing.T) {
 	signup["email"], signup["username"] = "new@example.test", "new-user"
 	status, _ = request(t, server, "POST", "/api/v1/auth/register", "", "", signup)
 	if status != 422 {
-		t.Fatal("re-enabled signup accepted no code", status)
+		t.Fatal("signup accepted no code after PUT true", status)
 	}
 }
 

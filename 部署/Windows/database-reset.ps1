@@ -41,21 +41,34 @@ function Get-ResetTools([string]$Backend) {
     return (Join-Path $Backend '.tools')
 }
 
-# 同一控制台实时显示 Go 原始输出，等待时定期报告耗时。
+# 归零构建使用独立临时目录。清除动态行后再显示编译器输出。
 function Invoke-ResetBuild([string]$Go, [string]$Backend, [string]$ModFile, [string]$Binary) {
     Write-Host '正在离线编译归零程序，请稍候。'
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $arguments = @('build', '-buildvcs=false', '-mod=readonly', '-modcacherw', ('"-modfile={0}"' -f $ModFile),
         '-o', ('"{0}"' -f $Binary), './cmd/server')
-    $compiler = Start-Process -NoNewWindow -PassThru -WorkingDirectory $Backend -FilePath $Go -ArgumentList $arguments
+    $stdout = "$Binary.stdout.log"
+    $stderr = "$Binary.stderr.log"
+    $compiler = Start-Process -NoNewWindow -PassThru -WorkingDirectory $Backend -FilePath $Go -ArgumentList $arguments `
+        -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     try {
-        while (-not $compiler.WaitForExit(5000)) {
-            Write-Host ('正在离线编译归零程序，已等待 {0} 秒。' -f [Math]::Floor($clock.Elapsed.TotalSeconds))
-        }
+        $line = New-DeploymentStatusLine '离线编译归零程序' $clock
+        try { while (-not $compiler.WaitForExit(250)) { } }
+        finally { if ($line) { $line.Dispose() } }
         $status = $compiler.ExitCode
+        foreach ($path in @($stdout,$stderr)) {
+            $message = [IO.File]::ReadAllText($path).TrimEnd()
+            if ($message) { Write-Host $message }
+        }
         $elapsed = [Math]::Floor($clock.Elapsed.TotalSeconds)
         if ($status -ne 0) {
-            Write-Host ('归零程序编译失败，耗时 {0} 秒（退出码 {1}）。' -f $elapsed, $status)
+            if (Test-AcademicResetColor) {
+                Write-Host ('归零程序编译失败，耗时 {0} 秒（退出码 ' -f $elapsed) -NoNewline
+                Write-Host $status -ForegroundColor Red -NoNewline
+                Write-Host '）。'
+            } else {
+                Write-Host ('归零程序编译失败，耗时 {0} 秒（退出码 {1}）。' -f $elapsed, $status)
+            }
         } else {
             Write-AcademicResetStatus ('归零程序编译完成，耗时 {0} 秒。' -f $elapsed) Green
         }

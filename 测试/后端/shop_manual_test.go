@@ -299,8 +299,19 @@ func TestManualShopPaymentProofAndRemarkVisibility(t *testing.T) {
 	}
 }
 
-func TestManualCourseRequiresSeparateTrialAndFormalReceipts(t *testing.T) {
+func TestLegacyManualCourseRequiresSeparateTrialAndFormalReceipts(t *testing.T) {
 	e, order, _ := testManualShopOrder(t, "graduation-outline")
+	// 论文提纲新单直接收款，升级前已约定的试听合同继续按原条款履行。
+	if order.Course != nil {
+		t.Fatal("new direct-service order unexpectedly requires a trial")
+	}
+	if err := e.Store.Update(testCtx, func(s *State) error {
+		s.ShopOrders[order.ID].Course = &ShopCourse{Stage: courseAwaitingAssignment, TrialAmount: 990, TrialMinutes: 10}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	order, _ = e.ShopOrder(testCtx, testCustomer, order.ID)
 	if order.Course == nil || order.Course.Stage != "awaiting_assignment" || order.Course.TrialAmount != 990 || order.Course.TrialMinutes != 10 {
 		t.Fatalf("trial terms %+v", order.Course)
 	}

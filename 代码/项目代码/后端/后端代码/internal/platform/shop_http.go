@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"time"
 )
 
 func (a *API) publicShop(w http.ResponseWriter, r *http.Request) bool {
@@ -14,10 +13,8 @@ func (a *API) publicShop(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if r.URL.Path == "/api/v1/shop-config" {
 		out := map[string]any{"demo_mode": a.config.DemoMode, "debug_mode": a.config.Environment == "debug", "payment_mode": a.engine.PaymentMode, "jobsim_enabled": a.engine.JobsIM != nil, "version": shopRuntimeVersion}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		required, err := a.readRegistrationEmailPolicy(ctx)
-		out["registration_email_verification_required"] = err != nil || required
+		out["registration_email_verification_required"] = true
+		out["mentoring_enabled"] = !a.engine.shopIsolatedDemo && a.engine.PaymentMode == "manual"
 		if a.config.DemoMode {
 			out["demo_credentials"] = []map[string]string{{"role": "customer", "account": "customer", "password": a.config.CustomerPassword}, {"role": "admin", "account": "admin", "password": a.config.AdminPassword}}
 		}
@@ -65,6 +62,9 @@ func (a *API) publicShop(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 func (a *API) privateShop(w http.ResponseWriter, r *http.Request, ctx context.Context, u User) bool {
+	if a.teacherRoutes(w, r, ctx, u) {
+		return true
+	}
 	if r.URL.Path == "/api/v1/jobsim/chat" && r.Method == "POST" {
 		if err := a.jobsIMChat(w, r, ctx, u); err != nil {
 			fail(w, err)
@@ -76,7 +76,24 @@ func (a *API) privateShop(w http.ResponseWriter, r *http.Request, ctx context.Co
 			fail(w, denied())
 			return true
 		}
-		if r.URL.Path == "/api/v1/admin/banners" && r.Method == "GET" {
+		id, hasAction := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/admin/banners/"), "/actions")
+		isAction := hasAction && r.Method == "POST"
+		if isAction {
+			if id == "" || strings.Contains(id, "/") {
+				fail(w, missing())
+				return true
+			}
+			var in BannerAction
+			if err := decode(w, r, &in); err != nil {
+				fail(w, err)
+				return true
+			}
+			if err := a.engine.ActBanner(ctx, u, id, r.Header.Get("Idempotency-Key"), in); err != nil {
+				fail(w, err)
+				return true
+			}
+		}
+		if isAction || (r.URL.Path == "/api/v1/admin/banners" && r.Method == "GET") {
 			banners, err := a.engine.Banners(ctx, true)
 			if err != nil {
 				fail(w, err)
@@ -214,6 +231,22 @@ func (a *API) privateShop(w http.ResponseWriter, r *http.Request, ctx context.Co
 			}
 			if banner != nil {
 				out["banner"] = banner
+			}
+			if receipt.ResourceType == "teacher" {
+				teacher, err := a.engine.teacher(ctx, receipt.ResourceID)
+				if err != nil {
+					fail(w, err)
+					return true
+				}
+				out["teacher"] = teacher
+			}
+			if receipt.ResourceType == "banner_list" {
+				banners, err := a.engine.Banners(ctx, true)
+				if err != nil {
+					fail(w, err)
+					return true
+				}
+				out["banners"] = banners
 			}
 			respond(w, 200, out)
 		}

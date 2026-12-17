@@ -1,5 +1,7 @@
 # 学术服务平台
 
+![Product Academic Services](https://img.shields.io/badge/product-Academic%20Services-0369a1)
+
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
 [toc]
@@ -12,10 +14,16 @@
 
 学术服务平台是面向买方、教师协调人员和站方运营的自营虚拟商品商城，提供毕业论文、普刊和编译三类课程与服务。
 
-- 买方可选购课程、预约试听，确认继续学习后付款和排课。协调人员分配老师、核对付款和跟进履约。
-- 课程在同一订单内分别核对试听费和正式课费。付款方扫码后通过 JobsIM 提交付款凭证，协调人员核实到账，平台保存业务确认。
-- 后台维护商品、价格、图片、库存展示、订单和轮播。买方可查看订单、管理账号和头像，验证过的邮箱可用于登录和找回密码。
+- 九项商品详情包含服务说明。直接收费的项目由买方扫码付款、提交截图，客服确认已收款后安排服务。
+- 一对一订单先付 9.9 元。客服核款后从「老师通讯录」通过 JobsIM 发送联系方式，默认开放 15 分钟语音试讲。买方也可直接申请授课。老师填报时长，客服报价并再次核款，课后收集评价并登记财务转账。[试讲、换师与结算](./需求/项目需求与开发评审/项目需求与开发评审.md#coordinated-course-flow)
+- 「订单」按全部订单、已付费用户、进行中的订单和已完成的订单显示总数。首次核款后 30 分钟内，已付费用户右上角显示 `new`。[页面与实测](./项目相关报告/桌面与Web资产盘点.md#mentoring-evidence)
+- 后台按分类图浏览商品，在订单表中展开单行详情，核款、备注和交付均保留在当前页。管理员从「设置 → 首页轮播」调整图片，在「消息」分别处理客户和老师会话。[后台实测截图](./项目相关报告/桌面与Web资产盘点.md#admin-workspace-evidence)
+- 「添加老师」可绑定已有用户或代注册临时 JobsIM 账号。初始密码只展示一次，老师须先在 JobsIM 网页端改密。客服选择已核款的 9.90 元试讲用户，每人一行，发送前核对订单和通话时长。普通课程不参与派发。
+- 买方点击右下角「联系客服」，未登录时先打开登录窗口。文字与图片可组成一条消息，双方直接看到用户名或「客服」及图片。普通用户注册须用验证码绑定邮箱，找回密码使用已绑定邮箱。
+- 管理端商品标题右侧提供「新增商品」。毕业论文、普刊、编译使用不同的默认图标，已上传的商品图优先。订单状态在宽屏等宽铺开，窄屏自动换行。同一页面按宽度调整表单和导航。在顶栏头像菜单切换账户或退出，进入设置后仍可切换语言和主题。
+- 八个平台的测试部署按用户端、管理端分组显示入口和二维码。每组调试凭据将角色、账户、密码分三行显示。部署机打开测试登录页时，用户端预填付款人，管理端预填协调人员，点击「登录」才会提交。正式部署关闭预填。[部署与登录说明](./部署/README.md#deployment-browser-access)
 - 买方和运营可使用网页及相应原生客户端。调试可使用回环、同一局域网或经过验证的临时 HTTPS 入口。
+- 桌面商城和管理后台在右上角切换语言、主题。手机 H5 通过设置切换。后台齿轮与侧栏「设置」打开同一独立页，点击资料头像可上传、重选或删除历史头像。详情见[管理后台](./代码/项目代码/前端/后台管理端/Flutter/README.md)。
 
 ## 一、<span id="frontend-architecture">前端架构</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a>
 
@@ -30,7 +38,8 @@ flowchart LR
     embedded --> api
     mini["微信原生小程序"] --> api
     admin["Flutter 管理后台 /admin/"] --> api
-    web --> chat["JobsIMKits 订单单聊"]
+    web --> chat["JobsIMKits 客服单聊与限时语音试讲"]
+    admin --> chat
     flutter --> chat
     chat --> im["独立 JobsIM HTTPS 服务"]
 ```
@@ -42,18 +51,19 @@ flowchart LR
 ```mermaid
 flowchart LR
     client["买方端与管理员"] --> https["Go HTTPS 路由 · 登录和授权"]
-    https --> service["商品、订单、支付、通知及轮播"]
+    https --> service["商品、订单、教师工单、核款、通知及轮播"]
     service --> store["pgx 聚合事务 · JSONB 行锁"]
     store --> pg["外部 PostgreSQL 19.x"]
     legacy["旧 state.json"] -.首次切换核对.-> store
     https --> smtp["SMTP 邮件验证码"]
-    https --> bridge["JobsIM 宿主接入"]
+    https --> bridge["JobsIM 会话授权与语音限时"]
+    service -->|待发通知与联系人| bridge
     bridge --> im["独立 JobsIM HTTPS"]
 ```
 
 本项目业务数据库使用独立 [**PostgreSQL**](https://www.postgresql.org/) 19.x。服务读取实际服务器版本，首次切换在同一事务内导入旧文件快照并登记目标。再次部署会校验并备份对已登记的私有运行配置所做的内容修改。联合调试与公网 Demo 自动核验本机已登记的学术库并使用本轮独立模式，也可提前配置学术专用调试库。JobsIM 使用独立实例。 [数据库切换说明](./部署/README.md#postgres19-cutover)
 
-<span id="databases">[数据库与版本](./代码/项目代码/前端/PC端/Web/databases.html)</span> 可从买方商城页脚免登录查看。各端通过接口读写商城数据，本地存储用于偏好或待核对的操作。详见[各端版本依据](./需求/数据库设计/数据库设计.md#client-storage)。
+<span id="databases">[数据库与版本](./代码/项目代码/前端/PC端/Web/databases.html)</span> 仅在调试模式的买方商城页脚显示。正式服务直接访问该页返回 404。各端通过接口读写商城数据，本地存储用于偏好或待核对的操作。详见[各端版本依据](./需求/数据库设计/数据库设计.md#client-storage)。
 
 ## 三、<span id="deployment-flows">各操作系统部署流程</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a>
 
@@ -61,9 +71,9 @@ flowchart LR
 
 [可缩放部署流程图](./部署/部署流程阅读版.html) · [八个系统的部署与反部署脚本及流程图](./部署/README.md#deployment-shortcuts) · [数据库切换与恢复](./部署/README.md#postgres19-cutover)
 
-MacOS／Windows 联合调试只需选择一次 JobsIMKits 目录。学术部署从匹配的完整 JobsIM 工程启动本轮回环 HTTPS 服务并核验就绪回执。学术端默认走局域网，也可在确认后加临时公网 HTTPS。电脑浏览器使用单列的回环 HTTPS 链接，手机使用局域网地址与二维码。穿透默认倒计时 60 秒，自动复检后仍未通过，可继续等待、重新穿透或退回本地。 [联合调试与设备访问](./部署/README.md#deployment-shortcuts)
+MacOS／Windows 联合调试只需选择一次 JobsIMKits 目录。学术部署从匹配的完整 JobsIM 工程启动本轮回环 HTTPS 服务并核验就绪回执。学术端默认走局域网，也可在确认后加临时公网 HTTPS。同网模式下电脑使用回环 HTTPS，手机使用私网二维码。穿透模式只发布验证通过的公网域名。默认倒计时 60 秒，到点复检，仍未通过可续等、重建或明确确认回退。取消恢复菜单会结束本轮部署。 [联合调试与设备访问](./部署/README.md#deployment-shortcuts)
 
-MacOS 分别列出用户端与管理端链接。公网验证通过后使用临时 HTTPS 网址与二维码。终端的本地二维码页链接保留中文目录名。在运行菜单可打开页面，按 Esc 或左键回到结果，再按回车重开菜单。联合调试可从菜单打开预填本轮账号的管理端，操作者仍在页面提交登录。 [部署运行菜单](./部署/README.md#deployment-browser-access)
+八个平台按用户端、管理端分别展示链接、对应的调试账号和二维码。测试时可在部署电脑上直接打开本机管理页，或通过运行菜单进入。账号和密码会自动填好，点击「登录」后进入后台。联合穿透的普通公网链接和二维码不发放管理凭据。MacOS 本地扫码页链接保留中文目录名，运行菜单按 Esc 或左键可返回结果，按回车重开。 [部署运行菜单](./部署/README.md#deployment-browser-access)
 
 <details>
 <summary>MacOS</summary>
@@ -89,7 +99,8 @@ flowchart TD
     check -->|是| open
     check -->|否| recovery{"选择恢复方式"}
     recovery -->|续等或重新穿透| check
-    recovery -->|退回本地| open
+    recovery -->|确认退回本地| open
+    recovery -->|取消或无法选择| stop
     healthy -->|失败| stop
 ```
 
@@ -121,7 +132,8 @@ flowchart TD
     check -->|是| open
     check -->|否| recovery{"选择恢复方式"}
     recovery -->|续等或重新穿透| check
-    recovery -->|退回本地| open
+    recovery -->|确认退回本地| open
+    recovery -->|取消或无法选择| stop
     healthy -->|失败| stop
 ```
 
@@ -146,7 +158,8 @@ flowchart TD
     quick -->|是| public["显示公网入口"]
     quick -->|否| recovery{"选择恢复方式"}
     recovery -->|继续等待或重建| quick
-    recovery -->|退回本机| local
+    recovery -->|确认退回本机| local
+    recovery -->|取消或无法选择| stop
     health -->|服务器| server["验证本机源站或公网反向代理"]
 ```
 
@@ -171,7 +184,8 @@ flowchart TD
     quick -->|是| public["显示公网入口"]
     quick -->|否| recovery{"选择恢复方式"}
     recovery -->|继续等待或重建| quick
-    recovery -->|退回本机| local
+    recovery -->|确认退回本机| local
+    recovery -->|取消或无法选择| stop
     health -->|服务器| server["验证本机源站或公网反向代理"]
 ```
 
@@ -196,7 +210,8 @@ flowchart TD
     quick -->|是| public["显示公网入口"]
     quick -->|否| recovery{"选择恢复方式"}
     recovery -->|继续等待或重建| quick
-    recovery -->|退回本机| local
+    recovery -->|确认退回本机| local
+    recovery -->|取消或无法选择| stop
     health -->|服务器| server["验证本机源站或公网反向代理"]
 ```
 
@@ -221,7 +236,8 @@ flowchart TD
     quick -->|是| public["显示公网入口"]
     quick -->|否| recovery{"选择恢复方式"}
     recovery -->|继续等待或重建| quick
-    recovery -->|退回本机| local
+    recovery -->|确认退回本机| local
+    recovery -->|取消或无法选择| stop
     health -->|服务器| server["验证本机源站或公网反向代理"]
 ```
 
@@ -246,7 +262,8 @@ flowchart TD
     quick -->|是| public["显示公网入口"]
     quick -->|否| recovery{"选择恢复方式"}
     recovery -->|继续等待或重建| quick
-    recovery -->|退回本机| local
+    recovery -->|确认退回本机| local
+    recovery -->|取消或无法选择| stop
     health -->|服务器| server["验证本机源站或公网反向代理"]
 ```
 
@@ -271,7 +288,8 @@ flowchart TD
     quick -->|是| public["显示公网入口"]
     quick -->|否| recovery{"选择恢复方式"}
     recovery -->|继续等待或重建| quick
-    recovery -->|退回本机| local
+    recovery -->|确认退回本机| local
+    recovery -->|取消或无法选择| stop
     health -->|服务器| server["验证本机源站或公网反向代理"]
 ```
 

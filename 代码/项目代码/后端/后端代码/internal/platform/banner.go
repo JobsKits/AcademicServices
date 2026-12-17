@@ -2,6 +2,7 @@
 package platform
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"net/http"
@@ -65,33 +66,39 @@ func validShopImage(value string, maxBytes int, allowEmpty bool) error {
 	}
 	return invalid("图片须为HTTPS、打包资源地址或PNG/JPEG/WebP图片data URL")
 }
+
+// 主动删除最后一张图后保留空列表，兼容从未配置轮播的旧数据。
+func (s *State) needsBannerSeeds() bool {
+	return len(s.Banners) == 0 && !s.BannersCleared
+}
+
+func (s *State) orderedBanners(all bool) []*Banner {
+	out := make([]*Banner, 0, len(s.Banners))
+	for _, b := range s.Banners {
+		if all || b.Active {
+			out = append(out, b)
+		}
+	}
+	slices.SortFunc(out, func(a, b *Banner) int {
+		return cmp.Or(cmp.Compare(a.SortOrder, b.SortOrder), strings.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
 func (e *Engine) Banners(ctx context.Context, all bool) ([]*Banner, error) {
-	out := []*Banner{}
+	var out []*Banner
 	err := e.Store.View(ctx, func(s *State) error {
-		if !all && len(s.Banners) == 0 {
+		if !all && s.needsBannerSeeds() {
 			out = defaultBanners()
 			return nil
 		}
-		for _, b := range s.Banners {
-			if all || b.Active {
-				out = append(out, deliveredBanner(b))
-			}
+		out = s.orderedBanners(all)
+		for i, b := range out {
+			out[i] = deliveredBanner(b)
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	slices.SortFunc(out, func(a, b *Banner) int {
-		if a.SortOrder < b.SortOrder {
-			return -1
-		}
-		if a.SortOrder > b.SortOrder {
-			return 1
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	return out, nil
+	return out, err
 }
 
 // Keep historic banner data intact while preventing a legacy link from opening plaintext.
@@ -158,6 +165,7 @@ func (e *Engine) SaveBanner(ctx context.Context, u User, id, key string, in Bann
 		}
 		b := &Banner{ID: bannerID, Title: strings.TrimSpace(in.Title), Image: in.Image, TargetURL: in.TargetURL, Active: in.Active, SortOrder: in.SortOrder, Version: version, Created: created, Updated: timestamp(now)}
 		s.Banners[bannerID] = b
+		s.BannersCleared = false
 		shopEvent(s, u, bannerID, "save_banner", b.Title, "", "", now)
 		s.ShopReceipts[receiptName(u, key)] = ShopReceipt{h, "banner", bannerID, "save_banner", u.ID, timestamp(now)}
 		copy := *b
@@ -165,4 +173,75 @@ func (e *Engine) SaveBanner(ctx context.Context, u User, id, key string, in Bann
 		return nil
 	})
 	return out, err
+}
+
+type BannerAction struct {
+	Action          string `json:"action"`
+	ExpectedVersion int    `json:"expected_version"`
+	NeighborID      string `json:"neighbor_id,omitempty"`
+	NeighborVersion int    `json:"neighbor_version,omitempty"`
+}
+
+// 移动时校验当前行和相邻行，在一个事务内完成排序，避免两次保存产生中间状态。
+func (e *Engine) ActBanner(ctx context.Context, u User, id, key string, in BannerAction) error {
+	if u.Role != "admin" {
+		return denied()
+	}
+	if err := checkKey(key); err != nil {
+		return err
+	}
+	h := hash(struct {
+		Path  string
+		Input BannerAction
+	}{"banners/" + id + "/actions", in})
+	return e.Store.Update(ctx, func(s *State) error {
+		if _, ok, err := shopRepeat(s, u, key, h); ok {
+			return err
+		}
+		b := s.Banners[id]
+		if b == nil {
+			return missing()
+		}
+		if b.Version != in.ExpectedVersion {
+			return &Problem{409, "version_conflict", "轮播已变化，请刷新后核对"}
+		}
+		now := e.Now()
+		switch in.Action {
+		case "activate", "deactivate":
+			b.Active = in.Action == "activate"
+			b.Version++
+			b.Updated = timestamp(now)
+		case "delete", "move_up", "move_down":
+			rows := s.orderedBanners(true)
+			at := slices.Index(rows, b)
+			if in.Action == "delete" {
+				rows = slices.Delete(rows, at, at+1)
+				delete(s.Banners, id)
+				s.BannersCleared = len(rows) == 0
+			} else {
+				to := at + 1
+				if in.Action == "move_up" {
+					to = at - 1
+				}
+				if to < 0 || to >= len(rows) || rows[to].ID != in.NeighborID || rows[to].Version != in.NeighborVersion {
+					return &Problem{409, "version_conflict", "轮播顺序已变化，请刷新后核对"}
+				}
+				rows[at], rows[to] = rows[to], rows[at]
+			}
+			// 旧数据允许重复或不连续序号，按实际展示顺序归一化。
+			for i, row := range rows {
+				if row.SortOrder != i {
+					row.SortOrder = i
+					row.Version++
+					row.Updated = timestamp(now)
+				}
+			}
+		default:
+			return invalid("不支持的轮播操作")
+		}
+		action := in.Action + "_banner"
+		shopEvent(s, u, id, action, b.Title, "", "", now)
+		s.ShopReceipts[receiptName(u, key)] = ShopReceipt{h, "banner_list", id, action, u.ID, timestamp(now)}
+		return nil
+	})
 }

@@ -1332,6 +1332,30 @@ simulate_main
                     if link.is_symlink():
                         link.unlink()
 
+    def test_progress_uses_one_line_and_rotates_while_counts_stall(self):
+        for shell in ('zsh', 'bash', 'sh'):
+            if not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell):
+                code, output = self.run_terminal(r"""
+unset NO_COLOR
+TERM=xterm
+COLUMNS=150
+scan() {
+    i=0
+    while [ "$i" -lt 32 ]; do lc_preflight_item_done; i=$((i+1)); done
+    sleep 1.4
+    return 17
+}
+lc_run_stage '部署预检' '测试扫描' scan
+""", shell=shell, answers='')
+                self.assertEqual(code, 17, output)
+                frames = re.findall(r'\r\x1b\[2K部署预检｜测试扫描｜进行中，已用 (\d+)s（已核对 32 项） ([|/\\-])(?=\r)', output)
+                self.assertEqual(set(ch for _, ch in frames), set('|/-\\'), output)
+                self.assertGreaterEqual(int(frames[-1][0]), 1, output)
+                self.assertIn('\r\x1b[2K部署预检｜测试扫描｜失败（退出码 17）', output)
+                self.assertFalse(any('进行中' in part and '\n' in part for part in output.split('\r')), output)
+
     def test_40_mac_reset_choice_shows_timed_preflight_before_menu(self):
         """按 e 后可见真实资源复核进度，完成才打开归零菜单。"""
         if sys.platform != 'darwin' or not shutil.which('zsh'):
@@ -1403,11 +1427,8 @@ main "$@"
                 })
                 self.assertEqual(code, expected_code, output)
                 self.assertIn(stage + '开始', output)
-                pulses = list(re.finditer(re.escape(stage) + r'进行中，已用 (\d+)s（已核对 (\d+) 项）', output))
-                self.assertTrue(pulses, output)
-                self.assertGreaterEqual(int(pulses[0][1]), 5, output)
-                self.assertGreaterEqual(int(pulses[0][2]), 16, output)
-                self.assertLess(output.index(stage + '开始'), pulses[0].start(), output)
+                self.assertNotIn(stage + '进行中', output)
+                self.assertNotIn('\x1b[2K', output)
                 if 'e' in answers:
                     self.assertIn('将核验本项目的部署会话。', output)
                     self.assertIn(stop_confirmation, output)
@@ -1421,14 +1442,14 @@ main "$@"
                     self.assertIn('部署前检查未通过', output)
                     failed = re.search(re.escape(stage) + r'失败（退出码 1），用时 (\d+)s', output)
                     self.assertIsNotNone(failed, output)
-                    self.assertLess(pulses[-1].end(), failed.start(), output)
+                    self.assertLess(output.index(stage + '开始'), failed.start(), output)
                     self.assertNotIn(opening, output)
                     self.assertNotIn(reset_menu, output)
                 else:
                     finished = re.search(re.escape(stage) + r'完成，用时 (\d+)s', output)
                     self.assertIsNotNone(finished, output)
-                    self.assertLess(pulses[-1].end(), finished.start(), output)
-                    self.assertGreaterEqual(int(finished[1]), int(pulses[-1][1]), output)
+                    self.assertLess(output.index(stage + '开始'), finished.start(), output)
+                    self.assertGreaterEqual(int(finished[1]), 5, output)
                     if 'e' in answers:
                         self.assertIn(opening, output)
                         self.assertIn(reset_menu, output)

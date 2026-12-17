@@ -148,11 +148,18 @@ func (e *Engine) actShopManualPayment(ctx context.Context, user User, orderID, k
 		}
 	}
 	var result *ShopOrder
+	var noticeID string
 	err := e.Store.Update(ctx, func(state *State) error {
 		order := state.ShopOrders[orderID]
-		role, err := e.shopManualActor(user, order)
-		if err != nil {
-			return err
+		role := "teacher"
+		if in.Action != "confirm_duration" {
+			var err error
+			role, err = e.shopManualActor(user, order)
+			if err != nil {
+				return err
+			}
+		} else if !e.isAssignedTeacher(user, order) {
+			return denied()
 		}
 		if _, repeated, err := shopRepeat(state, user, key, digest); repeated {
 			if err == nil {
@@ -164,9 +171,6 @@ func (e *Engine) actShopManualPayment(ctx context.Context, user User, orderID, k
 			return &Problem{409, "version_conflict", "订单已变化，请刷新后核对"}
 		}
 		order.PaymentStatus, order.CoordinatorID = e.shopManualStatus(order), e.shopOrderCoordinator(order)
-		if order.Course == nil && order.Product.Kind == "course" {
-			order.Course = newShopCourse()
-		}
 		now := e.Now()
 		before := order.Status + ":" + order.PaymentStatus
 		switch in.Action {
@@ -181,7 +185,7 @@ func (e *Engine) actShopManualPayment(ctx context.Context, user User, orderID, k
 			if role != "coordinator" {
 				return denied()
 			}
-			if err := confirmShopPaymentReceived(order, now); err != nil {
+			if err := confirmShopPaymentReceived(state, order, now); err != nil {
 				return err
 			}
 		case "save_remark":
@@ -197,6 +201,9 @@ func (e *Engine) actShopManualPayment(ctx context.Context, user User, orderID, k
 				return invalid("未知商城动作")
 			}
 		}
+		if isMentoring(order) {
+			noticeID = queueLessonNotice(state, order, in.Action)
+		}
 		order.Version++
 		order.Updated = timestamp(now)
 		// Private remarks must never leak through the shared order event stream.
@@ -205,6 +212,10 @@ func (e *Engine) actShopManualPayment(ctx context.Context, user User, orderID, k
 		result = e.publicShopOrder(order, user)
 		return nil
 	})
+	if err == nil && noticeID != "" {
+		// 工单已落库，通知失败留队重试，不要求客服重复核款。
+		_ = e.deliverShopNotice(ctx, noticeID)
+	}
 	return result, err
 }
 
@@ -239,9 +250,19 @@ func markShopPaymentPaid(state *State, order *ShopOrder, actorID string, in Shop
 	return nil
 }
 
-func confirmShopPaymentReceived(order *ShopOrder, now time.Time) error {
+func confirmShopPaymentReceived(state *State, order *ShopOrder, now time.Time) error {
 	if order.Status != "pending_payment" || order.PaymentStatus != "paid" || order.PaymentProof == nil || len(order.PaymentProofs) == 0 {
 		return conflict("请先由付款人提交付款截图并标记已付款")
+	}
+	// new 只跟随该买方首次核收的订单，复购和正式课二次收款均不重置。
+	if len(order.PaymentProofs) == 1 {
+		for _, prior := range state.ShopOrders {
+			if prior.ID != order.ID && prior.OwnerID == order.OwnerID &&
+				(prior.Received != "" || len(prior.PaymentProofs) > 0 && prior.PaymentProofs[0].Received != "") {
+				order.ReturningBuyer = true
+				break
+			}
+		}
 	}
 	order.Received = timestamp(now)
 	order.PaymentStatus = "received"

@@ -11,8 +11,19 @@ import SwiftUI
 @MainActor final class ShopStore: ObservableObject {
 
     struct AuthenticationPolicy {
-        let emailVerificationRequired: Bool
         let debugMode: Bool
+
+        static func acceptsEmail(_ value: String) -> Bool {
+            let email = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard email.utf8.count <= 254,
+                  email.prefix(while: { $0 != "@" }).count <= 64 else {
+                return false
+            }
+            let name = #"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+"#
+            let label = #"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"#
+            let pattern = #"^\#(name)(?:\.\#(name))*@(?:\#(label)\.)+\#(label)$"#
+            return email.range(of: pattern, options: .regularExpression) != nil
+        }
 
         var passwordMinimum: Int {
             return debugMode ? 4 : 8
@@ -258,14 +269,16 @@ import SwiftUI
 
     func authenticationPolicy() async -> AuthenticationPolicy {
         let config = try? await request("/auth/config")
-        return AuthenticationPolicy(
-            emailVerificationRequired: config?["registration_email_verification_required"] as? Bool != false,
-            debugMode: config?["debug_mode"] as? Bool == true
-        )
+        return AuthenticationPolicy(debugMode: config?["debug_mode"] as? Bool == true)
     }
 
-    func authEmailCode(email: String,
-                       purpose: String) async throws -> [String: Any] {
+    func authEmailCode(
+        email: String,
+        purpose: String
+    ) async throws -> [String: Any] {
+        guard AuthenticationPolicy.acceptsEmail(email) else {
+            throw APIError(status: 422, message: t("invalidEmail"))
+        }
         do {
             return try await request("/auth/email-code", body: ["email": email, "purpose": purpose])
         } catch {
@@ -280,8 +293,16 @@ import SwiftUI
         }
     }
 
-    func completeAccount(_ values: [String: String],
-                         reset: Bool) async throws {
+    func completeAccount(
+        _ values: [String: String],
+        reset: Bool
+    ) async throws {
+        guard AuthenticationPolicy.acceptsEmail(values["email"] ?? "") else {
+            throw APIError(status: 422, message: t("invalidEmail"))
+        }
+        guard values["code"]?.range(of: "^[0-9]{6}$", options: .regularExpression) != nil else {
+            throw APIError(status: 422, message: t("invalidEmailCode"))
+        }
         do {
             _ = try await request(reset ? "/auth/reset-password" : "/auth/register", body: values)
         } catch {

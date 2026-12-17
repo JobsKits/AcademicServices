@@ -105,7 +105,7 @@ test('小程序只在调试模式允许四字符注册和重置密码',async()=>
   request.success({statusCode:200,data:{}});
  });
  const four='字😊ab',short='字😊a';
- const register=password=>a.register({username:'river',password,confirmPassword:password});
+ const register=password=>a.register({username:'river',email:'river@example.test',code:'123456',password,confirmPassword:password});
  const reset=password=>a.resetPassword({email:'river@example.test',code:'123456',password,confirmPassword:password});
  const page=pageHarness('Login',a);
  await page.onShow();
@@ -147,26 +147,40 @@ test('登录注册忘记密码共同可达，邮箱重置成功回登录并保�
  page.mode({currentTarget:{dataset:{mode:'reset'}}});page.setData({password:'password-new',confirmPassword:'password-new',code:'654321'});await page.submit();assert.equal(reset.email,'chen@example.test');assert.equal(page.data.authMode,'login');assert.equal(page.data.account,'chen@example.test');assert.equal(page.data.notice,page.data.t.passwordReset);
  const markup=fs.readFileSync(path.join(base,'Pages/Login/index.wxml'),'utf8');for(const mode of ['login','register','reset'])assert.match(markup,new RegExp('data-mode="'+mode+'"'));assert.match(markup,/auth-submit/);assert.doesNotMatch(markup,/bindtap="settings"/);
 });
-test('选填邮箱清空时提交用户名，填写邮箱时按后台策略要求验证码',async()=>{
- const requests=[];const api={register:async value=>requests.push(value)};
+test('注册和找回都要合法邮箱，旧策略、清空和离线不能跳过绑定',async()=>{
+ const sent=[],requests=[];
+ const api={
+  register:async value=>requests.push(value),
+  requestEmailCode:async(email,purpose)=>{sent.push([email,purpose]);return {delivery:'email'};},
+  shopConfig:async()=>({demo_mode:false,registration_email_verification_required:false}),
+ };
  const page=pageHarness('Login',api,{showToast(){},navigateBack(){}});
- page.mode({currentTarget:{dataset:{mode:'register'}}});
  const input=value=>page.input({currentTarget:{dataset:{field:'email'}},detail:{value}});
  const draft={username:'river',password:'password-one',confirmPassword:'password-one'};
- page.setData(draft);input('river@example.test');
- assert.equal(page.data.emailProvided,true);await page.submit();assert.equal(requests.length,0);
- page.setData({code:'123456'});input('  ');
- assert.equal(page.data.emailProvided,false);assert.equal(page.data.code,'');
- await page.submit();assert.deepEqual({...requests[0]},{...draft,email:'',code:''});
- api.shopConfig=async()=>({demo_mode:false,registration_email_verification_required:false});
- await page.onShow();page.setData(draft);input('river@example.test');
- await page.submit();assert.deepEqual({...requests[1]},{...draft,email:'river@example.test',code:''});
+ await page.onShow();
+ for(const mode of ['register','reset']){
+  page.mode({currentTarget:{dataset:{mode}}});
+  page.setData(draft);
+  for(const email of ['','   ','a@','a@b','a@-b.test','a..b@c.test','a@b..test','a b@host.test','a'.repeat(65)+'@host.test']){
+   page.setData({code:'123456'});input(email);
+   assert.equal(page.data.emailValid,false);assert.equal(page.data.code,'');
+   await page.sendCode();await page.submit();
+  }
+  input('river+test@example.test');
+  assert.equal(page.data.emailValid,true);
+  await page.submit();assert.equal(requests.length,0);
+  await page.sendCode();await page.sendCode();
+ }
+ assert.deepEqual(sent,[['river+test@example.test','register'],['river+test@example.test','reset_password']]);
+ page.onUnload();
  const markup=fs.readFileSync(path.join(base,'Pages/Login/index.wxml'),'utf8');
- assert.match(markup,/t.optionalEmail/);assert.match(markup,/emailProvided && verifyRegistrationEmail/);
- const offline=harness(o=>o.fail()).a;offline.config={demo_mode:true,demo_credentials:[]};
- await offline.register(draft);assert.equal(offline.user.username,'river');assert.equal(offline.user.email,undefined);
- await offline.register({...draft,username:'another-river'});
- await offline.login('river',draft.password,true);assert.equal(offline.user.username,'river');
+ assert.doesNotMatch(markup,/optionalEmail|verifyRegistrationEmail/);
+ assert.match(markup,/class="auth-email">\s*<input[^>]*data-field="email"[^>]*\/>\s*<button[^>]*disabled="{{!emailValid[^"]*"[^>]*bindtap="sendCode"/);
+ const offline=harness(o=>o.fail()).a;
+ offline.config={demo_mode:true,demo_credentials:[],registration_email_verification_required:false};
+ await assert.rejects(offline.register(draft),/invalidEmail/);
+ await assert.rejects(offline.register({...draft,email:'river@example.test'}),/invalidCode/);
+ assert.equal(offline.demoAccounts.size,0);
 });
 test('正式设置隐藏连接控制且不能写配置，Demo才开放，资料改名即时刷新',async()=>{
  let configured=0,saved;const api={user:{...customer,username:'customer'},base:'https://example.test/api/v1',timeoutMs:2200,shopConfig:async()=>({demo_mode:false}),configure:()=>configured++,updateProfile:async name=>{saved=name;api.user={...api.user,name,username:name};}};

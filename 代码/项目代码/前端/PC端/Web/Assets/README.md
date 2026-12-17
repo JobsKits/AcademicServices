@@ -17,7 +17,7 @@
 | `brand.svg`、三个分类PNG、`shop_strings.json` | 项目原Python桌面已维护的原创品牌、运营图和十语言资源；[原资源说明](../../Python/Zhixu/src/zhixu/Assets/THIRD_PARTY_NOTICES.txt) |
 | `Avatars/` | 八款[DiceBear Thumbs](https://www.dicebear.com/styles/thumbs/)官方CC0头像，192px，本地打包；[来源与版本](./Avatars/README.md) |
 | `icon.png` | 本项目根图标的逐字节副本 |
-| `products.json` | 原桌面9条隔离演示商品种子，不代表正式价格或经营内容 |
+| `products.json` | 九条演示商品种子及《一、服务内容》整理的离线流程。在线使用商城商品分节，初始文案见[服务说明](../../../../后端/后端代码/internal/platform/service_guide.go)。演示价格仅供参考 |
 | `Fonts/` | 原工程已核验的Noto CJK／藏文字体与OFL许可；[上游固定提交与来源](../../../移动端/Flutter/Assets/Fonts/README.md)；二进制与许可未修改 |
 
 字体进程内使用，不安装到系统，不依赖运行时下载。原生MacOS注册两字体，Windows为藏文提供进程字体；Web藏文通过本地font-face。各目标机的混合字形和完整句子排版仍需实际验收。

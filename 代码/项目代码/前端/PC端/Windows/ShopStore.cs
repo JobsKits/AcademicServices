@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Zhixu;
 
@@ -15,8 +16,17 @@ sealed class ApiException(int status, string message, bool transport = false) : 
 
 sealed class ShopStore
 {
-    public readonly record struct AuthPolicy(bool EmailVerificationRequired, bool DebugMode)
+    public readonly record struct AuthPolicy(bool DebugMode)
     {
+        public static bool AcceptsEmail(string value)
+        {
+            const string name = @"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+";
+            const string label = @"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?";
+            string email = value.Trim();
+            return email.Length <= 254 && email.IndexOf('@') is >= 1 and <= 64 &&
+                Regex.IsMatch(email, $@"^{name}(?:\.{name})*@(?:{label}\.)+{label}\z");
+        }
+
         public int PasswordMinimum => DebugMode ? 4 : 8;
 
         public bool AcceptsPassword(string password) =>
@@ -149,19 +159,21 @@ sealed class ShopStore
         try
         {
             var config=await Request("/auth/config");
-            bool emailVerificationRequired = config["registration_email_verification_required"] is not JsonValue mode ||
-                                             !mode.TryGetValue<bool>(out var required) || required;
             bool debugMode = config["debug_mode"] is JsonValue debug && debug.TryGetValue<bool>(out var enabled) && enabled;
-            return new(emailVerificationRequired, debugMode);
+            return new(debugMode);
         }
         catch(ApiException)
         {
-            return new(true, false);
+            return new(false);
         }
     }
 
     public async Task<JsonObject> Authentication(string path,JsonObject body)
     {
+        if (!AuthPolicy.AcceptsEmail(S(body,"email")))
+            throw new ApiException(422, T("invalidEmail"));
+        if (path != "/auth/email-code" && !Regex.IsMatch(S(body,"code"), @"^[0-9]{6}\z"))
+            throw new ApiException(422, T("invalidEmailCode"));
         try{return await Request(path,body);}
         catch(ApiException failure) when(failure.TransportOffline&&DemoAvailable){return demoAuth.Perform(path,body,T);}
     }

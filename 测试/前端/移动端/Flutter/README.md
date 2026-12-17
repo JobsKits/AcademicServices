@@ -8,11 +8,17 @@
 
 ## 🔥 <span id="前言">前言</span>
 
-`shop_test.dart` 验证用户端与管理端复用的商城源码。使用内存 HTTP 替身和隔离偏好设置，不连接真实支付，不修改运行中的业务数据。
+`admin_workspace_test.dart` 覆盖登录卡片重开、显隐及清空、深链、全宽侧栏布局、分类缩略图、在设置中展开轮播和外观偏好。`banner_manager_test.dart` 覆盖紧凑列表、排序与删除确认。`admin_inbox_test.dart` 覆盖双栏空会话边框和窄屏会话、客户与老师同名时的分组切换、输入区、回复、失败重试与撤权。
 
-`auth_repository_test.dart` 覆盖正式环境断网不生成用户权限、显式 Demo 后台自动进入、正式服务配置覆盖 Demo 编译标记、离线无邮箱账户隔离、已验证邮箱的登录与找回，以及 SMTP 返回失败时显示错误。
+`mentoring_test.dart` 验证订单行内展开、临时账号首份凭据、重试与退出清理、普通订单排除、教师身份分离、头像和失焦保存、客服及师生会话参数、派单门槛、时长与语音授权、服务说明、付费用户计数和角标、授课报价、换师反馈、结算凭证和退出清理。测试只使用内存 HTTP 替身。
 
-`auth_experience_test.dart` 通过真实商城组件与隔离 HTTP 替身验证账户体验。本轮增加邮箱留空注册和正式模式关闭验证后使用联系邮箱，连同商城、账户仓库和后台共 80 项 Flutter VM 测试通过。
+`avatar_gallery_test.dart` 验证管理员点击头像、历史重选、删除确认、用户名草稿独立保存和会话失效清理。
+
+`shop_test.dart` 验证用户端与管理端复用的商城源码。覆盖测试部署延迟返回预填凭据时的表单、密码掩码、手动确认和演示自动登录互斥。使用内存 HTTP 替身和隔离偏好设置，不连接真实支付，不修改运行中的业务数据。
+
+`auth_repository_test.dart` 覆盖正式环境断网不生成用户权限、显式 Demo 后台自动进入、正式服务配置覆盖 Demo 编译标记、拒绝无邮箱或无验证码注册、已验证邮箱的登录与找回，以及 SMTP 返回失败时显示错误。
+
+`auth_experience_test.dart` 通过真实商城组件与隔离 HTTP 替身验证账户体验。覆盖付款人预填与重开恢复、宽窄屏选项位置、邮箱合法性、发码位置、旧开关无法关闭验证和跨断点保留输入。管理端另核对三类图标、商品按钮与编辑、订单状态布局、头像菜单、访客登录门和图文单条回显。
 
 ## 一、<span id="run">运行</span> <a href="#前言">🔼</a> <a href="#🔚">🔽</a>
 
@@ -28,6 +34,7 @@ python3 './测试/运行测试.py/运行测试.py' --group flutter
 flutter test --no-pub ../../../../../测试/前端/移动端/Flutter/shop_test.dart
 flutter test --no-pub ../../../../../测试/前端/移动端/Flutter/auth_experience_test.dart
 flutter test --no-pub ../../../../../测试/前端/移动端/Flutter/manual_payment_test.dart
+flutter test --no-pub ../../../../../测试/前端/移动端/Flutter/mentoring_test.dart
 dart analyze --format machine lib/Shop
 ```
 

@@ -36,12 +36,24 @@ catch(ApiException error)when(error.Status==422) { Check(S(store.User,"id")==uid
 await store.SaveProfile(new(){["email"]="",["phone"]=""});
 Check(S(store.User,"email")==""&&S(store.User,"phone")==""&&S(store.User,"id")==uid,"explicit contact clears");
 var policy = await store.AuthenticationPolicy();
-Check(policy.EmailVerificationRequired && policy.PasswordMinimum == 8 && !policy.AcceptsPassword("abcd"), "verification defaults on and Demo retains eight characters");
+Check(policy.PasswordMinimum == 8 && !policy.AcceptsPassword("abcd"), "Demo retains eight characters");
 string identity=Guid.NewGuid().ToString("N")[..12];
-string usernameOnly="win_noemail_"+identity;
-await store.Authentication("/auth/register",new(){["username"]=usernameOnly,["password"]="FixturePassword1!",["confirm_password"]="FixturePassword1!"});
-await store.Login(new(){["account"]=usernameOnly,["password"]="FixturePassword1!"});
-Check(store.LiveSession&&S(store.User,"username")==usernameOnly&&S(store.User,"email")=="","live username-only registration");
+Check(AuthPolicy.AcceptsEmail(" buyer+label@example.test "), "valid email input");
+foreach(var address in new[]{"", "name@host", "name@host..test", "a..b@host.test", "name@-host.test"})
+    Check(!AuthPolicy.AcceptsEmail(address), "invalid email input");
+async Task RejectUnverifiedSignup()
+{
+    foreach(var address in new[]{"", "buyer@example.test"})
+    {
+        try
+        {
+            await store.Authentication("/auth/register",new(){["username"]="unverified_user",["email"]=address,["password"]="FixturePassword1!",["confirm_password"]="FixturePassword1!"});
+            throw new Exception("Signup without verified email succeeded");
+        }
+        catch(ApiException error) when(error.Status==422) {}
+    }
+}
+await RejectUnverifiedSignup();
 string verifiedEmail="win-"+identity+"@example.test";
 string verifiedUsername="win_"+identity;
 var emailCode=await store.Authentication("/auth/email-code",new(){["email"]=verifiedEmail,["purpose"]="register"});
@@ -64,12 +76,7 @@ await store.Login(new(){["account"]="customer2",["password"]="demo-customer"});
 Check(S(store.User,"id")!=demoUID&&S(store.User,"email")!=email&&S(store.User,"phone")!=phone&&S(store.User,"mood")!="离线局部心情"&&store.Orders.Count==0,"offline second user has no first-user profile or orders");
 await store.SaveProfile(new(){["email"]="second-user-contact",["phone"]="second-user-phone",["mood"]="第二位用户"});
 Check(S(store.User,"id")=="demo-customer2"&&S(store.User,"email")=="second-user-contact","second demo identity remains isolated");
-foreach(var username in new[]{"win_local_noemail_one","win_local_noemail_two"})
-{
-    await store.Authentication("/auth/register",new(){["username"]=username,["password"]="LocalPassword1!",["confirm_password"]="LocalPassword1!"});
-    await store.Login(new(){["account"]=username,["password"]="LocalPassword1!"});
-    Check(!store.LiveSession&&S(store.User,"username")==username&&S(store.User,"email")=="","offline username-only registration");
-}
+await RejectUnverifiedSignup();
 const string offlineEmail="win-local@example.test";
 var offlineCode=await store.Authentication("/auth/email-code",new(){["email"]=offlineEmail,["purpose"]="register"});
 await store.Authentication("/auth/register",new(){["username"]="win_local_verified",["email"]=offlineEmail,["code"]=S(offlineCode,"demo_code"),["password"]="LocalPassword1!",["confirm_password"]="LocalPassword1!"});
@@ -93,9 +100,9 @@ try
 catch(ApiException error) when(error.Status==503&&error.Message=="email_unavailable") {}
 mailStore.Timeout = 1500;
 var debugPolicy = await mailStore.AuthenticationPolicy();
-Check(!debugPolicy.EmailVerificationRequired && debugPolicy.PasswordMinimum == 4, "explicit debug policy from auth config");
+Check(debugPolicy.PasswordMinimum == 4, "explicit debug policy from auth config");
 Check(debugPolicy.AcceptsPassword("字😊ab") && !debugPolicy.AcceptsPassword("😊ab"), "debug password counts Unicode scalars");
-Console.WriteLine("PASS C# native store: live buy/payment/SaveProfile, verbatim contacts and clears, read-only UID, partial mood, 401 rejection, isolated offline profiles/orders, live/offline username-only and verified-email registrations, SMTP timeout and error passthrough");
+Console.WriteLine("PASS C# native store: live buy/payment/SaveProfile, verbatim contacts and clears, read-only UID, partial mood, 401 rejection, isolated offline profiles/orders, live/offline unverified email rejection and verified-email registrations, SMTP timeout and error passthrough");
 } finally {
     if(originalPreferences is null)File.Delete(preferences);
     else File.WriteAllBytes(preferences,originalPreferences);

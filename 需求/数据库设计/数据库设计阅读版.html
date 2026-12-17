@@ -8,9 +8,9 @@
 <p>本文记录已实现的自营课程／服务商品、交易订单、演示支付、交付、评价及写操作幂等。正式和受管部署使用 PostgreSQL 19.x。仅非生产环境本地直启且未配置部署存储模式和数据库连接时使用文件快照。实际建表定义见<a href="../../代码/项目代码/后端/后端代码/Migrations/001_runtime.sql">001_runtime.sql</a>。1.0.0 人工确认的数据职责见<a href="#manual-payment-data">订单协作设计</a>，业务要求见<a href="../%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1/%E9%A1%B9%E7%9B%AE%E9%9C%80%E6%B1%82%E4%B8%8E%E5%BC%80%E5%8F%91%E8%AF%84%E5%AE%A1.md#manual-payment-v1">主评审</a>。</p>
 <h2 id="storage-heading">一、<span id="storage">实际存储与关系</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 
-<p><span id="client-storage"><a href="../../代码/项目代码/前端/PC端/Web/databases.html">数据库与版本</a></span> 从买方商城页脚进入。各端通过 API 访问业务数据，未建立独立本地业务库。JobsIM 会话由独立服务保存。</p>
+<p><span id="client-storage"><a href="../../代码/项目代码/前端/PC端/Web/databases.html">数据库与版本</a></span> 仅在调试模式从买方商城页脚进入，正式服务拒绝直接访问。各端通过 API 访问业务数据，未建立独立本地业务库。学术平台只为收件箱持久化会话索引、授权来源、最近发送方和回执编号，消息及附件由独立 JobsIM 服务保存。</p>
 <table><thead><tr><th>范围</th><th>存储及版本</th><th>实现依据</th></tr></thead><tbody>
-<tr><td>服务端</td><td>PostgreSQL 19.x，pgx/v5 5.11.0 为驱动，JSONB 聚合结构版本 2。隔离测试的 19.0 仅代表该次测试。</td><td><a href="../../代码/项目代码/后端/后端代码/cmd/server/main.go">启动分支</a> · <a href="../../代码/项目代码/后端/后端代码/internal/platform/deployment_postgres.go">主版本校验</a> · <a href="../../代码/项目代码/后端/后端代码/go.mod">驱动</a> · <a href="../../代码/项目代码/后端/后端代码/internal/platform/store.go">结构</a></td></tr>
+<tr><td>服务端</td><td>PostgreSQL 19.x，pgx/v5 5.13.0 为驱动，JSONB 聚合结构版本 2。隔离测试的 19.0 仅代表该次测试。</td><td><a href="../../代码/项目代码/后端/后端代码/cmd/server/main.go">启动分支</a> · <a href="../../代码/项目代码/后端/后端代码/internal/platform/deployment_postgres.go">主版本校验</a> · <a href="../../代码/项目代码/后端/后端代码/go.mod">驱动</a> · <a href="../../代码/项目代码/后端/后端代码/internal/platform/store.go">结构</a></td></tr>
 <tr><td>Web／H5 与鸿蒙</td><td>商城通过 localStorage 保存偏好，登录态和演示订单留在内存。ArkWeb 加载部署的商城，存储能力随宿主变化。</td><td><a href="../../代码/项目代码/前端/PC端/Web/shop.js">商城</a> · <a href="../../代码/项目代码/前端/移动端/鸿蒙/entry/src/main/ets/Pages/Index.ets">ArkWeb</a></td></tr>
 <tr><td>iOS／Android／管理后台</td><td>Flutter 使用 shared_preferences 2.5.6 保存偏好及待核对的操作，管理后台 Web 适配包 shared_preferences_web 为 2.4.3。</td><td><a href="../../代码/项目代码/前端/移动端/Flutter/lib/Shop/repository.dart">待核对操作</a> · <a href="../../代码/项目代码/前端/移动端/Flutter/pubspec.lock">移动端锁</a> · <a href="../../代码/项目代码/前端/后台管理端/Flutter/pubspec.lock">后台锁</a></td></tr>
 <tr><td>微信小程序</td><td>微信本地存储保存偏好及待核对的操作。</td><td><a href="../../代码/项目代码/前端/微信小程序/Utils/api.js">小程序存储</a></td></tr>
@@ -19,7 +19,7 @@
 <ul>
 <li>商城使用 <a href="https://www.postgresql.org/"><strong>PostgreSQL</strong></a> 19.x 的 <code>academic_runtime_state</code> 单行 JSONB 聚合。业务、审计与收据在同一存储事务中提交，文件模式由现有实例锁／互斥锁保护，数据库模式由 <code>FOR UPDATE</code> 串行化写入。</li>
 <li><code>State.products</code>：商品字典，以稳定商品ID索引；三大类别由 <code>services</code> 提供。</li>
-<li><code>State.shop_orders</code>：订单字典。买家ID只取认证会话，金额和商品快照只从事务内商品记录生成。</li>
+<li><code>State.shop_orders</code>：订单字典。买家ID只取认证会话，商品快照从事务内商品记录生成。直接收费取商品价，一对一首笔为 990 分，正式课费由客服在老师报时后填写。</li>
 <li><code>State.shop_receipts</code>：当前身份＋幂等键唯一的商城写收据，保存请求摘要、资源类型、资源ID、动作和创建时间。</li>
 <li><code>State.shop_audit</code>：商品和订单事件。订单另保存自己的事件视图；事件、收据、支付与业务变化原子写入。</li>
 <li><code>State.banners</code>：轮播图字典。管理员维护标题、图片、点击地址、上下架及顺序，初始数据库保存三条可直接后台编辑的稳定seed轮播；启动时仅对空字典补齐，已有非空配置及全下架状态保持不动。公开接口只返回上架条目，有配置但全下架时成功返回空数组，表示主动关闭运营位；仅轮播字典本身为空时防御性使用三张打包静态图。</li>
@@ -62,7 +62,7 @@
 <tr>
 <td>订单 ShopOrder</td>
 <td>id、owner_id、product_snapshot、quantity、amount_minor、currency</td>
-<td>商品及价格快照固定，quantity=1；不因后续改价、下架或缺货改写历史订单</td>
+<td>商品及价格快照固定，quantity=1；后续商品改价、下架或缺货不改写历史快照</td>
 </tr>
 <tr>
 <td>订单 ShopOrder</td>
@@ -72,7 +72,7 @@
 <tr>
 <td>订单 ShopOrder</td>
 <td>created_at、updated_at、paid_at、delivered_at、completed_at</td>
-<td>completed_at 记录买方确认履约完成时刻，评价不覆盖该时刻</td>
+<td>completed_at 记录买方确认履约或试讲结单时刻，评价不覆盖该时刻</td>
 </tr>
 <tr>
 <td>订单 ShopOrder</td>
@@ -166,6 +166,8 @@
 <p>所有写请求带8～120字符 <code>Idempotency-Key</code>；更新商品和订单动作带 <code>expected_version</code>。同键同文可安全重试，同键异文冲突；不同键并发付款时仅一笔成功。客户不能访问别人订单，不能编辑商品或交付；管理员不能替买方付款、确认或评价。数据库约束之外的这些业务规则由服务端事务负责。</p>
 <h3 id="manual-payment-data-heading">3.1、<span id="manual-payment-data">1.0.0 订单协作的数据职责</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h3>
 <p>1.0.0 的新增业务字段写入现有聚合数据的 JSON，无需改动聚合表 SQL。</p>
+<p>State.shop_teachers 按已注册账号保存教师昵称、头像、JobsIM 账号及版本。State.shop_notices 保存待送达的教师联系方式与工单通知，按消息编号重试。联系方式发出并取得回执后才设置 sent_at 和 feedback_due_at。语音额度以订单与换师次数区分，首次接听时刻由 JobsIM 网关保存。</p>
+<p>一对一订单的 course 保存试讲费核收时间、已发老师、换师次数、语音开关与时长、授课时长、回访与结算期限。正式课报价更新本次应付金额，原有试讲凭证保留在付款历史。实付提成与凭证号仅授权客服可读。教师工单隐藏买方联系方式、支付凭证、备注与审计事件。</p>
 <table>
 <thead>
 <tr>

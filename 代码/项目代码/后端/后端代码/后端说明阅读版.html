@@ -31,7 +31,11 @@
 </tr>
 <tr>
 <td>支付</td>
-<td>支付宝／微信应用内模拟收银台，mock成功不扣款；价格取订单快照，同键重试与并发不重复收款</td>
+<td>微信扫码、截图申报、客服核款。直付订单按商品快照收款，一对一分别确认 9.9 元试讲费与正式课报价。显式 Demo 使用模拟收银台</td>
+</tr>
+<tr>
+<td>教师与订单</td>
+<td>绑定注册账号与 JobsIM 号码、编辑教师资料、核款后发送联系方式。按订单设置试讲语音权限、处理换师、报价、售后回访与结算登记</td>
 </tr>
 <tr>
 <td>一致性</td>
@@ -47,8 +51,10 @@
 </tr>
 </tbody></table>
 <p>当前固定 <code>admin</code> 与 <code>customer</code> 两个生产身份。开发模式额外提供 <code>customer2</code> 便于验证账号隔离；真实微信登录、注册、员工细分权限、短信和推送尚未接通。商品及运行演示价格标为 <code>is_demo=true</code>，实际经营内容由后台编辑。</p>
+<p>测试脚本仅为本轮服务设置 <code>ACADEMIC_DEPLOYMENT_ADMIN_PREFILL=1</code>，同时覆盖用户端与管理端。直连回环 HTTPS 时核对监听地址、对端和浏览器来源，刷新会重新签发有效期 1 分钟的同源单次票据。两端分别向 <code>/api/v1/deployment/customer-prefill</code> 和 <code>/api/v1/deployment/admin-prefill</code> 兑换，不能跨端使用。MacOS 联合穿透菜单签发的票据 5 分钟有效。预填启用时，测试账号改名后仍能使用部署时的保留账户名。登录须手动提交。只有已公开凭据的隔离 Demo 可从公网演示入口直接预填。线上与服务器部署不开启此功能。</p>
+<p>资料接口支持 PNG、JPEG、GIF 和 WebP，单张解码后上限 20 MiB。管理端选择器接受 2 MiB 以内的 PNG、JPEG 和 WebP。管理员通过 GET /api/v1/auth/profile/avatars 读取本人头像，通过 PUT /api/v1/auth/profile 上传、选用或删除。每人最多保留 20 张上传图片，合计 40 MiB，包含当前头像。默认图不计入历史。旧资料只能迁移仍保留的当前上传图。</p>
 <p>本机部署加内网穿透明确为Demo，由部署模式注入 <code>DEMO_MODE=1</code>，服务端强制mock。公开 <code>/api/v1/shop-config</code> 仅在此显式模式返回当前实际角色账号与密码，供登录tips和复制；服务器部署注入 <code>DEMO_MODE=0</code>，不返回凭据字段。开发／测试环境名本身不开放凭据，配置及健康响应禁止缓存；不把演示凭据写进数据库、文档或日志。</p>
-<p>商城付款使用 <code>PAYMENT_MODE=mock</code>，模拟记录带 <code>mode=mock</code> 与 <code>MOCK-</code> 参考号，不表示实际到账。设为 <code>real</code> 时未配置的真实驱动返回503、订单继续待付款，不静默降级为mock。已付款取消与退款规则尚未作为商城动作开放；本期仅未付款订单可直接取消，不模拟退款到账。</p>
+<p>生产与联合调试默认 <code>PAYMENT_MODE=manual</code>，以各付款阶段的独立截图为凭证，客服核实到账。模拟模式 <code>mock</code> 不扣款，预留的 <code>real</code> 驱动返回 503。仅未付款订单可直接取消。</p>
 <h2 id="run-heading">二、<span id="run">启动与配置</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <p><strong>后端最低机器配置：</strong> 正常部署脚本包含源码编译，准备 64 位 2 核 / vCPU、4 GiB 可用内存、20 GiB 空闲 SSD；MacOS / Windows 图形机器整机至少 8 GiB 内存并满足可用余量。只运行匹配系统 / 架构的预编译程序、少量数据文件演示，可按 2 核 / 2 GiB 可用内存 / 10 GiB 空闲 SSD 预算；该预算不能用于正常脚本编译。以上为工程估算，未做下限硬件压测或生产容量验收。 系统版本、网络、数据库同机与扩容边界见<a href="../../../../部署/README.md#minimum-machine">部署最低机器配置</a>。</p>
 <p>需要 Go 1.27.3。以下在本目录执行；双击部署入口会负责准备本地环境，开发命令不自动下载或配置数据库。</p>
@@ -140,8 +146,8 @@ go run ./cmd/server
 </tr>
 <tr>
 <td><code>PAYMENT_MODE</code></td>
-<td><code>mock</code></td>
-<td>模拟付款；<code>real</code>预留并拒绝尚未实现的真实付款，禁止失败后转为模拟</td>
+<td>正式及联合调试 <code>manual</code>，开发测试 <code>mock</code></td>
+<td>人工扫码收款、隔离模拟付款或预留的 <code>real</code> 驱动</td>
 </tr>
 <tr>
 <td><code>DEMO_MODE</code></td>
@@ -192,13 +198,30 @@ go run ./cmd/server
 </tr>
 <tr>
 <td><code>POST /shop-orders/{id}/actions</code></td>
-<td>pay(channel)、edit(requirements,contact,delivery_requirements)、start、deliver(text)、accept、review(rating,text)、cancel</td>
+<td>截图申报、核款、分配老师、试讲授权、课程动作、交付与评价。模拟付款仅适用于 mock 模式</td>
+</tr>
+<tr>
+<td><code>GET／POST /admin/teachers</code>、<code>PUT /admin/teachers/{id}</code></td>
+<td>客服以已注册用户名或 UID 绑定老师，号码由 JobsIM 提供。修改昵称和 2 MiB 以内的本地头像需要当前版本</td>
+</tr>
+<tr>
+<td><code>POST /admin/teachers/register</code></td>
+<td>客服提交 <code>nickname</code> 代注册临时老师。仅首次成功响应含 <code>initial_password</code>，<code>account</code> 为 JobsIM 用户名。网络中断时用原键、原昵称重试</td>
+</tr>
+<tr>
+<td><code>GET /teacher-orders</code></td>
+<td>老师用已绑定账号登录，查看获派工单并确认授课时长。隐藏付款截图与买方私密联系方式</td>
 </tr>
 <tr>
 <td><code>GET /shop-operations/{key}</code></td>
-<td>当前身份商城写结果对账，返回最新product／order／banner；404不证明仍在途的写失败</td>
+<td>当前身份对账，返回最新商品、订单、轮播或老师。待投递时返回 <code>teacher_delivery_pending</code>，保留原键重试</td>
 </tr>
 </tbody></table>
+<p>正式使用前在独立 JobsIM 服务配置商城账号映射及会话双方好友关系。联合调试可使用 <code>customer2</code>、<code>customer3</code> 两位示例老师，沿用测试买方密码。显式 Demo 隔离人工收款、工单和 JobsIM。商品的 <code>mentoring</code> 决定新单是否走一对一，默认仅两项一对一商品开启，已有课程合同沿用原条款。</p>
+<p>客服代注册时请立即向老师安全交付账号和初始密码。老师先在 JobsIM 修改初始密码，再用同一用户名和新密码登录商城。两端锁定用户名，商城按绑定的 JobsIM 用户 ID 在线核验，不存储老师密码。列表、对账和重试均无法再次获取初始密码，丢失后需另行注册。客服消息按 <code>peer_role</code> 区分客户与老师，老师显示通讯录昵称。</p>
+<p>发送列表按 <code>owner_id</code> 合并 <code>can_send_teacher</code> 为真的订单。客服选择一笔已核收 9.90 元试讲费的订单发送。普通订单即使已经收款，也不进入此列表。</p>
+<p>客服核收试讲费后才能执行 <code>send_teacher</code>，可单独关闭语音。时长默认 15 分钟，按整数分钟设至 1440 分钟。重连沿用同次授予的额度。JobsIM 回执后开始计算三个工作日，按中国当地时间跳过周末，截止时刻仍接受反馈。首次不满意可换另一位老师，重发后重新计时。第二次不满意或超期无反馈自动结单，保留已收试讲费。服务每 30 秒检查超期工单和待投递通知，订单查询与反馈另核对截止时间。</p>
+<p>买方可跳过语音直接申请授课。老师提交时长后，客服报价、扫码收款并核验新截图。正式课费确认后通知老师，客服开始服务、交付、收集评价。课时交付后按十个工作日计算结算截止时间，实际转账后登记金额和凭证号。系统不自动扣款或转账。</p>
 <p>公开缺货商品可浏览，缺货或下架不可下单；同一事务校验商品版本，拒绝客户端报价。已生成待付款订单按快照付款，后续改价和下架不改写历史。所有商城业务变化、收据、支付和审计原子提交；同键同文优先重放收据，同键异文409。存储使用当前schema 2，结构不支持或损坏时拒绝覆盖；开发回归使用干净隔离目录，不自动修改现有运行数据。</p>
 <table>
 <thead>
@@ -274,7 +297,7 @@ go run ./cmd/server
 <p>商城测试覆盖商品编辑、版本／价格冲突、上下架／缺货、订单快照、双方权限、双渠道模拟付款、同键与并发、履约评价、写失败回滚和重启持久化。真实服务HTTP测试还使用Python ShopRepository完成客户端到Go的整单闭环。文件锁测试覆盖真实子进程互斥、强制退出后恢复、活进程与不明锁拒绝、guard文件保留；其它已有业务保护也纳入统一回归。具体执行证据与未验收范围见<a href="../../../../测试/商城回归/README.md">商城回归</a>及<a href="../../../../测试/后端/README.md">后端测试</a>，跨平台编译不代替目标系统或设备验收。</p>
 <h2 id="architecture-heading">六、<span id="architecture">源码与依赖</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></h2>
 <p>入口cmd/server/main.go；会话／来源校验／静态页面在internal/platform/http.go，商城资源路由在shop_http.go，商品／订单／付款／交付／评价及事务动作在shop.go，状态与两种存储在model.go及store.go。源码定位见<a href="./代码地图/README.md">本单元代码地图</a>。</p>
-<p>直接运行依赖为<a href="https://github.com/jackc/pgx"><strong>pgx</strong></a> v5.11.0（MIT），用于可选数据库存储；工具链及传递依赖由go.mod/go.sum锁定。当前未引入RPC、MQ、定时任务或已接通的外部支付／通知渠道。</p>
+<p>直接运行依赖为<a href="https://github.com/jackc/pgx"><strong>pgx</strong></a> v5.13.0（MIT），用于数据库存储。工具链及传递依赖由 go.mod、go.sum 锁定。工单通知与订单一起持久化，后台任务使用原消息编号重试 JobsIM 投递。</p>
 <pre class="mermaid">flowchart LR
   Main[server/main.go] --&gt; Http[http.go 会话与托管]
   Http --&gt; ShopHttp[shop_http.go 商城API]
@@ -285,8 +308,14 @@ go run ./cmd/server
 </pre>
 <pre class="mermaid">flowchart LR
   Catalog[三分类商品与详情] --&gt; Buy[下单并保存快照]
-  Buy --&gt; Pay[微信或支付宝模拟付款]
-  Pay --&gt; Delivery[站方开始与交付]
+  Buy --&gt; Pay[直付核款或隔离模拟付款]
+  Buy --&gt; Trial[一对一试讲费核款]
+  Trial --&gt; Contact[发送老师联系方式]
+  Contact --&gt; Lesson[申请授课与确认时长]
+  Lesson --&gt; Quote[报价并核收正式课费]
+  Quote --&gt; Delivery[站方开始与交付]
+  Pay --&gt; Delivery
+  Delivery --&gt; Follow[课程回访与结算登记]
   Delivery --&gt; Accept[买方确认完成]
   Accept --&gt; Review[买方评价]
   Review --&gt; Complete[已完成]

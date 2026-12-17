@@ -25,6 +25,8 @@
 <td><a href="../internal/platform/http.go">internal/platform/http.go</a></td>
 <td>登录／会话／限流／CORS、接口与静态 SPA／私有附件。</td>
 </tr>
+<tr><td><a href="../internal/platform/deployment_admin_prefill.go">internal/platform/deployment_admin_prefill.go</a></td><td>管理端与用户端的同源、单次、分角色测试登录票据。</td></tr>
+<tr><td><a href="../internal/platform/profile_avatar.go">internal/platform/profile_avatar.go</a></td><td>头像校验，管理员个人历史、容量、重选和删除。</td></tr>
 <tr>
 <td><a href="../internal/platform/shop.go">internal/platform/shop.go</a></td>
 <td>商城商品、交易订单、双渠道mock支付、履约、评价及原子幂等动作。</td>
@@ -33,6 +35,11 @@
 <td><a href="../internal/platform/shop_http.go">internal/platform/shop_http.go</a></td>
 <td>商品／后台商品／商城订单／写结果对账HTTP资源。</td>
 </tr>
+<tr><td><a href="../internal/platform/service_guide.go">service_guide.go</a></td><td>九个初始商品的服务说明，保留已编辑商品和历史订单快照。</td></tr>
+<tr><td><a href="../internal/platform/shop_teachers.go">shop_teachers.go</a> · <a href="../internal/platform/jobsim_teachers.go">jobsim_teachers.go</a></td><td>教师资料、号码绑定、工单和师生会话授权。</td></tr>
+<tr><td><a href="../internal/platform/jobsim_teacher_accounts.go">jobsim_teacher_accounts.go</a> · <a href="../internal/platform/jobsim_inbox.go">jobsim_inbox.go</a></td><td>代注册临时老师、首次改密后的身份核验、客服消息授权与客户和老师分类。</td></tr>
+<tr><td><a href="../internal/platform/shop_manual.go">shop_manual.go</a> · <a href="../internal/platform/shop_course.go">shop_course.go</a> · <a href="../internal/platform/shop_mentoring.go">shop_mentoring.go</a></td><td>收款、换师、工作日到期、授课时长、报价和课后结算。</td></tr>
+<tr><td><a href="../internal/platform/shop_notices.go">shop_notices.go</a> · <a href="../internal/platform/jobsim_bridge.go">jobsim_bridge.go</a></td><td>联系方式及工单通知的持久化重试、JobsIM 回执与受限语音转发。</td></tr>
 <tr>
 <td><a href="../internal/platform/banner.go">internal/platform/banner.go</a></td>
 <td>轮播配置、图片／跳转地址校验、管理员版本及原子幂等维护。</td>
@@ -83,6 +90,7 @@
 <li><p><a href="../../../../../测试/后端/http_test.go">http_test.go</a>：HTTP 保护测试</p>
 </li>
 <li><p><a href="../../../../../测试/后端/shop_test.go">shop_test.go</a>：商品快照／版本／缺货、双渠道付款、双方权限、并发、重启及商城HTTP资源</p>
+</li><li><p><a href="../../../../../测试/后端/shop_mentoring_test.go">shop_mentoring_test.go</a> 和 <a href="../../../../../测试/后端/mentoring_jobsim_test.go">mentoring_jobsim_test.go</a> 覆盖工单、并发与权限，后者须显式指定独立 JobsIM 回环实例。</p>
 </li>
 <li><p><a href="../../../../../测试/后端/banner_order_edit_test.go">banner_order_edit_test.go</a>：显式Demo凭据、正式隐私、轮播维护与上传、接单前编辑与并发锁定</p>
 </li>

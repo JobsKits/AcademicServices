@@ -457,7 +457,9 @@ function Request-AcademicSessionHandoff([string]$Root = $ServerRoot) {
             }
         }
         Write-Host '等待同项目旧会话确认退出并封存本轮状态。'
-        if (-not $old.WaitForExit(120000)) { throw '旧会话未按请求退出，保留旧实例和原点。' }
+        $line = New-DeploymentStatusLine '等待旧会话退出' ([Diagnostics.Stopwatch]::StartNew())
+        try { if (-not $old.WaitForExit(120000)) { throw '旧会话未按请求退出，保留旧实例和原点。' } }
+        finally { if ($line) { $line.Dispose() } }
         Write-Host '本项目原运行会话已退出。'
     } finally { $old.Dispose() }
 }
@@ -520,31 +522,97 @@ function Stop-LegacyAcademicBackend([string]$Root) {
         }
         if ($wrapper) {
             Write-Host '正在等待旧部署封存状态并释放操作锁。'
-            if (-not $wrapper.WaitForExit(120000)) { throw '旧部署尚未退出，未进入归零。' }
+            $line = New-DeploymentStatusLine '等待旧部署封存' ([Diagnostics.Stopwatch]::StartNew())
+            try { if (-not $wrapper.WaitForExit(120000)) { throw '旧部署尚未退出，未进入归零。' } }
+            finally { if ($line) { $line.Dispose() } }
         }
     } finally {
         if ($wrapper) { $wrapper.Dispose() }
     }
 }
 
-# 单独计时每个预检阶段。
-function Start-OriginProgress([string]$Title) {
-    Write-Host "${Title}｜开始"
-    return @{ title = $Title; timer = [System.Diagnostics.Stopwatch]::StartNew(); nextUpdate = 5 }
-}
-
-# 每隔至少五秒显示实际已处理项，避免逐项刷屏。
-function Update-OriginProgress($Progress,[int]$Count,[string]$Activity) {
-    $elapsed = $Progress.timer.Elapsed.TotalSeconds
-    if ($elapsed -ge $Progress.nextUpdate) {
-        Write-Host ('{0}｜进行中，已用 {1}s（{2} {3} 项）' -f $Progress.title,[Math]::Floor($elapsed),$Activity,$Count)
-        $Progress.nextUpdate = $elapsed + 5
+# 状态行只写交互控制台。耗时操作阻塞时仍刷新，日志只收录独立的阶段消息。
+function New-DeploymentStatusLine([string]$Title,[Diagnostics.Stopwatch]$Clock,[int]$Countdown = 0) {
+    if (-not (Test-JobsDisplayColor) -or [Console]::IsErrorRedirected) { return }
+    try {
+        if ([Console]::WindowWidth -lt 4) { return }
+        if (-not ('Jobs.AcademicStatusLine' -as [type])) {
+            Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Threading;
+namespace Jobs {
+    public sealed class AcademicStatusLine : IDisposable {
+        readonly object gate = new object();
+        readonly string title;
+        readonly Stopwatch clock;
+        readonly int countdown;
+        readonly Timer timer;
+        bool closed;
+        int frame, previous;
+        public volatile string Detail = "";
+        public AcademicStatusLine(string title, Stopwatch clock, int countdown) {
+            this.title = title;
+            this.clock = clock;
+            this.countdown = countdown;
+            timer = new Timer(Draw, null, 150, 200);
+        }
+        // 标题均为中英文固定文本，按双宽保守估计汉字，预留最后一列防止折行。
+        static int Cells(string text) {
+            int width = 0;
+            foreach (char c in text) width += c < 128 ? 1 : 2;
+            return width;
+        }
+        void Draw(object unused) {
+            lock (gate) {
+                if (closed) return;
+                try {
+                    int width = Math.Max(0, Console.WindowWidth - 1);
+                    if (width < 3) return;
+                    long seconds = clock.ElapsedMilliseconds / 1000;
+                    string time = countdown > 0 ? "剩余 " + Math.Max(0L, countdown - seconds) + " 秒" : "已用 " + seconds + "s";
+                    string status = time + Detail;
+                    string text = title + (countdown > 0 ? "｜" : "｜进行中，") + status;
+                    if (Cells(text) + 2 > width) text = status;
+                    if (Cells(text) + 2 > width) text = time;
+                    if (Cells(text) + 2 > width) text = "";
+                    string line = text + " " + "|/-\\"[frame++ % 4];
+                    int cells = Cells(line);
+                    int padding = Math.Max(0, Math.Min(previous, width) - cells);
+                    Console.Write("\r" + line + new string(' ', padding));
+                    previous = cells;
+                } catch (Exception) { /* 终端可能已关闭。 */ }
+            }
+        }
+        public void Dispose() {
+            lock (gate) {
+                if (closed) return;
+                closed = true;
+                timer.Dispose();
+                if (previous == 0) return;
+                try {
+                    int width = Math.Max(0, Console.WindowWidth - 1);
+                    Console.Write("\r" + new string(' ', Math.Min(previous, width)) + "\r");
+                } catch (Exception) { /* 终端可能已关闭。 */ }
+            }
+        }
     }
 }
+'@
+        }
+        return [Jobs.AcademicStatusLine]::new($Title,$Clock,$Countdown)
+    } catch [System.Management.Automation.PipelineStoppedException] { throw }
+    catch { return }
+}
 
-# 该阶段校验成功后报告总耗时。
-function Complete-OriginProgress($Progress) {
-    Write-DeploymentSuccess ('{0}｜完成，用时 {1}s' -f $Progress.title,[Math]::Floor($Progress.timer.Elapsed.TotalSeconds))
+# 完成、异常或中断都先停止绘制，再由调用方报告结果或发起交互。
+function Invoke-OriginProgress([string]$Title,[scriptblock]$Action) {
+    Write-Host "$Title｜开始"
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $line = New-DeploymentStatusLine $Title $clock
+    try { & $Action $line }
+    finally { if ($line) { $line.Dispose() } }
+    Write-DeploymentSuccess ('{0}｜完成，用时 {1}s' -f $Title,[Math]::Floor($clock.Elapsed.TotalSeconds))
 }
 
 function Get-ArtifactInventory([string]$Root,[string[]]$Parts = @('.runtime','.tools'),$Progress) {
@@ -564,7 +632,7 @@ function Get-ArtifactInventory([string]$Root,[string[]]$Parts = @('.runtime','.t
             $sddl = ''
             if ($env:OS -eq 'Windows_NT') { $sddl = (Get-Acl -LiteralPath $item.FullName).Sddl }
             $rows += [pscustomobject]@{ path=$relative; hash=$hash; acl=$sddl }
-            if ($Progress) { Update-OriginProgress $Progress $rows.Count '已核对' }
+            if ($Progress) { $Progress.Detail = "（已核对 $($rows.Count) 项）" }
         }
     }
     return @($rows | Sort-Object path)
@@ -624,7 +692,7 @@ function Copy-OriginFiles([string]$Root,$Rows,[string]$Destination,$Progress) {
             if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne $row.hash -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $row.hash) { throw '原点复制时文件变化，未开始部署。' }
         }
         $copied++
-        if ($Progress) { Update-OriginProgress $Progress $copied '已备份' }
+        if ($Progress) { $Progress.Detail = "（已备份 $copied 项）" }
     }
 }
 
@@ -674,14 +742,14 @@ function Start-Origin([string]$Root, [scriptblock]$BeforeChanges, [switch]$Allow
     $receipt = Read-Origin $Root
     if ($receipt -and $receipt.status -ne 'complete') {
         if ($receipt.status -ne 'deployed') { throw '上轮部署或反部署未完成，请先按原点核对恢复；禁止覆盖依据。' }
-        $progress = Start-OriginProgress '部署预检｜核对上次部署资源'
-        $current = Get-ArtifactInventory $Root -Progress $progress
-        $operatorConfig = $null
-        if ((Get-InventoryDigest $current -IncludeAcl) -cne (Get-InventoryDigest $receipt.after -IncludeAcl)) {
-            if (-not $AllowOperatorConfig) { throw '上轮产物已被后续修改，请先核对反部署原点，不覆盖后续内容。' }
-            $operatorConfig = Save-OperatorDeploymentConfig $Root $current $receipt.after
+        $operatorConfig = Invoke-OriginProgress '部署预检｜核对上次部署资源' {
+            param($progress)
+            $current = Get-ArtifactInventory $Root -Progress $progress
+            if ((Get-InventoryDigest $current -IncludeAcl) -cne (Get-InventoryDigest $receipt.after -IncludeAcl)) {
+                if (-not $AllowOperatorConfig) { throw '上轮产物已被后续修改，请先核对反部署原点，不覆盖后续内容。' }
+                Save-OperatorDeploymentConfig $Root $current $receipt.after
+            }
         }
-        Complete-OriginProgress $progress
         if ($BeforeChanges) { & $BeforeChanges }
         if ($operatorConfig) {
             $verified = @(Get-ArtifactInventory $Root @('.runtime/config.env'))
@@ -701,16 +769,18 @@ function Start-Origin([string]$Root, [scriptblock]$BeforeChanges, [switch]$Allow
         throw '此原点已完成反部署。重新部署前请把整个 .deployment-state 私密归档到项目外，保留审计；不自动覆盖或复用旧原点。'
     } elseif (Test-Path -LiteralPath $directory) { throw '原点目录无有效收据，保留以供人工核查。' }
     if ($BeforeChanges) { & $BeforeChanges }
-    $progress = Start-OriginProgress '部署预检｜扫描首次部署原点'
-    $before = @(Get-ArtifactInventory $Root -Progress $progress)
-    Complete-OriginProgress $progress
+    $before = @(Invoke-OriginProgress '部署预检｜扫描首次部署原点' {
+        param($progress)
+        Get-ArtifactInventory $Root -Progress $progress
+    })
     $null = New-Item -ItemType Directory -Path $directory
     Protect-Origin $directory
     $receipt = [pscustomobject]@{ schema=1; id=[guid]::NewGuid().ToString('N'); root=$Root; status='preparing'; before=$before; after=@(); dataExisted=(Test-Path -LiteralPath (Join-Path $Root 'data')); database='file'; processes=@(); undo=$null }
     Save-Origin $Root $receipt
-    $progress = Start-OriginProgress '部署预检｜备份首次部署原点'
-    Copy-OriginFiles $Root $before (Join-Path $directory 'original') -Progress $progress
-    Complete-OriginProgress $progress
+    Invoke-OriginProgress '部署预检｜备份首次部署原点' {
+        param($progress)
+        Copy-OriginFiles $Root $before (Join-Path $directory 'original') -Progress $progress
+    }
     $receipt.status = 'deploying'
     Save-Origin $Root $receipt
 }
@@ -719,13 +789,14 @@ function Complete-Origin([string]$Root,[string]$DatabaseURL,[string]$ProgressTit
     Set-StrictMode -Version 2
     $receipt = Read-Origin $Root
     if (-not $receipt -or $receipt.status -ne 'deploying') { throw '部署原点未开始，禁止伪造完成记录。' }
-    $progress = Start-OriginProgress $ProgressTitle
-    $receipt.after = @(Get-ArtifactInventory $Root -Progress $progress)
-    $receipt.database = $(if ($DatabaseURL) { 'postgresql-external' } else { 'file' })
-    $receipt | Add-Member -MemberType NoteProperty -Name stoppedMarker -Value (Get-OwnedStoppedMarker $Root $receipt) -Force
-    $receipt.status = 'deployed'
-    Save-Origin $Root $receipt
-    Complete-OriginProgress $progress
+    Invoke-OriginProgress $ProgressTitle {
+        param($progress)
+        $receipt.after = @(Get-ArtifactInventory $Root -Progress $progress)
+        $receipt.database = $(if ($DatabaseURL) { 'postgresql-external' } else { 'file' })
+        $receipt | Add-Member -MemberType NoteProperty -Name stoppedMarker -Value (Get-OwnedStoppedMarker $Root $receipt) -Force
+        $receipt.status = 'deployed'
+        Save-Origin $Root $receipt
+    }
 }
 
 # Windows强制结束子进程可能留下O_EXCL标记；仅封存同一收据进程所写且已死亡的标记。
@@ -828,23 +899,25 @@ function New-UndoBackup([string]$Root,$Receipt) {
 
 function Assert-UndoSnapshot([string]$Root,$Receipt) {
     Set-StrictMode -Version 2
-    $progress = Start-OriginProgress '反部署预检｜核对上次部署资源'
-    if ((Get-InventoryDigest (Get-ArtifactInventory $Root -Progress $progress) -IncludeAcl) -cne (Get-InventoryDigest $Receipt.after -IncludeAcl)) { throw '产物清单含后续变化或未知对象，保留全部业务数据与产物。' }
-    Complete-OriginProgress $progress
-    $progress = Start-OriginProgress '反部署预检｜复核将恢复的资源'
-    $checked = 0
-    foreach ($row in @($Receipt.after)) {
-        Update-OriginProgress $progress $checked '已核对'
-        $checked++
-        $before = @($Receipt.before | Where-Object { $_.path -ceq $row.path })
-        if ($before.Count -eq 1 -and $before[0].hash -ceq $row.hash -and $before[0].acl -ceq $row.acl) { continue }
-        $path = Join-Path $Root $row.path
-        Assert-PlainPath $path
-        if ($env:OS -eq 'Windows_NT' -and (Test-Path -LiteralPath $path) -and (Get-Acl -LiteralPath $path).Sddl -cne $row.acl) { throw ('产物权限发生后续变化，已保留：' + $row.path) }
-        if ($row.hash -eq 'directory') { continue }
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $row.hash) { throw "产物已改变或缺失，保留并停止：$($row.path)" }
+    Invoke-OriginProgress '反部署预检｜核对上次部署资源' {
+        param($progress)
+        if ((Get-InventoryDigest (Get-ArtifactInventory $Root -Progress $progress) -IncludeAcl) -cne (Get-InventoryDigest $Receipt.after -IncludeAcl)) { throw '产物清单含后续变化或未知对象，保留全部业务数据与产物。' }
     }
-    Complete-OriginProgress $progress
+    Invoke-OriginProgress '反部署预检｜复核将恢复的资源' {
+        param($progress)
+        $checked = 0
+        foreach ($row in @($Receipt.after)) {
+            if ($progress) { $progress.Detail = "（已核对 $checked 项）" }
+            $checked++
+            $before = @($Receipt.before | Where-Object { $_.path -ceq $row.path })
+            if ($before.Count -eq 1 -and $before[0].hash -ceq $row.hash -and $before[0].acl -ceq $row.acl) { continue }
+            $path = Join-Path $Root $row.path
+            Assert-PlainPath $path
+            if ($env:OS -eq 'Windows_NT' -and (Test-Path -LiteralPath $path) -and (Get-Acl -LiteralPath $path).Sddl -cne $row.acl) { throw ('产物权限发生后续变化，已保留：' + $row.path) }
+            if ($row.hash -eq 'directory') { continue }
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $row.hash) { throw "产物已改变或缺失，保留并停止：$($row.path)" }
+        }
+    }
 }
 
 function Move-UndoData([string]$Root,$Receipt,[string]$Policy) {
@@ -956,8 +1029,18 @@ function Restore-OriginArtifacts([string]$Root,$Receipt) {
     if ($Receipt.PSObject.Properties['operatorConfig']) {
         Write-Host '人工编辑的 .runtime/config.env 及其目录保留。'
     }
+    Invoke-OriginProgress '反部署｜恢复原点资源' {
+        param($progress)
+        Restore-OriginEntries $Root $Receipt $progress
+    }
+}
+
+function Restore-OriginEntries([string]$Root,$Receipt,$Progress) {
     $all = @(@($Receipt.before | ForEach-Object { $_.path }) + @($Receipt.after | ForEach-Object { $_.path }) | Sort-Object -Unique | Sort-Object Length -Descending)
+    $checked = 0
     foreach ($relative in $all) {
+        if ($Progress) { $Progress.Detail = "（已处理 $checked/$($all.Count) 项）" }
+        $checked++
         if ($Receipt.PSObject.Properties['operatorConfig'] -and $relative -cin @('.runtime/config.env','.runtime')) { continue }
         if (@($Receipt.undo.done) -contains $relative) { continue }
         $old = @($Receipt.before | Where-Object { $_.path -ceq $relative })
@@ -988,9 +1071,13 @@ function Restore-OriginArtifacts([string]$Root,$Receipt) {
 # 保留人工配置时应明确报告恢复范围。
 function Assert-OriginRestored([string]$Root,$Receipt) {
     Set-StrictMode -Version 2
-    if ((Get-InventoryDigest (Get-ArtifactInventory $Root) -IncludeAcl) -ceq (Get-InventoryDigest $Receipt.before -IncludeAcl)) { return }
-    if ($Receipt.PSObject.Properties['operatorConfig']) { throw '部分恢复：已保留人工部署配置及目录，首次部署原点与备份继续保留。' }
-    throw '仍有未知或变更产物，部分恢复；原点保留。'
+    Invoke-OriginProgress '反部署｜核对恢复结果' {
+        param($progress)
+        $actual = Get-InventoryDigest (Get-ArtifactInventory $Root -Progress $progress) -IncludeAcl
+        if ($actual -ceq (Get-InventoryDigest $Receipt.before -IncludeAcl)) { return }
+        if ($Receipt.PSObject.Properties['operatorConfig']) { throw '部分恢复：已保留人工部署配置及目录，首次部署原点与备份继续保留。' }
+        throw '仍有未知或变更产物，部分恢复；原点保留。'
+    }
 }
 
 function Invoke-OriginUndo([string]$Root,[ValidateSet('backup','clear')][string]$Policy) {

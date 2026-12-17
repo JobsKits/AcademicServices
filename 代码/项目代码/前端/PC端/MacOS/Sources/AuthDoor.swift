@@ -39,16 +39,12 @@ enum AuthDoorMode: String, CaseIterable, Identifiable {
         }
     }
 
-    func showsEmailCode(email: String, verificationRequired: Bool) -> Bool {
-        return self == .forgotPassword || (self == .register && verificationRequired && !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-    }
-
-    func fields(showEmailCode: Bool) -> [String] {
+    var fields: [String] {
         switch self {
         case .login:
             return ["account", "password"]
         case .register:
-            return ["username", "email"] + (showEmailCode ? ["code"] : []) + ["password", "confirmPassword"]
+            return ["username", "email", "code", "password", "confirmPassword"]
         case .forgotPassword:
             return ["email", "code", "password", "confirmPassword"]
         }
@@ -77,7 +73,7 @@ struct AuthDoor: View {
     @State private var completedAuthentication = false
     @State private var loginEdited = false
     @State private var demoIdentity = "customer"
-    @State private var policy = ShopStore.AuthenticationPolicy(emailVerificationRequired: true, debugMode: false)
+    @State private var policy = ShopStore.AuthenticationPolicy(debugMode: false)
     @FocusState private var focusedField: String?
 
     var body: some View {
@@ -234,7 +230,7 @@ struct AuthDoor: View {
         focusedField = nil
         error = ""
         let previous = mode
-        let initialFocus = target.fields(showEmailCode: false).first.map { target.rawValue + ":" + $0 }
+        let initialFocus = target.fields.first.map { target.rawValue + ":" + $0 }
         if reduceMotion {
             offsets[previous] = -490
             offsets[target] = 0
@@ -267,8 +263,7 @@ struct AuthDoor: View {
         let current = mode
         let values = drafts[current] ?? [:]
         let email = (values["email"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let showEmailCode = current.showsEmailCode(email: email, verificationRequired: policy.emailVerificationRequired)
-        let requiredFields = current.fields(showEmailCode: showEmailCode).filter { current != .register || $0 != "email" }
+        let requiredFields = current.fields
         guard requiredFields.allSatisfy({ !(values[$0] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             error = store.t("required")
             return
@@ -295,10 +290,8 @@ struct AuthDoor: View {
                         throw APIError(status: 422, message: store.t("required"))
                     }
                     var body = values
-                    body["email"] = email.isEmpty ? nil : email
-                    if !showEmailCode {
-                        body.removeValue(forKey: "code")
-                    }
+                    body["email"] = email
+                    body["code"] = values["code"]?.trimmingCharacters(in: .whitespacesAndNewlines)
                     body["confirm_password"] = body.removeValue(forKey: "confirmPassword")
                     try await store.completeAccount(body, reset: current == .forgotPassword)
                     drafts[current] = [:]
@@ -321,8 +314,8 @@ struct AuthDoor: View {
         }
         let current = mode
         let email = (drafts[current]?["email"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !email.isEmpty, current.showsEmailCode(email: email, verificationRequired: policy.emailVerificationRequired) else {
-            error = store.t("required")
+        guard ShopStore.AuthenticationPolicy.acceptsEmail(email) else {
+            error = store.t("invalidEmail")
             return
         }
         busy = true
@@ -333,7 +326,8 @@ struct AuthDoor: View {
                 busy = false
             }
             do {
-                let response = try await store.authEmailCode(email: email, purpose: current == .register ? "register" : "reset_password")
+                let response = try await store.authEmailCode(email: email,
+                                                             purpose: current == .register ? "register" : "reset_password")
                 notice = (response["demo_code"] as? String).map { store.t("demoCode") + ": " + $0 } ?? store.t("codeSent")
             } catch {
                 self.error = error.localizedDescription
@@ -360,10 +354,6 @@ struct AuthDoorCard: View {
     @State private var visiblePasswords: Set<String> = []
     @State private var visibilityInitialized = false
 
-    private var showsEmailCode: Bool {
-        return mode.showsEmailCode(email: values["email"] ?? "", verificationRequired: policy.emailVerificationRequired)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(store.t(mode.action)).font(.system(size: 25, weight: .bold))
@@ -384,7 +374,7 @@ struct AuthDoorCard: View {
                         }
                         .padding(.bottom, 4)
                     }
-                    ForEach(mode.fields(showEmailCode: showsEmailCode), id: \.self) { key in
+                    ForEach(mode.fields, id: \.self) { key in
                         field(key)
                     }
                     if mode != .login {
@@ -454,7 +444,7 @@ struct AuthDoorCard: View {
     }
 
     @ViewBuilder func field(_ key: String) -> some View {
-        let label = store.t(mode == .register && key == "email" ? "optionalEmail" : key)
+        let label = store.t(key)
         let binding = Binding(get: {
             values[key] ?? ""
         }, set: { value in
@@ -491,8 +481,9 @@ struct AuthDoorCard: View {
                     TextField(label, text: binding)
                         .focused(focusedField, equals: mode.rawValue + ":" + key)
                         .onSubmit(submit)
-                    if key == "email" && showsEmailCode {
+                    if key == "email" {
                         Button(store.t("sendCode"), action: sendCode)
+                            .disabled(busy || !ShopStore.AuthenticationPolicy.acceptsEmail(binding.wrappedValue))
                             .buttonStyle(.borderless)
                             .font(.caption)
                             .fixedSize()

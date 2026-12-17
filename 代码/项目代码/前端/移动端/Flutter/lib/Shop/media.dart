@@ -6,15 +6,19 @@ class ShopMedia extends StatelessWidget {
   const ShopMedia({
     super.key,
     this.path = '',
+    this.category,
     required this.baseUrl,
     this.packaged = false,
     this.fit = BoxFit.contain,
     this.brandSize = 88,
+    this.cacheWidth,
   });
   final String path, baseUrl;
+  final String? category;
   final bool packaged;
   final BoxFit fit;
   final double brandSize;
+  final int? cacheWidth;
   Widget _brand() => Center(
     child: Image.asset(
       'Assets/shop-brand.png',
@@ -26,7 +30,21 @@ class ShopMedia extends StatelessWidget {
   );
   @override
   Widget build(BuildContext context) {
-    final fallback = _brand();
+    final symbol = switch (category) {
+      'graduation' => Icons.school_outlined,
+      'journal' => Icons.menu_book_rounded,
+      'editing' => Icons.translate_rounded,
+      _ => null,
+    };
+    final fallback = symbol == null
+        ? _brand()
+        : Center(
+            child: Icon(
+              symbol,
+              size: brandSize * .78,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+          );
     Uri? uri = Uri.tryParse(path);
     if (path.startsWith('/') && !path.startsWith('//')) {
       uri = Uri.parse(baseUrl).resolve(path);
@@ -35,6 +53,7 @@ class ShopMedia extends StatelessWidget {
       try {
         return Image.memory(
           base64Decode(path.split(',').last),
+          cacheWidth: cacheWidth,
           fit: fit,
           errorBuilder: (_, _, _) => fallback,
         );

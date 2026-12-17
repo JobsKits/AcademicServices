@@ -15,9 +15,6 @@ type ShopImageSend struct {
 
 func shopPaymentStage(order *ShopOrder) (string, error) {
 	if order.Course == nil {
-		if order.Product.Kind == "course" {
-			return "", conflict("请先由协调人员为试听分配老师")
-		}
 		return "service", nil
 	}
 	return shopCoursePaymentScope(order)
@@ -79,7 +76,7 @@ func (e *Engine) finishShopImageSend(ctx context.Context, user User, clientID, m
 		}
 		send.MessageID = messageID
 		state.ShopImageSends[key] = send
-		return nil
+		return e.rememberShopChat(state, user, send.PeerID, send.OrderID, send.ConversationID, messageID)
 	})
 }
 

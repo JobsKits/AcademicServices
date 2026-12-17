@@ -15,6 +15,7 @@ type ProductSection struct {
 	Body  string `json:"body"`
 }
 type Product struct {
+	Mentoring      *bool            `json:"mentoring,omitempty"`
 	ID             string           `json:"id"`
 	CategoryID     string           `json:"category_id"`
 	Kind           string           `json:"kind"`
@@ -34,6 +35,7 @@ type Product struct {
 	Updated        string           `json:"updated_at"`
 }
 type ProductInput struct {
+	Mentoring       *bool            `json:"mentoring,omitempty"`
 	CategoryID      string           `json:"category_id"`
 	Kind            string           `json:"kind"`
 	Name            string           `json:"name"`
@@ -75,6 +77,10 @@ type ShopEvent struct {
 	Created    string `json:"created_at"`
 }
 type ShopOrder struct {
+	OwnerName            string             `json:"owner_name,omitempty"`
+	CanSendTeacher       bool               `json:"can_send_teacher"`
+	IsNewPaid            bool               `json:"is_new_paid"`
+	ReturningBuyer       bool               `json:"returning_buyer,omitempty"`
 	ID                   string             `json:"id"`
 	OwnerID              string             `json:"owner_id"`
 	Product              Product            `json:"product_snapshot"`
@@ -123,6 +129,11 @@ type ShopCreateInput struct {
 	DeliveryRequirements string `json:"delivery_requirements"`
 }
 type ShopAction struct {
+	TeacherID            string `json:"teacher_id,omitempty"`
+	TrialMinutes         int    `json:"trial_minutes,omitempty"`
+	LessonMinutes        int    `json:"lesson_minutes,omitempty"`
+	VoiceEnabled         *bool  `json:"voice_enabled,omitempty"`
+	Amount               int64  `json:"amount_minor,omitempty"`
 	Action               string `json:"action"`
 	ExpectedVersion      int    `json:"expected_version"`
 	Channel              string `json:"channel,omitempty"`
@@ -156,13 +167,19 @@ func defaultProducts() map[string]*Product {
 	}
 	out := map[string]*Product{}
 	for _, s := range seeds {
-		out[s.id] = &Product{ID: s.id, CategoryID: s.category, Kind: s.kind, Name: s.name, Summary: s.summary, Description: s.summary + "。此为可编辑的演示商品，服务范围、课时与交付约定由运营后台维护。", Price: s.price, Currency: "CNY", Active: true, InStock: true, Version: 1, IsDemo: true, ReferencePrice: s.reference, Created: "2026-11-04T00:00:00Z", Updated: "2026-11-04T00:00:00Z", Sections: []ProductSection{{"服务内容", s.summary}, {"购买与交付", "虚拟课程／服务，无物流。付款后由站方提供交付说明，买方确认完成后评价。"}, {"演示说明", "当前为模拟商品与模拟支付，不会扣款。商品名称及公开价格用于参考映射，演示价格不是正式经营承诺。"}}}
+		out[s.id] = &Product{ID: s.id, CategoryID: s.category, Kind: s.kind, Name: s.name, Summary: s.summary, Description: s.summary + "。以下为服务流程，演示商品的价格仅供参考。", Price: s.price, Currency: "CNY", Active: true, InStock: true, Version: 1, IsDemo: true, ReferencePrice: s.reference, Created: "2026-11-04T00:00:00Z", Updated: "2026-11-04T00:00:00Z", Sections: serviceGuide(s.id)}
 	}
 	return out
 }
 func cloneProduct(p *Product) *Product {
 	out := *p
+	mentoring := p.ID == "graduation-mentoring" || p.ID == "journal-mentoring"
+	if p.Mentoring != nil {
+		mentoring = *p.Mentoring
+	}
+	out.Mentoring = &mentoring
 	out.Sections = slices.Clone(p.Sections)
+	applyServiceGuide(&out)
 	return &out
 }
 func (e *Engine) publicShopOrder(o *ShopOrder, u User) *ShopOrder {
@@ -170,10 +187,8 @@ func (e *Engine) publicShopOrder(o *ShopOrder, u User) *ShopOrder {
 	var out ShopOrder
 	_ = json.Unmarshal(b, &out)
 	out.PaymentStatus, out.CoordinatorID = e.shopManualStatus(o), e.shopOrderCoordinator(o)
-	if out.Course == nil && out.PaymentStatus == "pending_payment" && out.Product.Kind == "course" {
-		out.Course = newShopCourse()
-	}
 	role := shopParticipantRole(u, o, out.CoordinatorID)
+	e.projectMentoring(&out, u, role)
 	if role == "" {
 		out.PaymentProof = nil
 		out.PaymentProofs = nil
@@ -182,7 +197,7 @@ func (e *Engine) publicShopOrder(o *ShopOrder, u User) *ShopOrder {
 		return role == "" || (remark.AuthorRole != role && !remark.Visible)
 	})
 	out.SellerStatus = out.Status
-	out.Editable = shopOrderEditable(o)
+	out.Editable = !e.isAssignedTeacher(u, o) && shopOrderEditable(o)
 	switch out.Status {
 	case "pending_payment":
 		out.SellerStatus = "awaiting_payment"
@@ -312,6 +327,9 @@ func (e *Engine) SaveProduct(ctx context.Context, u User, id, key string, in Pro
 			}
 			created = old.Created
 			version = old.Version + 1
+			if in.Mentoring == nil {
+				in.Mentoring = old.Mentoring
+			}
 		} else {
 			productID = uuid()
 		}
@@ -320,6 +338,7 @@ func (e *Engine) SaveProduct(ctx context.Context, u User, id, key string, in Pro
 			sections = []ProductSection{}
 		}
 		p := &Product{ID: productID, CategoryID: in.CategoryID, Kind: in.Kind, Name: strings.TrimSpace(in.Name), Summary: in.Summary, Description: in.Description, Price: in.Price, Currency: in.Currency, Image: in.Image, Sections: sections, Active: in.Active, InStock: in.InStock, Version: version, IsDemo: in.IsDemo, ReferencePrice: in.ReferencePrice, Created: created, Updated: timestamp(now)}
+		p.Mentoring = in.Mentoring
 		s.Products[productID] = p
 		shopEvent(s, u, productID, "save_product", p.Name, "", "version:"+strconv.Itoa(version), now)
 		s.ShopReceipts[receiptName(u, key)] = ShopReceipt{h, "product", productID, "save_product", u.ID, timestamp(now)}
@@ -335,11 +354,18 @@ func (e *Engine) shopCanSee(u User, o *ShopOrder) bool {
 	return u.Role == "admin" || (u.Role == "customer" && u.ID == o.OwnerID)
 }
 func (e *Engine) ShopOrders(ctx context.Context, u User) ([]*ShopOrder, error) {
+	if err := e.expireTrials(ctx); err != nil {
+		return nil, err
+	}
 	out := []*ShopOrder{}
 	err := e.Store.View(ctx, func(s *State) error {
 		for _, o := range s.ShopOrders {
 			if e.shopCanSee(u, o) {
-				out = append(out, e.publicShopOrder(o, u))
+				order := e.publicShopOrder(o, u)
+				if order.OwnerName == "" {
+					order.OwnerName = shopChatCustomerNameByID(s, o.OwnerID)
+				}
+				out = append(out, order)
 			}
 		}
 		slices.SortFunc(out, func(a, b *ShopOrder) int { return strings.Compare(b.Created, a.Created) })
@@ -348,6 +374,9 @@ func (e *Engine) ShopOrders(ctx context.Context, u User) ([]*ShopOrder, error) {
 	return out, err
 }
 func (e *Engine) ShopOrder(ctx context.Context, u User, id string) (*ShopOrder, error) {
+	if err := e.expireTrials(ctx); err != nil {
+		return nil, err
+	}
 	var out *ShopOrder
 	err := e.Store.View(ctx, func(s *State) error {
 		o := s.ShopOrders[id]
@@ -395,10 +424,12 @@ func (e *Engine) CreateShopOrder(ctx context.Context, u User, key string, in Sho
 		}
 		now := e.Now()
 		o := &ShopOrder{ID: uuid(), OwnerID: u.ID, Product: *cloneProduct(p), Quantity: 1, Amount: p.Price, Currency: p.Currency, Status: "pending_payment", Fulfillment: "pending", Version: 1, Created: timestamp(now), Updated: timestamp(now), Events: []ShopEvent{}}
+		o.OwnerName = shopChatCustomerName(u)
 		if e.PaymentMode == "manual" {
 			o.PaymentStatus, o.CoordinatorID = "pending_payment", e.shopDefaultCoordinator()
-			if o.Product.Kind == "course" {
+			if *o.Product.Mentoring {
 				o.Course = newShopCourse()
+				o.Amount = o.Course.TrialAmount
 			}
 		}
 		o.Requirements, o.Contact, o.DeliveryRequirements = strings.TrimSpace(in.Requirements), strings.TrimSpace(in.Contact), strings.TrimSpace(in.DeliveryRequirements)
@@ -414,7 +445,12 @@ func (e *Engine) ActShopOrder(ctx context.Context, u User, id, key string, in Sh
 	if err := checkKey(key); err != nil {
 		return nil, err
 	}
+	if in.Amount != 0 && in.Action != "quote_course" && in.Action != "record_teacher_settlement" {
+		return nil, invalid("此动作不接受金额")
+	}
 	switch in.Action {
+	case "send_teacher":
+		return e.sendTeacher(ctx, u, id, key, in)
 	case "mark_paid", "confirm_received", "save_remark":
 		return e.actShopManualPayment(ctx, u, id, key, in)
 	}
@@ -502,7 +538,14 @@ func (e *Engine) ActShopOrder(ctx context.Context, u User, id, key string, in Sh
 			if strings.TrimSpace(in.Text) == "" {
 				return invalid("请填写课程或服务交付说明")
 			}
+			if isMentoring(o) {
+				if o.Fulfillment != "in_progress" {
+					return conflict("请先开始正式授课")
+				}
+				o.Course.SettlementDue = timestamp(addWorkdays(now, 10))
+			}
 			o.Fulfillment = "delivered"
+			dropObsoleteShopNotices(s, o)
 			o.DeliveryText = strings.TrimSpace(in.Text)
 			o.Delivered = timestamp(now)
 			if o.Accepted == "" {
@@ -558,6 +601,18 @@ func (e *Engine) ShopOperation(ctx context.Context, u User, key string) (ShopRec
 				return missing()
 			}
 			product = cloneProduct(p)
+		} else if receipt.ResourceType == "teacher" {
+			if u.Role != "admin" || e.shopIsolatedDemo {
+				return missing()
+			}
+		} else if receipt.ResourceType == "teacher_registration" {
+			return jobsIMUnavailable()
+		} else if receipt.ResourceType == "teacher_delivery" {
+			return pendingTeacherDelivery()
+		} else if receipt.ResourceType == "banner_list" {
+			if u.Role != "admin" {
+				return missing()
+			}
 		} else if receipt.ResourceType == "banner" {
 			if u.Role != "admin" {
 				return missing()
@@ -570,7 +625,7 @@ func (e *Engine) ShopOperation(ctx context.Context, u User, key string) (ShopRec
 			banner = &copy
 		} else {
 			o := s.ShopOrders[receipt.ResourceID]
-			if o == nil || !e.shopCanSee(u, o) {
+			if o == nil || (!e.shopCanSee(u, o) && !(receipt.Action == "confirm_duration" && e.isAssignedTeacher(u, o))) {
 				return missing()
 			}
 			order = e.publicShopOrder(o, u)

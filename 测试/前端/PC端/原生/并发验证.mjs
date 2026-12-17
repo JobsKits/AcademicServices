@@ -18,7 +18,7 @@ await writeFile(path.join(contents, 'Info.plist'), '<?xml version="1.0"?><plist 
 // Swap only the transport symbol in an ephemeral copy to control response order.
 const source = await readFile(path.join(pc, 'MacOS/Sources/ShopStore.swift'), 'utf8');
 const storeCopy = path.join(work, 'ShopStore.swift');
-await writeFile(storeCopy, source.replace(/\bNativeAPI\b/g, 'StoreFixtureAPI'));
+await writeFile(storeCopy, source.replace(/\bNativeAPI\.request\b/g, 'StoreFixtureAPI.request'));
 const run = (command, args) => new Promise((resolve, reject) => {
   const child = spawn(command, args, { stdio: 'inherit' });
   child.on('error', reject);

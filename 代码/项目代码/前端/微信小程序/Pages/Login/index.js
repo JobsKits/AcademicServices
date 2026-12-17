@@ -1,9 +1,10 @@
 // Created by Jobs. Login, registration and password recovery share one account door.
 const {definePage}=require('../../Utils/ui');
-Page(definePage('account',{authMode:'login',account:'',email:'',emailProvided:false,verifyRegistrationEmail:true,username:'',code:'',password:'',confirmPassword:'',demoMode:false,debugMode:false,credentials:[],sendingCode:false,notice:'',cooldown:0},{
+const {validEmail}=require('../../Utils/shop');
+Page(definePage('account',{authMode:'login',account:'',email:'',emailValid:false,username:'',code:'',password:'',confirmPassword:'',demoMode:false,debugMode:false,credentials:[],sendingCode:false,notice:'',cooldown:0},{
   onLoad(options){if(options&&['login','register','reset'].includes(options.mode))this.setData({authMode:options.mode});this.returnTab=options&&options.next==='profile'?'/Pages/Profile/index':options&&options.next==='orders'?'/Pages/Orders/index':null;},
   async onShow(){
-    this.setData({demoMode:false,debugMode:false,credentials:[],verifyRegistrationEmail:true});
+    this.setData({demoMode:false,debugMode:false,credentials:[]});
     const id=this.configRead=(this.configRead||0)+1;
     try{
       const api=getApp().api;
@@ -13,7 +14,6 @@ Page(definePage('account',{authMode:'login',account:'',email:'',emailProvided:fa
         demoMode:config.demo_mode,
         debugMode:config.debug_mode===true,
         credentials:config.demo_mode?config.demo_credentials:[],
-        verifyRegistrationEmail:config.registration_email_verification_required!==false,
       });
     }catch(e){if(id===this.configRead)this.fail(e);}
   },
@@ -24,12 +24,12 @@ Page(definePage('account',{authMode:'login',account:'',email:'',emailProvided:fa
     if(field==='email'){
       if(this.codeTimer)clearInterval(this.codeTimer);
       this.codeTimer=null;
-      this.setData({email:value,emailProvided:value.trim()!=='',code:'',cooldown:0,error:'',notice:''});
+      this.setData({email:value,emailValid:validEmail(value),code:'',cooldown:0,error:'',notice:''});
     }else this.setData({[field]:value});
   },
   async sendCode(){
     const email=this.data.email.trim(),registration=this.data.authMode==='register';
-    if(this.data.sendingCode||this.data.cooldown>0||!email||(registration&&!this.data.verifyRegistrationEmail))return;
+    if(this.data.busy||this.data.sendingCode||this.data.cooldown>0||this.data.authMode==='login'||!validEmail(email))return;
     this.setData({sendingCode:true,error:'',notice:''});
     try{const r=await getApp().api.requestEmailCode(email,registration?'register':'reset_password');if(this.destroyed||email!==this.data.email.trim())return;
       this.setData({notice:r.delivery==='demo'?this.data.t.demoEmailCode+': '+r.demo_code:this.data.t.codeSent,cooldown:60});
@@ -43,19 +43,19 @@ Page(definePage('account',{authMode:'login',account:'',email:'',emailProvided:fa
     }finally{if(!this.destroyed)this.setData({sendingCode:false});}
   },
   async submit(){
-    if(this.data.busy)return;
-    const {authMode,account,username,code,password,confirmPassword,verifyRegistrationEmail}=this.data;
+    if(this.data.busy||this.data.sendingCode)return;
+    const {authMode,account,username,code,password,confirmPassword}=this.data;
     const email=this.data.email.trim();
-    const needsCode=authMode==='reset'||(authMode==='register'&&email&&verifyRegistrationEmail);
+    if(authMode!=='login'&&!validEmail(email)){this.setData({error:this.data.t.invalidEmail});return;}
     const missingAccount=authMode==='login'&&!account.trim()||authMode==='register'&&!username.trim();
-    const missingVerification=needsCode&&(!email||!code.trim());
+    const missingVerification=authMode!=='login'&&!/^\d{6}$/.test(code.trim());
     if(!password||missingAccount||missingVerification||(authMode!=='login'&&!confirmPassword)){this.setData({error:this.data.t.required});return;}
     this.setData({busy:true,error:'',notice:''});
     try{
       const api=getApp().api;
       if(authMode==='login')await api.login(account,password,this.data.demoMode);
-      else if(authMode==='register')await api.register({email,code:needsCode?code.trim():'',username,password,confirmPassword});
-      else{await api.resetPassword({email,code,password,confirmPassword});this.setData({authMode:'login',account:email,password:'',confirmPassword:'',code:'',notice:this.data.t.passwordReset});return;}
+      else if(authMode==='register')await api.register({email,code:code.trim(),username,password,confirmPassword});
+      else{await api.resetPassword({email,code:code.trim(),password,confirmPassword});this.setData({authMode:'login',account:email,password:'',confirmPassword:'',code:'',notice:this.data.t.passwordReset});return;}
       if(this.destroyed)return;this.setData({password:'',confirmPassword:'',code:''});wx.showToast({title:this.data.t.signedIn,icon:'success'});if(this.returnTab)wx.switchTab({url:this.returnTab});else wx.navigateBack({fail:()=>wx.switchTab({url:'/Pages/Shop/index'})});
     }catch(e){
       if(e.status===401)this.setData({error:this.data.t.invalidCredentials});

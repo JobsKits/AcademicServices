@@ -150,23 +150,21 @@ void main() {
   );
 
   test(
-    'offline accounts without an email remain separate after renaming',
+    'offline registration requires an email and verification code',
     () async {
       final repo = offline(demo: true);
-      for (final name in ['river-one', 'river-two']) {
-        await repo.register(
-          username: name,
-          password: 'password-original',
-          confirmPassword: 'password-original',
+      for (final address in ['', 'a@b', 'a@a..com', 'river@example.test']) {
+        await expectLater(
+          repo.register(
+            username: 'river-user',
+            email: address,
+            password: 'password-original',
+            confirmPassword: 'password-original',
+          ),
+          throwsException,
         );
-        expect(repo.user?['username'], name);
-        expect(repo.user?['email'], isNull);
+        expect(repo.user, isNull);
       }
-      await repo.updateProfile(username: 'river-renamed');
-      await repo.login('river-one', 'password-original');
-      expect(repo.user?['username'], 'river-one');
-      await repo.login('river-renamed', 'password-original');
-      expect(repo.user?['username'], 'river-renamed');
     },
   );
 

@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import pty
+import re
 import select
 import shlex
 import shutil
@@ -83,6 +84,7 @@ if public and public.hostname in {'academic-fixture.trycloudflare.com', 'fixture
                 '--max-time', limit, '--write-out', '%{http_code}', args[-1]]
     assert args == expected, args
     assert not any(key in os.environ for key in ('CURL_CA_BUNDLE', 'SSL_CERT_FILE', 'SSL_CERT_DIR'))
+    if os.environ.get('FIXTURE_DNS_FAILURE'): sys.exit(6)
     if public.path == '/client/':
         with open(os.environ['CALLS'], 'a') as f: f.write('probe:' + public.hostname + '\\n')
         if os.environ.get('PASS_ON_RECHECK'):
@@ -123,7 +125,8 @@ if any(arg.startswith('--prompt=Tunnel 未就绪') for arg in sys.argv):
     if os.environ.get('FIXTURE_TUNNEL_FZF'):
         sys.stdin.seek(0)
         os.execv(os.environ['FIXTURE_TUNNEL_FZF'], [os.environ['FIXTURE_TUNNEL_FZF'], *sys.argv[1:]])
-    print('local')
+    if os.environ.get('FIXTURE_RECOVERY_ERROR'): sys.exit(2)
+    print(os.environ.get('FIXTURE_RECOVERY_CHOICE', 'local'))
 elif any(arg.startswith('--prompt=运行菜单') for arg in sys.argv):
     with open(os.environ['CALLS'], 'a') as f: f.write('runtime-fzf\\n')
     if os.environ.get('FIXTURE_RUNTIME_FZF'):
@@ -224,9 +227,13 @@ if sys.argv[1:2] == ['-prepare-debug-tls']:
     extensions.unlink()
     sys.exit(0)
 
+is_test = os.environ.get('APP_ENV') == 'debug' or os.environ.get('DEMO_MODE') == '1' or os.environ.get('LAN_DEBUG_HTTPS') == '1'
+assert os.environ.get('ACADEMIC_DEPLOYMENT_ADMIN_PREFILL') == ('1' if is_test else '0')
 with open(os.environ['CALLS'], 'a') as f: f.write('server:' + str(os.getpid()) + '\\n')
 if os.environ.get('APP_ENV') == 'debug':
     assert os.environ['DEMO_MODE'] == '0' and os.environ['PAYMENT_MODE'] == 'manual'
+    assert min(len(os.environ[name]) for name in ('ADMIN_PASSWORD', 'DEMO_CUSTOMER_PASSWORD')) >= 12
+    assert os.environ['ADMIN_PASSWORD'] != os.environ['DEMO_CUSTOMER_PASSWORD']
     if os.environ.get('ACADEMIC_DEBUG_DATABASE_URL'):
         assert os.environ['DATABASE_URL'] == 'postgres://fixture@debug-database.invalid/academic_debug'
         assert os.environ['ACADEMIC_DEPLOYMENT_STORAGE'] == 'isolated'
@@ -247,6 +254,9 @@ if os.environ.get('APP_ENV') == 'debug':
 elif os.environ.get('LAN_DEBUG_HTTPS') == '1':
     assert os.environ['APP_ENV'] == 'production' and os.environ['DEMO_MODE'] == '0' and os.environ['PAYMENT_MODE'] == 'mock'
     assert 'LOCAL_DEBUG_PASSWORDS' not in os.environ and not os.environ['CORS_ORIGINS']
+    for name in ('ADMIN_PASSWORD', 'DEMO_CUSTOMER_PASSWORD'):
+        assert len(os.environ[name]) == 32 and int(os.environ[name], 16)
+    assert os.environ['ADMIN_PASSWORD'] != os.environ['DEMO_CUSTOMER_PASSWORD']
     with open(os.environ['CALLS'], 'a') as f: f.write('lan-bind:' + os.environ['LISTEN_ADDR'] + '\\n')
 elif os.environ.get('DEMO_MODE') == '1' and os.environ.get('FZF_OUT') == 'local':
     assert os.environ['DATA_DIR'].endswith('/tunnel-demo')
@@ -281,20 +291,15 @@ else:
     entries = [sys.argv[i+1] for i, arg in enumerate(sys.argv) if arg == '--entry']
     (out / 'index.html').write_text('\\n'.join(entries))
     (out / '01.svg').write_text('fixture-svg')
-    if '--access-cards' in sys.argv:
-        for entry in entries:
-            label, url = entry.split('|', 1)
-            if '--ansi' in sys.argv:
-                print('\\x1b[1;33m' + label + '\\x1b[0m', flush=True)
-                print('\\x1b[32;4m' + url + '\\x1b[0m', flush=True)
-            else:
-                print(label, url, sep='\\n', flush=True)
-        print('本地二维码页面（⌘+双击链接打开）：', flush=True)
-        from urllib.parse import quote
-        link = 'file://' + ''.join(c if '一' <= c <= '鿿' else quote(c) for c in (out / 'index.html').resolve().as_posix())
-        print(('\x1b[32;4m' + link + '\x1b[0m') if '--ansi' in sys.argv else link, flush=True)
-    else:
-        print('本地二维码页面（浏览器打开）：' + str(out / 'index.html'), flush=True)
+    assert '--terminal-parts' in sys.argv
+    assert not any(k in os.environ for k in ('ADMIN_PASSWORD', 'DEMO_CUSTOMER_PASSWORD', 'ACADEMIC_DEBUG_ADMIN_PREFILL_KEY', 'ACADEMIC_DEPLOYMENT_ADMIN_PREFILL'))
+    if '--lan-browser' in sys.argv:
+        assert all('192.168.77.42' in entry for entry in entries)
+    from urllib.parse import quote
+    print('file://' + ''.join(c if '一' <= c <= '鿿' else quote(c) for c in (out / 'index.html').resolve().as_posix()))
+    if '--ansi' in sys.argv:
+        for number, entry in enumerate(entries, 1):
+            print(str(number) + '\\t二维码像素-' + entry.split('|')[0])
 """)
         self.write_tool('resolver-template', """
 import os, re, sys
@@ -710,7 +715,7 @@ function run(argv) {
         self.read_until(f'https://192.168.77.42:{self.port}/api/v1')
         self.assertIn('连接独立 JobsIM 调试实例', self.output)
         self.assertIn('已识别 JobsIMKits', self.output)
-        self.assertIn('付款人 customer', self.output)
+        self.assert_role_blocks(self.output, 12)
         self.assertNotIn('fixture-token-for-private-debug-service', self.output)
         self.assertNotIn('tunnel:', self.calls.read_text())
         self.assertEqual((self.root / '.runtime/config.env').read_bytes(), before)
@@ -743,13 +748,13 @@ function run(argv) {
         self.assertNotIn('专用调试 PostgreSQL', self.output)
         self.assertIn('正在启动本轮 JobsIM 宿主调试实例', self.output)
         self.assertIn('连接独立 JobsIM 调试实例', self.output)
-        self.assertRegex(self.output, r'协调人员 admin：[0-9a-f]{6}\r?\n')
+        self.assert_role_blocks(self.output, 12)
         qr_url = qr_file_url(self.wait_for_qr_page())
         self.assertIn(qr_url, self.output)
         debug_log, = (path for path in (self.root / '.runtime/logs').glob('deploy-*.log') if path.name.count('.') == 1)
         self.assertEqual(debug_log.stat().st_mode & 0o777, 0o600)
         saved_output = debug_log.read_text()
-        self.assertRegex(saved_output, r'协调人员 admin：[0-9a-f]{6}\n')
+        self.assert_role_blocks(saved_output, 12)
         self.assertIn(qr_url, saved_output)
         self.assertNotIn('\x1b', saved_output)
         self.assertNotIn('fixture-token-for-private-debug-service', self.output)
@@ -786,15 +791,90 @@ function run(argv) {
                 self.assertFalse((self.root / 'data').exists())
                 self.close_master(); self.process = None; self.output = ''
 
+    def assert_role_blocks(self, output, length, *, color=False):
+        lines = output.splitlines()
+        for label, account in [('付款人', 'customer'), ('协调人员', 'admin')]:
+            prefix, reset = ('\x1b[32m', '\x1b[0m') if color else ('', '')
+            title = f'{prefix}【{label}】{reset}'
+            self.assertEqual(lines.count(title), 1, label)
+            index = lines.index(title)
+            self.assertEqual(lines[index + 1], f'{prefix}账户：{account}{reset}')
+            password = rf'{re.escape(prefix)}密码：[0-9a-f]{{{length}}}{re.escape(reset)}'
+            self.assertTrue(re.fullmatch(password, lines[index + 2]), f'{label}密码格式不正确')
+
+    def test_tunnel_menu_tickets_are_scoped_to_each_page(self):
+        # 只调用实际页面选择逻辑，票据请求与浏览器均由本地夹具接收。
+        source = (self.deploy_root / MAC_ENTRY).read_text()
+        def function(name):
+            start = source.index(name + '() {')
+            return source[start:source.index('\n}', start) + 2]
+        self.write_tool('issue-fixture', """
+import json, os, sys
+args = sys.argv[1:]
+if '--request' not in args:
+    assert args[-1] in ('https://fixture.invalid/client/', 'https://fixture.invalid/admin/')
+    sys.exit(0)
+assert sys.stdin.read().strip() == 'header = "Authorization: Bearer ' + 'c'*64 + '"'
+assert 'X-Academic-Admin-Origin: https://fixture.invalid' in args
+assert 'c'*64 not in ' '.join(args)
+route = args[-1].removeprefix('https://127.0.0.1:8180/api/v1/deployment/')
+assert route in ('customer-prefill/issue', 'admin-prefill/issue')
+value = 'a' if route.startswith('admin') else 'b'
+print(json.dumps({'ticket': 'bad' if os.getenv('BAD_TICKET') else value * 64}))
+""")
+        self.write_tool('browser-fixture', """
+import os, sys
+assert sys.argv[1:] == ['-'] and not os.environ.get('ACADEMIC_DEBUG_ADMIN_PREFILL_KEY')
+action = sys.stdin.read().strip()
+for route, account, value in [('client', 'customer', 'b'), ('admin', 'admin', 'a')]:
+    if action == f'open location "https://fixture.invalid/{route}/#academic-{account}={value * 64}"':
+        with open(os.environ['CALLS'], 'a') as log: log.write(route + '\\n')
+        sys.exit(0)
+sys.exit(1)
+""")
+        opener = function('open_academic_page').replace('/usr/bin/curl', 'issue-fixture')
+        opener = opener.replace('/usr/bin/osascript', 'browser-fixture')
+        run = '\n'.join([
+            'set -eu; setopt PIPE_FAIL',
+            function('clear_deployment_browser_environment'), opener,
+            'open_deployment_target() { print -r -- "$2" >> "$CALLS"; }',
+            'open_academic_page https://fixture.invalid client',
+            'open_academic_page https://fixture.invalid admin',
+            'BAD_TICKET=1 open_academic_page https://fixture.invalid client',
+            'open_academic_page https://127.0.0.1:8180 admin',
+            'unset ACADEMIC_DEBUG_ADMIN_PREFILL_KEY',
+            'open_academic_page https://fixture.invalid client',
+        ])
+        env = {**self.env, 'LOCAL_URL': 'https://127.0.0.1:8180', 'SESSION_DIR': self.temp.name,
+               'ACADEMIC_DEBUG_ADMIN_PREFILL_KEY': 'c' * 64}
+        result = subprocess.run(['/bin/zsh', '-fc', run], capture_output=True, env=env, timeout=10)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout + result.stderr, b'')
+        self.assertEqual(self.calls.read_text().splitlines(), [
+            'client', 'admin', 'https://fixture.invalid/client/', 'https://127.0.0.1:8180/admin/',
+            'https://fixture.invalid/client/',
+        ])
+
+    def assert_result_order(self, *markers):
+        offset = 0
+        for marker in markers:
+            found = self.output.find(marker, offset)
+            self.assertGreaterEqual(found, 0, f'缺失或顺序错误的部署结果 {marker}')
+            offset = found + len(marker)
+
     def test_03_local_health_then_url_and_interrupt_cleanup(self):
         self.start(controlling_terminal=True, reuse_terminal_style=True)
         notice = '关闭此运行终端，服务将结束'
-        self.read_until(notice, occurrences=2)
-        self.assertEqual(self.output.count(notice), 2, self.output)
-        self.assertEqual(self.output.count('\x1b[1;31m' + notice + '\x1b[0m'), 2, self.output)
+        self.read_until('#entry-2')
+        self.assert_result_order('/client/', '二维码像素-用户端', '#entry-1', '/admin/', '二维码像素-管理端', '#entry-2')
+        self.assertEqual(self.output.count(notice), 1, self.output)
+        self.assertEqual(self.output.count('\x1b[1;31m' + notice + '\x1b[0m'), 1, self.output)
         main_log = next(p for p in (self.root / '.runtime/logs').glob('deploy-*.log') if not p.name.endswith(('.server.log', '.tunnel.log')))
+        self.wait_until(lambda: 'https://academic-fixture.trycloudflare.com/admin/' in main_log.read_text(),
+                        '二维码展示后未写入部署结论')
         logged = main_log.read_text()
-        self.assertEqual(logged.count(notice), 2)
+        self.assertEqual(logged.count(notice), 1)
+        self.assertNotIn('二维码像素', logged)
         self.assertNotIn('\x1b', logged)
         for label, route in [('用户端', 'client'), ('管理端', 'admin')]:
             address = f'https://academic-fixture.trycloudflare.com/{route}/'
@@ -827,8 +907,9 @@ function run(argv) {
         self.read_until('https://academic-fixture.trycloudflare.com/admin/')
         self.assertIn('连接独立 JobsIM 调试实例', self.output)
         self.assertIn('无需导入本机 CA', self.output)
-        self.assertIn(f'https://192.168.77.42:{self.port}', self.output)
-        self.assertIn('局域网 HTTPS', self.output)
+        self.assertNotIn(f'https://192.168.77.42:{self.port}', self.output)
+        self.assertNotIn('本机浏览器｜用户端', self.output)
+        self.assertEqual(self.output.count('关闭此运行终端，服务将结束'), 1)
         self.assertNotIn(f'https://192.168.77.42:{self.port}/client/', self.output)
         self.assertNotIn('fixture-token-for-private-debug-service', self.output)
         self.assert_health()
@@ -838,6 +919,10 @@ function run(argv) {
         self.assertIsNone(self.jobsim_process.poll())
 
     def test_joint_tunnel_failure_keeps_lan_https(self):
+        lib = self.code_root / '前端/移动端/Flutter/lib'
+        lib.mkdir(parents=True)
+        for name in ('main.dart', 'main_coordinator.dart'):
+            (lib / name).touch()
         jobsim = self.install_jobsim_fixture(with_service=True)
         temporary = Path(self.temp.name) / 'private states'
         temporary.mkdir()
@@ -855,11 +940,16 @@ function run(argv) {
         self.assertNotIn('继续等待', menu)
         self.assertIn('退回局域网部署', menu)
         self.assertNotIn('https://academic-fixture.trycloudflare.com/client/', self.output)
-        self.assertEqual(self.output.count(f'{address}/client/'), 1, self.output)
-        self.assertRegex(self.output, r'\x1b\[32m付款人 customer：[0-9a-f]{16}\x1b\[0m\r?\n')
-        self.assertRegex(self.output, r'\x1b\[32m协调人员 admin：[0-9a-f]{16}\x1b\[0m\r?\n')
+        self.assertNotIn(f'{address}/client/', self.output)
+        self.assertIn('已确认退回局域网部署', self.output)
+        self.assertEqual(self.output.count('关闭此运行终端，服务将结束'), 1)
+        self.assert_role_blocks(self.output, 16, color=True)
         qr_page = self.wait_for_qr_page()
-        self.assertIn('\x1b[32;4m' + qr_file_url(qr_page) + '\x1b[0m', self.output)
+        for number in (1, 2):
+            self.assertIn('\x1b[32;4m' + qr_file_url(qr_page) + f'#entry-{number}\x1b[0m', self.output)
+        self.assert_result_order('本机浏览器｜用户端', '/client/', '【付款人】', '二维码像素-用户端',
+                                 '#entry-1', '付款人端｜flutter run', '本机浏览器｜管理端', '/admin/',
+                                 '【协调人员】', '二维码像素-管理端', '#entry-2', '协调人员端｜flutter run')
         self.assertIn(f'用户端|{address}/client/', qr_page.read_text())
         self.assert_health()
         os.kill(self.process.pid, signal.SIGINT)
@@ -876,8 +966,9 @@ function run(argv) {
             self.assertNotIn('server:', self.calls.read_text())
             self.assertNotIn('tunnel:', self.calls.read_text())
 
-    def test_05_untrusted_public_route_falls_back_to_local(self):
-        self.start(PUBLIC_CHECK_FAILED='1', TUNNEL_START_TIMEOUT='2')
+    def test_05_untrusted_public_route_needs_explicit_local_choice(self):
+        self.start(PUBLIC_CHECK_FAILED='1', TUNNEL_START_TIMEOUT='2', controlling_terminal=True)
+        self.read_until('已确认退回本机部署')
         self.read_until('仅本机／模拟器｜API_BASE_URL')
         self.assertIn('Tunnel 公网 HTTPS 健康检查超时', self.output)
         self.assertIn('倒计时 0 秒，正在重试当前隧道', self.output)
@@ -894,7 +985,7 @@ function run(argv) {
         jobsim = self.install_jobsim_fixture(with_service=True)
         temporary = Path(self.temp.name) / 'private states'
         temporary.mkdir()
-        self.start('integration-tunnel', standalone=False, controlling_terminal=True,
+        self.start('integration-tunnel', standalone=False, controlling_terminal=True, reuse_terminal_style=True,
                    initial_input=('\n' + shlex.quote(str(jobsim)) + '\n\n\n\n').encode(),
                    TMPDIR=str(temporary), ACADEMIC_DEBUG_PORT=str(self.port),
                    ACADEMIC_JOBSIM_READY_FILE=str(self.jobsim_ready), TUNNEL_START_TIMEOUT='2',
@@ -937,7 +1028,7 @@ function run(argv) {
     @unittest.skipUnless(shutil.which('fzf'), '需要本机 fzf')
     def test_tunnel_recovery_without_domain_returns_to_lan(self):
         jobsim = self.install_jobsim_fixture(with_service=True)
-        self.start('integration-tunnel', standalone=False, controlling_terminal=True,
+        self.start('integration-tunnel', standalone=False, controlling_terminal=True, reuse_terminal_style=True,
                    initial_input=('\n' + shlex.quote(str(jobsim)) + '\n\n\n\n').encode(),
                    ACADEMIC_DEBUG_PORT=str(self.port), ACADEMIC_JOBSIM_READY_FILE=str(self.jobsim_ready),
                    TUNNEL_START_TIMEOUT='2', FIXTURE_TUNNEL_FZF=shutil.which('fzf'), NO_URL='1')
@@ -955,13 +1046,48 @@ function run(argv) {
         self.read_until(timeout=10)
         self.assert_children_stopped()
 
-    def test_06_tunnel_exit_keeps_local_until_session_exit(self):
-        self.start(FIXTURE_TUNNEL_EXIT='1')
-        self.read_until('仅本机／模拟器｜API_BASE_URL')
-        self.assert_health()
-        os.kill(self.process.pid, signal.SIGINT)
-        self.read_until(timeout=10)
+    def assert_cancelled_without_fallback(self):
+        self.read_until(timeout=25)
+        self.assertEqual(self.process.returncode, 130, self.output)
+        self.assertIn('未确认回退', self.output)
+        for text in ('已确认退回', '保留本轮局域网', '保留本轮本机', '本机浏览器｜', '同一 Wi-Fi 真机入口',
+                     '仅本机／模拟器｜API_BASE_URL', 'https://192.168.77.42:', '本地二维码页面'):
+            self.assertNotIn(text, self.output)
         self.assert_children_stopped()
+        self.assertFalse((self.root / '.deployment-state/operation-lock').exists())
+
+    def test_06_tunnel_exit_without_control_tty_cancels(self):
+        self.start(NO_URL='1', FIXTURE_TUNNEL_EXIT='1')
+        self.assert_cancelled_without_fallback()
+
+    def test_tunnel_fzf_failure_does_not_authorize_fallback(self):
+        self.start(controlling_terminal=True, NO_URL='1', FIXTURE_TUNNEL_EXIT='1', FIXTURE_RECOVERY_ERROR='1')
+        self.assert_cancelled_without_fallback()
+        self.assertIn('recovery:retry', self.calls.read_text())
+
+    @unittest.skipUnless(shutil.which('fzf'), '需要本机 fzf')
+    def test_joint_tunnel_esc_after_second_wait_does_not_publish_lan(self):
+        jobsim = self.install_jobsim_fixture(with_service=True)
+        self.start('integration-tunnel', standalone=False, controlling_terminal=True, reuse_terminal_style=True,
+                   initial_input=('\n' + shlex.quote(str(jobsim)) + '\n\n\n\n').encode(),
+                   ACADEMIC_DEBUG_PORT=str(self.port), ACADEMIC_JOBSIM_READY_FILE=str(self.jobsim_ready),
+                   TUNNEL_START_TIMEOUT='2', FIXTURE_TUNNEL_FZF=shutil.which('fzf'), FIXTURE_DNS_FAILURE='1')
+        self.read_until('Ctrl+C 停止服务', timeout=30)
+        self.assertIn('curl 6，HTTP 000（本机 DNS 尚未解析临时域名）', self.output)
+        os.write(self.master, b'\r')
+        self.read_until('Ctrl+C 停止服务', occurrences=2, timeout=10)
+        os.write(self.master, b'\x1b')
+        self.assert_cancelled_without_fallback()
+        self.assertIsNone(self.jobsim_process.poll())
+
+    def test_missing_connector_and_ambiguous_choice_cancel(self):
+        entry = self.deploy_root / MAC_ENTRY
+        entry.write_text(entry.read_text().replace('prepare_tunnel_dependency() {',
+                                                   "prepare_tunnel_dependency() { CLOUDFLARED_EXE=''; return 0;"))
+        self.start(controlling_terminal=True, FIXTURE_RECOVERY_CHOICE='local\nretry')
+        self.assert_cancelled_without_fallback()
+        self.assertIn('recovery:cancel', self.calls.read_text())
+        self.assertNotIn('server:', self.calls.read_text())
 
     def test_07_backend_exit_never_starts_tunnel(self):
         self.start(SERVER_EXIT='1'); self.read_until(timeout=90)
@@ -994,7 +1120,7 @@ function run(argv) {
         self.assert_children_stopped()
 
     def test_09_server_mode_never_starts_tunnel(self):
-        self.start('server')
+        self.start('server', ACADEMIC_DEPLOYMENT_ADMIN_PREFILL='1')
         base = f'https://127.0.0.1:{self.port}'
         self.read_until(base + '/admin/')
         self.assertIn(base + '/client/', self.output)
@@ -1050,16 +1176,34 @@ function run(argv) {
         self.read_until(timeout=8)
         self.assert_children_stopped()
 
+    def test_lan_without_admin_has_only_client_qr(self):
+        (self.root / 'admin-web/index.html').unlink()
+        self.start('lan')
+        self.read_until(f'https://192.168.77.42:{self.port}/api/v1')
+        self.assert_result_order('/client/', '#entry-1', '管理端页面尚未构建')
+        self.assertNotIn('#entry-2', self.output)
+        self.assertNotIn('【协调人员】', self.output)
+        self.assertNotIn('管理端|', self.wait_for_qr_page().read_text())
+        os.kill(self.process.pid, signal.SIGHUP)
+        self.read_until(timeout=10)
+        self.assert_children_stopped()
+
     def test_lan_only_shows_real_port_and_leaves_config_unchanged(self):
         config = self.root / '.runtime/config.env'
         config_before = config.read_bytes()
         address = f'https://192.168.77.42:{self.port}'
         self.start('lan')
         self.read_until(address + '/api/v1')
-        self.assertIn('本地二维码页面', self.output)
+        self.assert_result_order('/client/', '【付款人】', '#entry-1', '/admin/', '【协调人员】', '#entry-2')
+        self.assert_role_blocks(self.output, 32)
+        self.assertNotIn('fixture-admin-password', self.output)
+        self.assertNotIn('fixture-customer-password', self.output)
+        for log in (self.root / '.runtime/logs').glob('deploy-*.log'):
+            self.assertNotRegex(log.read_text(), r'【(付款人|协调人员)】|密码：[0-9a-f]{32}')
         self.assertIn(f'https://127.0.0.1:{self.port}/client/', self.output)
         self.assertIn(f'https://127.0.0.1:{self.port}/admin/', self.output)
-        self.assertIn(address + '/client/', self.output)
+        self.assertNotIn(address + '/client/', self.output)
+        self.assertIn('手机扫码｜用户端', self.output)
         self.assertIn(f'lan-bind:192.168.77.42:{self.port}', self.calls.read_text())
         self.assertNotIn('tunnel:', self.calls.read_text())
         self.assertNotIn('cloudflared', self.calls.read_text())
@@ -1075,9 +1219,14 @@ function run(argv) {
             self.assertNotEqual(probe.connect_ex(('127.0.0.1', self.port)), 0)
 
     def test_private_loopback_has_no_qr_and_shows_timed_progress(self):
-        self.start('private', BACKEND_BUILD_DELAY='6')
+        self.start('private', controlling_terminal=True, reuse_terminal_style=True, BACKEND_BUILD_DELAY='6')
         self.read_until('系统尚未验证本地 HTTPS 证书')
         self.assertIn('编译阶段｜后端｜进行中，已用', self.output)
+        frames = [part.split('\r')[0] for part in self.output.split('\r\x1b[2K') if part.startswith('编译阶段｜后端｜进行中')]
+        self.assertGreater(len(frames), 4)
+        self.assertEqual(''.join(row[-1] for row in frames[:4]), '|/-\\')
+        self.assertFalse(any('\n' in frame for frame in frames))
+        self.assertIn('\r\x1b[2K', self.output)
         self.assertIn('编译阶段｜后端｜完成，用时', self.output)
         self.assertIn(f'https://127.0.0.1:{self.port}/client/', self.output)
         self.assertIn(f'https://127.0.0.1:{self.port}/admin/', self.output)
@@ -1132,7 +1281,7 @@ function run(argv) {
         self.assertNotIn('server:', self.calls.read_text())
 
     def test_build_interrupt_reaps_child_and_reports_elapsed(self):
-        self.start('private', BACKEND_BUILD_DELAY='25')
+        self.start('private', controlling_terminal=True, reuse_terminal_style=True, BACKEND_BUILD_DELAY='25')
         self.read_until('编译阶段｜后端｜进行中，已用')
         building = next(line for line in self.calls.read_text().splitlines() if line.startswith('building:'))
         pid = int(building.split(':')[1])

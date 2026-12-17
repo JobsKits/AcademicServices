@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -142,5 +143,121 @@ func TestSymlinkOutputIsPreserved(t *testing.T) {
 	}
 	if files, _ := os.ReadDir(target); len(files) != 0 {
 		t.Fatal("changed symlink target")
+	}
+}
+
+func TestLANCardsKeepPhoneQRCodeAndUseLoopbackForDesktop(t *testing.T) {
+	dir := t.TempDir()
+	var log bytes.Buffer
+	args := []string{"--output-dir", dir, "--lan-browser", "--access-cards"}
+	mobile := "https://192.168.77.42:8180"
+	for _, route := range []string{"/client/", "/admin/"} {
+		args = append(args, "--entry", "测试|"+mobile+route)
+	}
+	if err := run(args, &log); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"/client/", "/admin/"} {
+		original, err := parseCard("测试|" + mobile + route)
+		if err != nil || !bytes.Contains(data, []byte(svgFor(original))) ||
+			!strings.Contains(string(data), ">"+mobile+route+"</textarea>") ||
+			!strings.Contains(string(data), "href=\"https://127.0.0.1:8180"+route+"\"") ||
+			strings.Contains(string(data), "href=\""+mobile) || strings.Contains(log.String(), mobile) {
+			t.Fatalf("手机二维码、复制框或本机按钮地址错误 %s", route)
+		}
+	}
+	for _, target := range []string{"https://example.com:8180/client/", mobile + "/client/?next=foo", mobile + "/extra/"} {
+		if err := run([]string{"--output-dir", dir, "--lan-browser", "--entry", "测试|" + target}, &log); err == nil {
+			t.Fatal("错误接受非本轮局域网入口")
+		}
+	}
+}
+
+func TestTerminalPartsMatchEachCard(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	if err := os.Unsetenv("NO_COLOR"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "学术服务平台 #1")
+	args := []string{"--output-dir", dir, "--terminal-parts", "--lan-browser", "--ansi", "--terminal-width", "120"}
+	entries := []string{"用户端|https://192.168.77.42:8180/client/", "管理端|https://192.168.77.42:8180/admin/"}
+	for _, entry := range entries {
+		args = append(args, "--entry", entry)
+	}
+	var output bytes.Buffer
+	if err := run(args, &output); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := os.ReadFile(filepath.Join(dir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, pixels, ok := strings.Cut(output.String(), "\n")
+	if !ok || page != localPageLink(filepath.Join(dir, "index.html")) || !strings.HasSuffix(page, "/学术服务平台%20%231/index.html") {
+		t.Fatal("首行应仅包含可直接打开的中文页面链接")
+	}
+	var expected strings.Builder
+	for i, entry := range entries {
+		c, err := parseCard(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := strconv.Itoa(i + 1)
+		if !bytes.Contains(doc, []byte("id=\"entry-"+id+"\" tabindex=\"-1\"><h2>"+c.Label+"</h2>")) {
+			t.Fatalf("入口 %s 卡片定位错误", id)
+		}
+		var original bytes.Buffer
+		terminalCard(&original, c, 120, true, true)
+		rows := 0
+		for _, row := range strings.Split(original.String(), "\n") {
+			if strings.HasPrefix(row, "\x1b[30;47m") {
+				expected.WriteString(id + "\t" + row + "\n")
+				rows++
+			}
+		}
+		if rows != (len(c.Bitmap)+1)/2 {
+			t.Fatalf("入口 %s 输出不完整", id)
+		}
+	}
+	if pixels != expected.String() {
+		t.Fatal("二维码行与原始入口的画面、顺序或分组不符")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 5 {
+		t.Fatal("分组展示不应增加二维码目录的文件")
+	}
+}
+
+func TestTerminalPartsPlainNarrowOrExpired(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "测试")
+	t.Setenv("NO_COLOR", "")
+	if err := os.Unsetenv("NO_COLOR"); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--output-dir", dir, "--terminal-parts", "--entry", "用户端|https://example.com/client/"}
+	checkLinkOnly := func(flags ...string) {
+		t.Helper()
+		var output bytes.Buffer
+		if err := run(append(args, flags...), &output); err != nil {
+			t.Fatal(err)
+		}
+		if output.String() != localPageLink(filepath.Join(dir, "index.html"))+"\n" {
+			t.Fatalf("纯文本或窄屏仅应返回本地链接，参数 %v", flags)
+		}
+	}
+	checkLinkOnly("--terminal-width", "120")
+	checkLinkOnly("--ansi", "--terminal-width", "10")
+	t.Setenv("NO_COLOR", "")
+	checkLinkOnly("--ansi", "--terminal-width", "120")
+	doc, err := os.ReadFile(filepath.Join(dir, "index.html"))
+	if err != nil || !bytes.Contains(doc, []byte("id=\"entry-1\"")) || bytes.Contains(doc, []byte("id=\"entry-2\"")) {
+		t.Fatal("单入口不应生成多余的卡片")
+	}
+	var output bytes.Buffer
+	if err := run([]string{"--output-dir", dir, "--terminal-parts", "--expire"}, &output); err != nil || output.Len() != 0 {
+		t.Fatal("失效操作不应再向终端公布入口")
 	}
 }

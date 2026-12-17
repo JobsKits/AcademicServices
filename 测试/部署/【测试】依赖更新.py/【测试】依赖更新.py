@@ -474,9 +474,9 @@ fi
         terminal = result.stdout + result.stderr
         for label in ('依赖缓存｜扫描上次项目外依赖缓存', '资源封存｜封存项目外依赖缓存'):
             progress = label + '｜进行中'
-            self.assertIn(progress, terminal)
+            self.assertNotIn(progress, terminal)
             self.assertIn(progress, self.log.read_text())
-        self.assertIn('已核对 64 项', terminal)
+        self.assertIn('已核对 64 项', self.log.read_text())
         self.assertIn('项目外缓存与上次封存不一致', terminal)
 
     def cancel_case(self,body,changes):

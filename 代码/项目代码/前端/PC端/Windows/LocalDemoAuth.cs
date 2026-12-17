@@ -1,5 +1,4 @@
 // Created by Jobs. Local-only disposable demo authentication, with code expiry and salted password hashes.
-using System.Net.Mail;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -10,7 +9,7 @@ namespace Zhixu;
 
 sealed class LocalDemoAuth
 {
-    sealed record Account(string Username,string? Email,byte[] Salt,byte[] Digest,string Id);
+    sealed record Account(string Username,string Email,byte[] Salt,byte[] Digest,string Id);
     sealed record Code(string Value,DateTimeOffset Expires,DateTimeOffset Sent,int Attempts);
     readonly Dictionary<string,Account> accounts=new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string,Code> codes=new(StringComparer.OrdinalIgnoreCase);
@@ -27,8 +26,7 @@ sealed class LocalDemoAuth
     {
         string email=S(values,"email").Trim().ToLowerInvariant();
         bool register=path=="/auth/register";
-        bool verifyEmail=!register||email.Length>0;
-        if(verifyEmail&&(!MailAddress.TryCreate(email,out var parsed)||parsed.Address!=email))throw new ApiException(422,t("required"));
+        if (!AuthPolicy.AcceptsEmail(email)) throw new ApiException(422, t("invalidEmail"));
         if(path=="/auth/email-code")
         {
             string purpose=S(values,"purpose");if(purpose is not ("register" or "reset_password"))throw new ApiException(422,t("required"));
@@ -39,31 +37,28 @@ sealed class LocalDemoAuth
         }
         if(!register&&path!="/auth/reset-password")throw new ApiException(404,t("required"));
         string password=S(values,"password");
-        var policy = new AuthPolicy(true, false);
+        var policy = new AuthPolicy(false);
         if (!policy.AcceptsPassword(password) || password != S(values, "confirm_password"))
         {
             throw new ApiException(422, t("required"));
         }
         string user=S(values,"username").Trim();
-        if(register&&(!Regex.IsMatch(user,@"^[\p{L}\p{N}_-]{3,32}$")||user.ToLowerInvariant() is "admin" or "customer" or "customer2"||accounts.ContainsKey(user)||verifyEmail&&accounts.Values.Any(a=>a.Email==email)))throw new ApiException(409,t("required"));
+        if(register&&(!Regex.IsMatch(user,@"^[\p{L}\p{N}_-]{3,32}$")||user.ToLowerInvariant() is "admin" or "customer" or "customer2"||accounts.ContainsKey(user)||accounts.Values.Any(a=>a.Email==email)))throw new ApiException(409,t("required"));
         string lookup=email+":"+(register?"register":"reset_password");
-        if(verifyEmail)
-        {
-            if(!codes.TryGetValue(lookup,out var current)||current.Expires<DateTimeOffset.UtcNow||current.Attempts>=5)throw new ApiException(422,t("required"));
-            codes[lookup]=current with{Attempts=current.Attempts+1};
-            if(!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(current.Value),Encoding.UTF8.GetBytes(S(values,"code"))))throw new ApiException(422,t("required"));
-        }
+        if(!codes.TryGetValue(lookup,out var current)||current.Expires<DateTimeOffset.UtcNow||current.Attempts>=5)throw new ApiException(422,t("invalidEmailCode"));
+        codes[lookup]=current with{Attempts=current.Attempts+1};
+        if(!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(current.Value),Encoding.UTF8.GetBytes(S(values,"code"))))throw new ApiException(422,t("invalidEmailCode"));
         if(register)
         {
             var salt=RandomNumberGenerator.GetBytes(16);
-            accounts[user]=new(user,verifyEmail?email:null,salt,Hash(password,salt),"demo-"+Guid.NewGuid());
+            accounts[user]=new(user,email,salt,Hash(password,salt),"demo-"+Guid.NewGuid());
         }
         else
         {
             var existing=accounts.Values.FirstOrDefault(a=>a.Email==email);if(existing==null)throw new ApiException(404,t("required"));
             var salt=RandomNumberGenerator.GetBytes(16);accounts[existing.Username]=existing with{Salt=salt,Digest=Hash(password,salt)};
         }
-        if(verifyEmail)codes.Remove(lookup);
+        codes.Remove(lookup);
         return new(){["ok"]=true};
     }
     static byte[] Hash(string value,byte[] salt)=>Rfc2898DeriveBytes.Pbkdf2(value,salt,150000,HashAlgorithmName.SHA256,32);

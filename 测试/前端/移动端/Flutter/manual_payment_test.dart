@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -117,12 +118,45 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets(
+    'guest support opens authentication before opening a conversation',
+    (tester) async {
+      final fixture = Fixture();
+      fixture.repository.logout();
+      await tester.pumpWidget(ShopApp(repository: fixture.repository));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('jobsim-contact-launcher')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      for (final tab in ['login', 'register', 'forgotPassword']) {
+        expect(find.byKey(ValueKey('auth-tab-$tab')), findsOneWidget);
+      }
+      expect(fixture.chat, isEmpty);
+      expect(find.byType(JobsIMChatPanel), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      fixture.repository.dispose();
+    },
+  );
+
+  testWidgets(
     'home launcher drags, opens same-page chat, and preserves home on close',
     (tester) async {
       final fixture = Fixture();
       await tester.pumpWidget(ShopApp(repository: fixture.repository));
       await tester.pumpAndSettle();
       final launcher = find.byKey(const ValueKey('jobsim-contact-launcher'));
+      final button = tester.widget<FloatingActionButton>(launcher);
+      expect(button.shape, isA<CircleBorder>());
+      expect(button.backgroundColor, const Color(0xff407fe2));
+      expect(button.foregroundColor, Colors.white);
+      expect(button.child, isA<CustomPaint>());
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(10, 10));
+      await mouse.moveTo(tester.getCenter(launcher));
+      await tester.pumpAndSettle();
+      expect(find.text('联系客服'), findsOneWidget);
+      await mouse.removePointer();
+      await tester.pumpAndSettle();
+      expect(find.text('联系客服'), findsNothing);
       final before = tester.getCenter(launcher);
       await tester.drag(launcher, const Offset(-90, -40));
       await tester.pumpAndSettle();
@@ -159,7 +193,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('jobsim-contact-launcher')));
     await tester.pumpAndSettle();
-    expect(opened?.label, '联系中间人');
+    expect(opened?.label, '联系客服');
     expect(find.byType(JobsIMChatPanel), findsNothing);
     await tester.pumpWidget(const SizedBox());
     fixture.repository.dispose();
@@ -263,7 +297,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('¥9.90'), findsWidgets);
-    final chatButton = find.widgetWithText(OutlinedButton, '联系中间人');
+    final chatButton = find.widgetWithText(OutlinedButton, '联系客服');
     await tester.ensureVisible(chatButton);
     await tester.tap(chatButton);
     await tester.pumpAndSettle();

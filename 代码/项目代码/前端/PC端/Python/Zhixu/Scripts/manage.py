@@ -62,7 +62,7 @@ def confirm(message):
 def intro(mode, confirmed=False):
     print("知序桌面端 · " + ("生成安装包" if mode == "build" else "源码运行"))
     print("影响范围：本工程内 .build-venv / .build；仅缺少依赖时联网安装，不升级系统环境。")
-    print("来源：https://pypi.org/；运行和打包依赖分别按工程锁定清单。")
+    print("按工程清单安装依赖，保留显式源。自动选源时，仅中国大陆出口会尝试清华镜像，其余情况使用 PyPI。")
     if mode == "build":
         print("会删除本应用固定 Dist 内的旧产物；成功后定位产物并启动本次软件。")
         print("输出：Dist/YYYY.MM.DD HH-mm-ss/；MacOS生成APP+DMG，Windows生成EXE目录+ZIP。")
@@ -83,6 +83,74 @@ def execute(args, **kwargs):
 
 def python_path():
     return ENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def jobs_package_source(official, mirror, sample, marker):
+    """仅读取出口地区，测公共索引后再安装一次，保持原有版本锁和校验。"""
+    import time
+
+    def fetch(url, limit):
+        try:
+            response = subprocess.run(
+                ["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                 "--connect-timeout", "2", "--max-time", "4", "--max-filesize", str(limit), url],
+                capture_output=True, timeout=6,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return b""
+        if response.returncode in (130, -2):
+            raise KeyboardInterrupt
+        return response.stdout if not response.returncode else b""
+
+    region = os.getenv("JOBS_DOWNLOAD_REGION", "").upper()
+    if not region:
+        trace = fetch("https://www.cloudflare.com/cdn-cgi/trace", 4096)
+        codes = [row[4:] for row in trace.splitlines() if row.startswith(b"loc=")]
+        region = codes[0].decode("ascii", "replace") if len(codes) == 1 else ""
+    if region != "OVERSEAS" and (len(region) != 2 or not region.isascii() or not region.isalpha() or region in ("XX", "T1")):
+        region = "unknown"
+    best, fastest = "", 0
+    for origin in ((mirror, official) if region == "CN" else (official,)):
+        start = time.monotonic()
+        payload = fetch(origin + sample, 1048576)
+        elapsed = max(time.monotonic() - start, 0.001)
+        if marker not in payload:
+            continue
+        speed = len(payload) / elapsed
+        if speed > fastest:
+            best, fastest = origin, speed
+        if speed >= 32768 or (len(payload) < 16384 and elapsed < 1):
+            break
+    display_source = best or "未取得有效样本，沿用原配置"
+    if (best.startswith(("https://", "http://")) and sys.stderr and sys.stderr.isatty()
+            and "NO_COLOR" not in os.environ and os.getenv("TERM") not in (None, "", "dumb")
+            and os.getenv("PLAIN_OUTPUT") != "1" and os.getenv("IS_SOURCETREE_RUNTIME") != "1"
+            and not any(key.upper().startswith(("SOURCETREE", "SOURCE_TREE")) for key in os.environ)):
+        display_source = f"\033[34;4m{best}\033[0m"
+    print(f"下载出口 {region} · {display_source}", file=sys.stderr)
+    return best
+
+
+def jobs_pip_args(python):
+    if any(key in os.environ for key in (
+        "PIP_CONFIG_FILE", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_NO_INDEX",
+        "PIP_PROXY", "PIP_TRUSTED_HOST", "UV_INDEX", "UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_OFFLINE",
+    )):
+        return []
+    try:
+        config = subprocess.run([str(python), "-I", "-B", "-m", "pip", "config", "list"],
+                                capture_output=True, timeout=8)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if config.returncode in (130, -2):
+        raise KeyboardInterrupt
+    if config.returncode or any(key in config.stdout.lower() for key in (
+        b"index-url", b"no-index", b"find-links", b"trusted-host", b"proxy",
+    )):
+        return []
+    index = jobs_package_source("https://pypi.org/simple", "https://pypi.tuna.tsinghua.edu.cn/simple",
+                                "/pip/", b".whl")
+    return ["--index-url", index + "/"] if index else []
 
 
 def ensure_environment(mode):
@@ -114,6 +182,7 @@ def ensure_environment(mode):
     current = python_path()
     if not current.exists():
         venv.EnvBuilder(with_pip=True, system_site_packages=True).create(ENV)
+    index_args = None
     for name, version in requested.items():
         expected = name + "==" + version
         check = [
@@ -122,8 +191,10 @@ def ensure_environment(mode):
         ]
         probe = subprocess.run([str(argument) for argument in check], capture_output=True)
         if probe.returncode:
-            confirm(f"缺少 {expected}。来源https://pypi.org/，目标工程内虚拟环境；直接回车安装，任意字符取消：")
-            execute([current, "-m", "pip", "install", "--disable-pip-version-check", expected])
+            confirm(f"缺少 {expected}。将在工程虚拟环境内补齐依赖。直接回车安装，任意字符取消：")
+            if index_args is None:
+                index_args = jobs_pip_args(current)
+            execute([current, "-m", "pip", "install", *index_args, "--disable-pip-version-check", expected])
             execute(check)
     return current
 
@@ -245,7 +316,15 @@ def main():
             def __init__(self, terminal, log):
                 self.terminal, self.log = terminal, log
             def write(self, content):
-                self.terminal.write(content)
+                display = content
+                if (self.terminal.isatty() and os.name != "nt" and os.getenv("TERM") not in ("", None, "dumb")
+                        and "NO_COLOR" not in os.environ and os.getenv("PLAIN_OUTPUT") != "1"
+                        and os.getenv("IS_SOURCETREE_RUNTIME") != "1"):
+                    def highlight(match):
+                        tone = 32 if int(match[2]) == 0 else 31
+                        return f"{match[1]}\x1b[{tone}m{match[2]}\x1b[0m"
+                    display = re.sub(r"(退出码[：: ]+)(-?\d+)", highlight, content)
+                self.terminal.write(display)
                 self.log.write(content)
             def flush(self):
                 self.terminal.flush()

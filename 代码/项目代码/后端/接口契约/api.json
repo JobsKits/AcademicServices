@@ -10,20 +10,38 @@
     "timestamps RFC3339 UTC",
     "401/403/409/422 never become demo successes",
     "network/5xx fallback to isolated local demo; unknown real writes retain original key and reconcile by reload; never replay demo writes",
-    "Success is final 2xx; redirects are not success. File size limit 8 MiB. Production supports customer registration with optional email and fixed seed admin/customer identities.",
+    "Success is final 2xx; redirects are not success. File size limit 8 MiB. Customer registration requires a verified email. Existing seed admin/customer identities remain available.",
     "Shop products and orders use current schema 2; shop writes require stable Idempotency-Key and optimistic expected_version for edits/actions.",
     "PAYMENT_MODE defaults to manual in production and joint debug, and mock in development or test. Legacy Demo forces mock. Debug uses isolated file storage, a loopback JobsIM service and synthetic payment imagery. The reserved real mode rejects pay until a verified SDK gateway is implemented.",
     "DEMO_MODE is explicit; formal /shop-config never returns demo_credentials. Demo forces mock.",
     "Order requirements remain editable by their buyer until merchant acceptance; start or direct delivery locks editing atomically.",
-    "Formal admin UI requires a valid admin login; explicit Demo auto-signs in as admin/1234. Offline data fallback never grants formal admin access."
+    "Formal admin UI requires a valid admin login; explicit Demo can auto-sign in only without deployment prefill. Offline data fallback never grants formal admin access."
   ],
+  "deployment_prefill": {
+    "method": "POST",
+    "paths": [
+      "/deployment/customer-prefill",
+      "/deployment/admin-prefill"
+    ],
+    "auth": "One-time Bearer ticket scoped to the matching HTTPS origin and role",
+    "response": {
+      "account": "customer or admin, fixed by the endpoint",
+      "password": "current test password"
+    },
+    "rules": [
+      "Enabled only in designated test deployments. A direct browser navigation receives a one-minute page ticket. A trusted launch menu may issue a five-minute ticket.",
+      "A ticket cannot switch roles or create a login session. Missing, expired, replayed or mismatched tickets return 404. Responses use no-store.",
+      "In test deployments with prefill, reserved deployment names continue to identify the original accounts after profile edits."
+    ]
+  },
   "login": {
     "method": "POST",
     "path": "/auth/login",
     "body": {
-      "account": "bound email or username",
-      "password": "configured by environment"
+      "account": "bound email or username, or the assigned JobsIM username for a temporary teacher",
+      "password": "current password. A temporary teacher must first change the initial password in JobsIM. Verification uses the bound JobsIM user ID and username."
     },
+    "temporary_teacher_errors": "403 jobsim_password_change_required: log in to JobsIM and change the initial password. 401 invalid credentials, 429 rate limit, 503 JobsIM unavailable. No local password or email reset.",
     "response": {
       "token": "opaque token",
       "user": {
@@ -432,6 +450,7 @@
       "id": "stable string",
       "category_id": "graduation|journal|editing",
       "kind": "course|service",
+      "mentoring": "boolean. Manual orders use the one-to-one workflow only when true. Both seeded *-mentoring products default to true.",
       "name": "string",
       "summary": "string",
       "description": "string",
@@ -455,6 +474,7 @@
     "product_input": {
       "category_id": "graduation",
       "kind": "course",
+      "mentoring": false,
       "name": "课程名称",
       "summary": "简介",
       "description": "详情",
@@ -476,9 +496,12 @@
     "order_shape": {
       "id": "UUID",
       "owner_id": "server authenticated user ID",
+      "owner_name": "payer account display name",
+      "can_send_teacher": "true only for the assigned coordinator after confirmed CNY 990 fen trial payment, while awaiting first assignment or the single replacement. Group matching orders by owner_id and send against a selected order ID and version.",
+      "is_new_paid": "coordinator only, true on the buyer's first paid order during the first 30 minutes after receipt. Repeat purchases do not restart the badge.",
       "product_snapshot": "immutable Product",
       "quantity": 1,
-      "amount_minor": "server Product price at purchase",
+      "amount_minor": "direct service price, 990 for mentoring until quote_course, then the agreed lesson quote",
       "currency": "CNY",
       "status": "pending_payment|pending_completion|pending_review|completed|cancelled",
       "fulfillment_status": "pending|in_progress|delivered",
@@ -496,7 +519,7 @@
       "payment_proof": "optional current JobsIM conversation_id, message_id, stage, declared_at and received_at",
       "payment_proofs": "history of individually declared manual payments; requester must be an authorized participant",
       "remarks": "order notes with author_role, text, visible and updated_at; private notes are only returned to their authors",
-      "course": "manual course stage plus teacher, schedule, trial_amount_minor=990, trial_minutes=10, followed_up_at and teacher_settled_at",
+      "course": "optional. workflow=mentoring uses mentoring_workflow. Older course contracts preserve their original terms.",
       "review": null,
       "events": [],
       "requirements": "string; buyer request, <=10000 chars",
@@ -610,10 +633,15 @@
         "path": "/shop-orders/{id}/actions",
         "auth": "action-dependent role and order owner",
         "body": {
-          "action": "pay|start|deliver|accept|review|cancel|edit|mark_paid|confirm_received|save_remark|assign_teacher|complete_trial|accept_trial|decline_trial|schedule_course|record_follow_up|record_teacher_settlement",
+          "action": "pay|start|deliver|accept|review|cancel|edit|mark_paid|confirm_received|save_remark|assign_teacher|complete_trial|send_teacher|set_trial_voice|accept_trial|decline_trial|confirm_duration|quote_course|schedule_course|record_follow_up|record_teacher_settlement",
           "expected_version": 1,
           "channel": "alipay|wechat; pay only",
-          "text": "delivery, review or own remark text",
+          "text": "delivery, review, own remark or transfer receipt reference (record_teacher_settlement)",
+          "teacher_id": "send_teacher: registered shop teacher UID",
+          "trial_minutes": "send_teacher: integer 15..1440, default 15",
+          "voice_enabled": "send_teacher: optional boolean default true. set_trial_voice: required boolean",
+          "lesson_minutes": "confirm_duration: teacher enters 1..525600 integer minutes",
+          "amount_minor": "quote_course: 1..100000000000 CNY fen. record_teacher_settlement: 1..agreed lesson fee",
           "conversation_id": "mark_paid only; order scoped JobsIM conversation ID",
           "message_id": "mark_paid only; image sent by order payer through the current order and payment stage",
           "visible": "optional save_remark boolean; defaults to true on first save",
@@ -635,16 +663,17 @@
         "response": {
           "operation": {
             "status": "succeeded",
-            "resource_type": "product|order|banner",
+            "resource_type": "product|order|banner|teacher",
             "resource_id": "UUID",
             "action": "string",
             "created_at": "RFC3339 UTC"
           },
           "order": "latest ShopOrder when resource_type=order",
+          "teacher": "latest teacher profile when resource_type=teacher",
           "product": "latest Product when resource_type=product",
           "banner": "latest Banner when resource_type=banner"
         },
-        "note": "404 is no committed receipt, not proof an in-flight request failed."
+        "note": "404 is no committed receipt, not proof an in-flight request failed. 503 teacher_delivery_pending means JobsIM delivery is awaiting retry with the original client_id. Pending teacher registration also returns 503. Retry the original registration with the same key. This query never returns credentials."
       }
     ],
     "actions": {
@@ -727,9 +756,11 @@
     "response": {
       "demo_mode": "boolean from explicit DEMO_MODE=1; default false",
       "debug_mode": "true only in the isolated joint debugging environment",
+      "registration_email_verification_required": true,
       "payment_mode": "mock forced in demo; otherwise configured mode",
       "version": "1.0.0",
       "jobsim_enabled": "boolean: host connection configured",
+      "mentoring_enabled": "true in non-isolated manual-payment mode",
       "demo_credentials": "only present in explicit demo: [{role,account,password}] with actual process credentials"
     },
     "privacy": "Cache-Control: no-store. No credentials field in formal deployment, development environment alone does not enable disclosure. Credentials are not business state or audit data."
@@ -747,27 +778,45 @@
     "auth": "public when JobsIM is configured",
     "response": "Only the fixed JobsIM Web widget path at the configured JobsIM origin."
   },
+  "mentoring_workflow": {
+    "directory": {
+      "GET /admin/teachers": "Coordinator only. {teachers:[{id,nickname,avatar_url,jobsim_number,version,temporary?,initial_password_required?}]}. Optional flags default to false. Empty avatar uses the host default. The trusted JobsIM lookup supplies the number. Wait for initial_password_required to clear before contacting or assigning a temporary teacher.",
+      "POST /admin/teachers": "Coordinator only. {id: registered customer username or UID,nickname:1..60 chars}. Returns {teacher}.",
+      "POST /admin/teachers/register": "Coordinator only, Idempotency-Key required. {nickname:1..60 chars}. Creates a temporary JobsIM account and a linked teacher. 200 {teacher,account,initial_password?}. Account is the immutable JobsIM username. Only the first response may include initial_password. Replays and operation queries cannot recover it. Use the same key and nickname on timeout.",
+      "PUT /admin/teachers/{id}": "Coordinator only. {expected_version,nickname?,avatar_url?}. Image is a local PNG/JPEG/GIF/WebP data URL up to 2 MiB, empty string resets. Returns {teacher}.",
+      "GET /teacher-orders": "Authenticated customer. Returns {teacher:null|teacher,orders:[]}. Only assigned teacher orders, omitting payment proofs, remarks and buyer contact details."
+    },
+    "assignment": "trial_payment: mark_paid + coordinator confirm_received sets trial_received_at and awaiting_assignment. send_teacher queues a JobsIM message (dispatch_pending), then records teacher_id, teacher, jobsim_number, voice_enabled, trial_minutes, sent_at, feedback_due_at and stage=trial only after the message receipt.",
+    "feedback": "Deadline = sent_at + 3 weekdays, China local time, skipping Saturday and Sunday. After the inclusive deadline an unanswered trial expires. First decline_trial opens awaiting_replacement. A different teacher can be sent once with a fresh deadline and replacements=1. Second decline_trial ends as declined. Both terminal paths complete the order and keep the 990 fen receipt.",
+    "formal": "Payer accept_trial also skips the call. awaiting_duration: only that teacher can confirm_duration. awaiting_quote: coordinator quote_course starts course_payment. A separate mark_paid and confirm_received sets course_confirmed and notifies the teacher. Coordinator start and deliver precede payer accept and review.",
+    "finance": "After delivery, record_follow_up records followed_up_at. settlement_due_at is ten weekdays after delivery. record_teacher_settlement records teacher_settled_at and coordinator-only settlement_minor and settlement_reference for a manually completed transfer."
+  },
   "jobsim_chat": {
     "method": "POST",
     "path": "/jobsim/chat",
     "auth": "Academic bearer token; authenticated actor and assigned peer derived on server",
     "body": {
-      "action": "open|messages|send_text|send_image|image",
+      "action": "inbox|open|messages|send_text|send_image|image|voice_poll|voice_offer|voice_accept|voice_answer|voice_end",
+      "teacher_id": "With order_id: current teacher and payer only. Without order_id: coordinator opens a registered teacher's support chat. Omit for ordinary support.",
+      "call_id": "JobsIM call identifier for subsequent voice signals",
+      "sdp": "voice_offer or voice_answer: audio-only session description",
       "order_id": "send for order chat; only payer can open general coordinator chat without order",
-      "conversation_id": "required for all actions except open; bound to the authorized direct chat",
+      "conversation_id": "required except inbox and open. An admin may use an authorized inbox conversation without order_id",
       "message_id": "for image",
-      "text": "for send_text",
-      "client_id": "stable UUID for send_text/send_image retries",
+      "text": "required for send_text, optional caption on the same send_image message (up to 16 KiB)",
+      "client_id": "stable UUID for send_text/send_image retries, or page UUID for voice signals",
       "filename": "optional image name for send_image",
       "content_type": "image MIME for send_image",
       "data_base64": "image bytes for send_image"
     },
     "responses": {
+      "inbox": "Admin only. {conversations:[{conversation_id,peer_id,peer_role,customer_name,last_sender,updated_at}]} in descending activity order. peer_role is teacher for a current directory entry and customer otherwise. customer_name uses the teacher nickname or the customer's display name. last_sender remains the host role, independent of peer_role. Authorization is checked again on each request.",
       "open": "{conversation_id}",
-      "messages": "{messages:[{id,own,text?,image?,createdAt?}]}",
+      "messages": "{messages:[{id,own,senderName,text?,image?,createdAt?}]}. senderName uses the shop username or 客服 for both sides. An image and its caption share one message ID.",
       "send_text": "{id}",
       "send_image": "{id}",
-      "image": "authorized image bytes"
+      "image": "authorized image bytes",
+      "voice": "Only the active paid trial with voice_enabled. The host injects the stable per-assignment scope and allotted seconds. JobsIM returns state, remaining_ms and optional id, direction, offer, answer or iceServers."
     }
   },
   "banner": {
@@ -809,7 +858,7 @@
             "Banner"
           ]
         },
-        "note": "Initial database contains three editable seed banners (stable seed-graduation/seed-journal/seed-editing IDs, version 1, empty target_url). Startup initializes only an empty banner map; existing nonempty/disabled configuration is retained. Active rows sort by sort_order then id. A configured map with all rows disabled returns success with banners: [] and the client hides the carousel. Only a completely unconfigured map uses packaged static fallback."
+        "note": "Initial database contains three editable seed banners (stable seed-graduation/seed-journal/seed-editing IDs, version 1, empty target_url). Startup retains disabled banners and explicitly cleared lists. Active rows sort by sort_order then id. A configured map with all rows disabled returns success with banners: [] and the client hides the carousel. Only a completely unconfigured map uses packaged static fallback."
       },
       {
         "method": "GET",
@@ -839,9 +888,23 @@
         "response": {
           "banner": "Banner"
         }
+      },
+      {
+        "method": "POST",
+        "path": "/admin/banners/{id}/actions",
+        "auth": "admin",
+        "body": {
+          "action": "activate|deactivate|move_up|move_down|delete",
+          "expected_version": "current banner version",
+          "neighbor_id": "required for moves",
+          "neighbor_version": "required for moves"
+        },
+        "response": {
+          "banners": ["current ordered list including inactive banners"]
+        }
       }
     ],
-    "write_rules": "Stable Idempotency-Key; version conflicts 409; mutation + audit + receipt atomically persisted. Unpublish via active=false. /shop-operations/{key} returns banner for resource_type=banner."
+    "write_rules": "Stable Idempotency-Key. Version conflicts return 409. Mutation, audit and receipt persist atomically. /shop-operations/{key} returns banner for resource_type=banner and the current list for banner_list."
   },
   "auth_config": {
     "method": "GET",
@@ -849,8 +912,22 @@
     "auth": "public",
     "response": {
       "debug_mode": "true only in the isolated joint debugging environment",
-      "registration_email_verification_required": "boolean; default true for a supplied email"
+      "registration_email_verification_required": true
     }
+  },
+  "admin_auth_settings": {
+    "methods": ["GET", "PUT"],
+    "path": "/admin/auth-settings",
+    "auth": "admin",
+    "response": {
+      "registration_email_verification_required": true,
+      "smtp_configured": "boolean",
+      "email_delivery": "smtp | demo | unavailable"
+    },
+    "rules": [
+      "Registration verification is always required, including after upgrading a store with verification disabled.",
+      "Legacy PUT requests can confirm registration_email_verification_required=true. False or a missing value returns 422."
+    ]
   },
   "email_code": {
     "method": "POST",
@@ -866,6 +943,7 @@
       "retry_after": 60
     },
     "rules": [
+      "Use an ASCII address with a dotted domain and at most 254 characters in total. The local part may contain up to 64 characters. Invalid addresses return 422 before delivery.",
       "A six-digit code is valid for 10 minutes, at most 5 failed checks, with a 60 second resend cooldown and per-IP rate limit.",
       "Only explicit Demo without SMTP returns demo_code and delivery=demo. Formal SMTP failure is 503 and never becomes a successful email send.",
       "SMTP requires STARTTLS or implicit TLS; codes and SMTP secrets are never logged."
@@ -875,8 +953,8 @@
     "method": "POST",
     "path": "/auth/register",
     "body": {
-      "email": "optional email address",
-      "code": "six digits from email when verifying the supplied address",
+      "email": "required email address",
+      "code": "required six-digit code issued for this email with purpose register",
       "username": "3–32 letters/numbers/_/-",
       "password": "4 Unicode characters minimum in debug mode, 8 otherwise; at most 512 bytes",
       "confirm_password": "must match password"
@@ -886,8 +964,8 @@
       "user": "public user"
     },
     "rules": [
-      "Omit email and code or leave both blank to register with username and password alone. The public registration_email_verification_required policy applies only to a supplied email.",
-      "When the policy is disabled, a supplied address without a code is saved as contact information. Any supplied code requires a valid email and is verified.",
+      "Missing email or an invalid, missing, expired or wrong-purpose code returns 422. No account is created.",
+      "Registration binds the verified address to the new account. Editing profile contact fields does not change that binding.",
       "Usernames and verified email identities are unique case-insensitively. A one-time code is consumed only after atomic account save.",
       "Passwords use per-account salt and PBKDF2-SHA256; user record and avatar survive file/PG store restart.",
       "After registration, use username and password to log in. A verified email also supports login and password recovery."
@@ -907,7 +985,7 @@
       "user": "public user"
     },
     "rules": [
-      "Requires reset-purpose code and existing bound email.",
+      "Requires a reset_password code for an existing bound email. Legacy username-only accounts can still sign in, but an unverified contact address cannot be used for recovery.",
       "Revokes existing sessions and blocks in-flight old-password logins after reset."
     ]
   },
@@ -919,8 +997,10 @@
     "path": "/auth/profile",
     "auth": "Bearer session",
     "body": {
-      "username": "3–32 letters/numbers/_/-",
-      "avatar": "optional PNG/JPEG/WebP data URL, max decoded 2 MiB; empty assigns a new random avatar"
+      "username": "optional, 3–32 letters/numbers/_/-",
+      "avatar": "optional PNG/JPEG/GIF/WebP base64 data URL up to 20 MiB decoded. An empty string requests a random avatar.",
+      "avatar_id": "optional admin-only ID from the signed-in administrator's avatar library. Makes that image current.",
+      "delete_avatar_id": "optional admin-only ID. Removes the selected image from this administrator's library."
     },
     "response": {
       "user": "public user"
@@ -928,7 +1008,30 @@
     "rules": [
       "Username changes apply to login immediately; reserved or occupied names cannot be taken.",
       "Uploaded avatar becomes visible immediately without moderation. Default avatar is a locally generated random PNG.",
-      "No password hashes, salts or SMTP credentials in any public user response."
+      "Send at most one of avatar, avatar_id and delete_avatar_id. Omitting all three leaves the current avatar unchanged.",
+      "Administrators can reuse a previous upload. Re-uploading the same image selects it without duplication. Deleting the current upload restores the most recent remaining image or generates a default.",
+      "Keeping a maximum of 20 uploads and 40 MiB decoded per administrator includes the current upload. New uploads over either limit fail with 422 avatar_library_full. No implicit eviction.",
+      "An unknown, deleted or other administrator's avatar ID returns 404 avatar_not_found. A customer cannot select or delete history (403). Customer uploads only replace the current image.",
+      "No avatar history, password hashes, salts or SMTP credentials in any public user response."
+    ]
+  },
+  "profile_avatars": {
+    "method": "GET",
+    "path": "/auth/profile/avatars",
+    "auth": "Bearer session of the current administrator. Anonymous requests return 401 and customers receive 403.",
+    "response": {
+      "user": "public user",
+      "avatars": [
+        {
+          "id": "opaque image ID",
+          "avatar_url": "data:image/png;base64,...",
+          "current": true
+        }
+      ]
+    },
+    "rules": [
+      "Returns only this administrator's uploads in most-recently-used order. A current upload appears first. A generated avatar is visible in user.avatar_url only. An empty library returns an empty array.",
+      "The response is not cacheable. Reload after a successful profile mutation or a stale ID."
     ]
   }
 }

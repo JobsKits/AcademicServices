@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show ImageFilter;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -13,49 +14,66 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../Data/models.dart';
 import '../Data/repository.dart' show ApiFailure, WorkspaceRepository;
 import '../Ui/app.dart' show defaultApiUrl;
+import 'columns.dart';
 import 'repository.dart';
 import 'strings.dart';
 import 'media.dart';
 import 'carousel.dart';
+import 'banner_manager.dart';
 import 'navigation.dart';
 import 'browser_link.dart';
 import 'auth.dart';
 import 'manual_order.dart';
-import 'registration_settings.dart';
+import 'settings.dart';
+import 'admin_inbox.dart';
+import 'appearance.dart';
+import 'teacher_directory.dart';
+import 'order_board.dart';
 
-int? parseShopPrice(String value) {
-  if (!RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(value)) return null;
-  final parts = value.split('.');
-  final whole = int.tryParse(parts.first);
-  if (whole == null) return null;
-  final minor =
-      whole * 100 +
-      int.parse(parts.length == 1 ? '0' : parts.last.padRight(2, '0'));
-  return minor >= 0 && minor <= 100000000000 ? minor : null;
-}
+export 'repository.dart' show parseShopPrice;
 
-ThemeData shopTheme(Brightness brightness, {bool packaged = false}) {
+ThemeData shopTheme(
+  Brightness brightness, {
+  bool packaged = false,
+  bool glass = false,
+}) {
   final dark = brightness == Brightness.dark;
-  final colors =
-      ColorScheme.fromSeed(
-        seedColor: const Color(0xff85533b),
-        brightness: brightness,
-      ).copyWith(
-        surface: Color(dark ? 0xff191612 : 0xfffbf7f0),
-        surfaceContainerLowest: Color(dark ? 0xff24201b : 0xfffffcf7),
-        surfaceContainerLow: Color(dark ? 0xff2c261f : 0xfff2ebe0),
-        surfaceContainer: Color(dark ? 0xff332b23 : 0xffebe1d3),
-        onSurface: Color(dark ? 0xfff5eadc : 0xff352a24),
-        onSurfaceVariant: Color(dark ? 0xffcdbba8 : 0xff6f5b4e),
-        primary: Color(dark ? 0xffe2b58c : 0xff865338),
-        onPrimary: Color(dark ? 0xff2d1f14 : 0xffffffff),
-        primaryContainer: Color(dark ? 0xff473527 : 0xfff0e2d0),
-        onPrimaryContainer: Color(dark ? 0xfff3e2ce : 0xff633e2b),
-        secondaryContainer: Color(dark ? 0xff312a21 : 0xffece4d8),
-        onSecondaryContainer: Color(dark ? 0xffddcbb6 : 0xff5d493b),
-        outline: Color(dark ? 0xff8b7765 : 0xff9d8875),
-        outlineVariant: Color(dark ? 0xff514438 : 0xffded3c5),
-      );
+  final colors = glass
+      ? ColorScheme.fromSeed(
+          seedColor: const Color(0xff0b7087),
+          brightness: brightness,
+        ).copyWith(
+          surface: Color(dark ? 0xff112839 : 0xfff4fbff),
+          surfaceContainerLowest: Color(dark ? 0xbc18384d : 0xc5ffffff),
+          surfaceContainerLow: Color(dark ? 0x99355a70 : 0x997dd8ea),
+          surfaceContainer: Color(dark ? 0xff214058 : 0xffd9f4fc),
+          surfaceContainerHigh: Color(dark ? 0xff285268 : 0xffc4e7ef),
+          primary: Color(dark ? 0xff82e6ef : 0xff005d78),
+          onSurface: Color(dark ? 0xfff1faff : 0xff102940),
+          onSurfaceVariant: Color(dark ? 0xffc4e6ef : 0xff36526a),
+          outlineVariant: Color(dark ? 0x7599dbec : 0xbaffffff),
+          secondaryContainer: Color(dark ? 0xbc236175 : 0xc2b5ecf6),
+          onSecondaryContainer: Color(dark ? 0xffe9ffff : 0xff023850),
+        )
+      : ColorScheme.fromSeed(
+          seedColor: const Color(0xff85533b),
+          brightness: brightness,
+        ).copyWith(
+          surface: Color(dark ? 0xff191612 : 0xfffbf7f0),
+          surfaceContainerLowest: Color(dark ? 0xff24201b : 0xfffffcf7),
+          surfaceContainerLow: Color(dark ? 0xff2c261f : 0xfff2ebe0),
+          surfaceContainer: Color(dark ? 0xff332b23 : 0xffebe1d3),
+          onSurface: Color(dark ? 0xfff5eadc : 0xff352a24),
+          onSurfaceVariant: Color(dark ? 0xffcdbba8 : 0xff6f5b4e),
+          primary: Color(dark ? 0xffe2b58c : 0xff865338),
+          onPrimary: Color(dark ? 0xff2d1f14 : 0xffffffff),
+          primaryContainer: Color(dark ? 0xff473527 : 0xfff0e2d0),
+          onPrimaryContainer: Color(dark ? 0xfff3e2ce : 0xff633e2b),
+          secondaryContainer: Color(dark ? 0xff312a21 : 0xffece4d8),
+          onSecondaryContainer: Color(dark ? 0xffddcbb6 : 0xff5d493b),
+          outline: Color(dark ? 0xff8b7765 : 0xff9d8875),
+          outlineVariant: Color(dark ? 0xff514438 : 0xffded3c5),
+        );
   final text = ThemeData(brightness: brightness).textTheme.apply(
     fontFamily: packaged ? 'packages/zhixu/NotoSansCJKsc' : 'NotoSansCJKsc',
     fontFamilyFallback: [
@@ -109,7 +127,7 @@ ThemeData shopTheme(Brightness brightness, {bool packaged = false}) {
         fontWeight: FontWeight.w600,
       ),
     ),
-    scaffoldBackgroundColor: colors.surface,
+    scaffoldBackgroundColor: glass ? Colors.transparent : colors.surface,
     appBarTheme: AppBarTheme(
       backgroundColor: colors.surfaceContainerLowest,
       foregroundColor: colors.onSurface,
@@ -145,7 +163,9 @@ ThemeData shopTheme(Brightness brightness, {bool packaged = false}) {
       ),
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: colors.surface,
+      backgroundColor: glass
+          ? colors.surface.withValues(alpha: .96)
+          : colors.surface,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       titleTextStyle: text.headlineSmall?.copyWith(
@@ -195,20 +215,22 @@ class ShopApp extends StatefulWidget {
     this.repository,
     this.initialLocation,
     this.adminPrefill,
+    this.customerPrefill,
     this.chatOpeningMode = JobsIMOpeningMode.samePage,
     this.onChatNavigate,
   });
   final bool adminMode;
   final ShopRepository? repository;
   final String? initialLocation;
-  final Future<({String account, String password})?>? adminPrefill;
+  final Future<({String account, String password})?>? adminPrefill,
+      customerPrefill;
   final JobsIMOpeningMode chatOpeningMode;
   final Future<void> Function(BuildContext, JobsIMChatTarget)? onChatNavigate;
   @override
   State<ShopApp> createState() => _ShopAppState();
 }
 
-class _ShopAppState extends State<ShopApp> {
+class _ShopAppState extends State<ShopApp> with WidgetsBindingObserver {
   late final ShopRepository repo =
       widget.repository ?? ShopRepository(baseUrl: defaultApiUrl());
   final navigation = ShopNavigation();
@@ -220,8 +242,11 @@ class _ShopAppState extends State<ShopApp> {
       language: language,
       mode: mode,
       onPreferences: _preferences,
+      followLocale: languageChoice == 'system',
+      glass: glass,
+      onAppearance: _appearance,
       navigation: navigation,
-      adminPrefill: widget.adminPrefill,
+      loginPrefill: _loginPrefill,
       chatOpeningMode: widget.chatOpeningMode,
       onChatNavigate: widget.onChatNavigate,
     ),
@@ -235,22 +260,45 @@ class _ShopAppState extends State<ShopApp> {
     ),
   );
   late final routeParser = ShopRouteParser(admin: widget.adminMode);
-  String language = 'zh';
+  String languageChoice = 'zh';
+  bool glass = false;
+  String get language => languageChoice == 'system'
+      ? systemShopLanguage(WidgetsBinding.instance.platformDispatcher.locales)
+      : languageChoice;
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    if (languageChoice == 'system') setState(() {});
+  }
+
   ThemeMode mode = ThemeMode.system;
   @override
   void initState() {
     super.initState();
-    navigation.go(ShopLocation.parse(routeProvider.value.uri));
+    WidgetsBinding.instance.addObserver(this);
+    navigation.go(
+      ShopLocation.parse(routeProvider.value.uri, admin: widget.adminMode),
+    );
     unawaited(_restore());
   }
 
+  Future<({String account, String password})?>? get _loginPrefill =>
+      widget.adminMode ? widget.adminPrefill : widget.customerPrefill;
+
   Future<void> _restore() async {
+    // 预填凭据只属于本轮服务，不能套用上次演示保存的地址或自动登录。
+    final hasPrefill = await _loginPrefill != null;
+    if (!mounted) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
       setState(() {
         final saved = prefs.getString('shop-language');
-        if (shopLanguages.containsKey(saved)) language = saved!;
+        if (shopLanguages.containsKey(saved) ||
+            (widget.adminMode && saved == 'system')) {
+          languageChoice = saved!;
+        }
+        glass = widget.adminMode && prefs.getString('shop-theme') == 'glass';
         mode = ThemeMode.values.firstWhere(
           (v) => v.name == prefs.getString('shop-theme'),
           orElse: () => ThemeMode.system,
@@ -259,7 +307,10 @@ class _ShopAppState extends State<ShopApp> {
       // Connection overrides belong to an explicitly configured Demo only.
       await repo.loadConfiguration();
       final url = prefs.getString('shop-api');
-      if (widget.repository == null && repo.demoMode && url != null) {
+      if (!hasPrefill &&
+          widget.repository == null &&
+          repo.demoMode &&
+          url != null) {
         final endpoint = WorkspaceRepository.migrateStoredUrl(url);
         if (endpoint != null) {
           repo.configure(endpoint, prefs.getInt('shop-timeout') ?? 2200);
@@ -270,24 +321,31 @@ class _ShopAppState extends State<ShopApp> {
     try {
       await repo.refresh();
       // Preference restoration can supersede the workspace's first config request.
-      if (widget.adminMode && !repo.admin) await repo.bootstrapAdmin();
+      if (!hasPrefill && widget.adminMode && !repo.admin) {
+        await repo.bootstrapAdmin();
+      }
     } catch (_) {}
   }
 
-  Future<void> _preferences(String lang, ThemeMode theme) async {
+  Future<void> _preferences(String lang, ThemeMode theme) =>
+      _appearance(lang, theme.name);
+
+  Future<void> _appearance(String lang, String theme) async {
     setState(() {
-      language = lang;
-      mode = theme;
+      languageChoice = lang;
+      glass = theme == 'glass';
+      mode = glass ? ThemeMode.system : ThemeMode.values.byName(theme);
     });
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('shop-language', lang);
-      await prefs.setString('shop-theme', theme.name);
+      await prefs.setString('shop-theme', theme);
     } catch (_) {}
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     router.dispose();
     routeProvider.dispose();
     navigation.dispose();
@@ -299,9 +357,56 @@ class _ShopAppState extends State<ShopApp> {
   Widget build(BuildContext context) => MaterialApp.router(
     title: shopText(language, widget.adminMode ? 'admin' : 'shop'),
     debugShowCheckedModeBanner: false,
-    theme: shopTheme(Brightness.light, packaged: widget.adminMode),
-    darkTheme: shopTheme(Brightness.dark, packaged: widget.adminMode),
+    theme: shopTheme(
+      Brightness.light,
+      packaged: widget.adminMode,
+      glass: glass,
+    ),
+    darkTheme: shopTheme(
+      Brightness.dark,
+      packaged: widget.adminMode,
+      glass: glass,
+    ),
     themeMode: mode,
+    builder: (context, child) {
+      final dark = Theme.of(context).brightness == Brightness.dark;
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: !glass
+              ? null
+              : LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: dark
+                      ? const [
+                          Color(0xff11293f),
+                          Color(0xff104b5e),
+                          Color(0xff242243),
+                        ]
+                      : const [
+                          Color(0xffd6f8f5),
+                          Color(0xffc2e6ff),
+                          Color(0xffeae1ff),
+                        ],
+                ),
+        ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: !glass
+                ? null
+                : RadialGradient(
+                    center: const Alignment(.72, -.82),
+                    radius: .84,
+                    colors: [
+                      Color(dark ? 0x623cc8c0 : 0xafffffff),
+                      Color(dark ? 0x003cc8c0 : 0x00ffffff),
+                    ],
+                  ),
+          ),
+          child: child,
+        ),
+      );
+    },
     routerDelegate: router,
     routeInformationProvider: routeProvider,
     routeInformationParser: routeParser,
@@ -316,17 +421,22 @@ class ShopWorkspace extends StatefulWidget {
     required this.language,
     required this.mode,
     required this.onPreferences,
+    this.glass = false,
+    this.followLocale = false,
+    this.onAppearance,
     required this.navigation,
-    this.adminPrefill,
+    this.loginPrefill,
     this.chatOpeningMode = JobsIMOpeningMode.samePage,
     this.onChatNavigate,
   });
   final ShopRepository repo;
   final ShopNavigation navigation;
   final bool adminMode;
-  final Future<({String account, String password})?>? adminPrefill;
+  final Future<({String account, String password})?>? loginPrefill;
   final String language;
   final ThemeMode mode;
+  final bool glass, followLocale;
+  final void Function(String, String)? onAppearance;
   final Future<void> Function(String, ThemeMode) onPreferences;
   final JobsIMOpeningMode chatOpeningMode;
   final Future<void> Function(BuildContext, JobsIMChatTarget)? onChatNavigate;
@@ -366,6 +476,9 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
 
   ShopLocation get location => widget.navigation.location;
   int get page => location.page;
+  // 保持已发布的深链编号，旧轮播地址归入设置。
+  static const _adminPages = [0, 1, 5, 3, 4];
+  int get _adminDestination => page == 2 ? 4 : page;
   String get category => location.category;
   String get filter => location.status;
   String? get productId => location.productId;
@@ -380,9 +493,11 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
   String? operationError;
   final _chatController = JobsIMHostController();
   late int _chatSession;
+  late final String _deploymentApi;
   late String _chatLocation;
   bool _openingOrderChat = false;
-  String get _chatScope => '$page:${location.orderId}:${location.productId}';
+  String get _chatScope =>
+      '$page:$filter:${location.orderId}:${location.productId}';
   bool get _manualPayment => repo.shopConfig['payment_mode'] == 'manual';
   bool get _showCoordinatorEntry =>
       !widget.adminMode &&
@@ -450,6 +565,12 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
 
     final label = target.productId != null || target.orderId != null
         ? t('details')
+        : target.page == 3
+        ? t('messages')
+        : target.page == 4
+        ? t('settings')
+        : target.page == 5
+        ? t('teachers')
         : target.page == 1
         ? t(widget.adminMode ? 'orders' : 'myOrders')
         : target.page == 2
@@ -473,6 +594,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
   @override
   void initState() {
     super.initState();
+    _deploymentApi = repo.baseUrl;
     _chatSession = repo.chatSession;
     _chatLocation = _chatScope;
     repo.addListener(_changed);
@@ -480,7 +602,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     savedOrderFilter = filter;
     widget.navigation.addListener(_routeChanged);
     if (widget.adminMode) unawaited(_enterAdmin());
-    if (widget.adminMode && widget.adminPrefill != null) {
+    if (widget.adminMode && widget.loginPrefill != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_prefillAdminLogin());
       });
@@ -507,6 +629,10 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
   }
 
   Future<void> _enterAdmin() async {
+    if (widget.loginPrefill != null && await widget.loginPrefill != null) {
+      return;
+    }
+    if (!mounted) return;
     if (adminChecking || repo.admin) return;
     setState(() => adminChecking = true);
     try {
@@ -646,6 +772,9 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     }
     return JobsIMChatTarget(
       label: t('contactCoordinator'),
+      selfName: repo.user?['role'] == 'customer'
+          ? displayName
+          : t('supportAgent'),
       transport: transport,
       pickImage: _pickChatImage,
       text: _chatText,
@@ -684,7 +813,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (context) => Scaffold(
-          appBar: AppBar(title: Text(t('contactCoordinator'))),
+          appBar: AppBar(title: Text(target.label)),
           body: SafeArea(
             child: ListenableBuilder(
               listenable: repo,
@@ -698,11 +827,44 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     );
   }
 
-  Future<void> _openOrderChat(Json order) async {
+  Future<void> _teacherChat(Json teacher, Json? order) async {
+    if (_openingOrderChat) return;
+    final session = repo.chatSession;
+    final scope = _chatScope;
+    _openingOrderChat = true;
+    try {
+      final peer = '${teacher['nickname']}';
+      final transport = await repo.openChat(
+        orderId: order?['id'],
+        teacherId: teacher['id'],
+        peerName: peer,
+      );
+      if (!mounted || session != repo.chatSession || scope != _chatScope) {
+        return;
+      }
+      await _chatController.open(
+        JobsIMChatTarget(
+          label: peer,
+          selfName: repo.admin ? t('supportAgent') : displayName,
+          transport: transport,
+          pickImage: _pickChatImage,
+          text: _chatText,
+        ),
+        mode: widget.chatOpeningMode,
+        onNavigate: _navigateChat,
+      );
+    } catch (_) {
+      _tell(ApiFailure('chatUnavailable'));
+    } finally {
+      _openingOrderChat = false;
+    }
+  }
+
+  Future<void> _openOrderChat([Json? order]) async {
     if (_openingOrderChat) return;
     _openingOrderChat = true;
     try {
-      final target = await _chatTarget('${order['id']}');
+      final target = await _chatTarget(order?['id']);
       if (mounted && target != null) {
         await _chatController.open(
           target,
@@ -734,10 +896,45 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     anchorPoint: Offset.zero,
     child: LayoutBuilder(
       builder: (context, c) {
-        final webWide = kIsWeb && c.maxWidth >= 1100;
+        final webWide = widget.adminMode
+            ? c.maxWidth >= 900
+            : kIsWeb && c.maxWidth >= 1100;
+        final compact = widget.adminMode && c.maxWidth < 560;
+        final menuLanguage = widget.followLocale ? 'system' : widget.language;
+        final menuTheme = widget.glass ? 'glass' : widget.mode.name;
         return Scaffold(
           appBar: AppBar(
             toolbarHeight: webWide ? 80 : 64,
+            flexibleSpace: widget.glass
+                ? ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [
+                              Theme.of(context).colorScheme.primaryContainer
+                                  .withValues(alpha: 0.7),
+                              Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerLowest
+                                  .withValues(alpha: 0.4),
+                              Theme.of(context).colorScheme.tertiaryContainer
+                                  .withValues(alpha: 0.65),
+                            ],
+                          ),
+                          border: Border(
+                            bottom: BorderSide(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .outlineVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : null,
             title: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -805,33 +1002,46 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                     ),
                   ),
               ],
-              if (repo.user == null || widget.adminMode)
+              if (widget.adminMode) ...[
+                ShopAppearanceMenu(
+                  t: t,
+                  value: menuLanguage,
+                  language: true,
+                  onSelected: (lang) =>
+                      widget.onAppearance?.call(lang, menuTheme),
+                ),
+                ShopAppearanceMenu(
+                  t: t,
+                  value: menuTheme,
+                  onSelected: (theme) =>
+                      widget.onAppearance?.call(menuLanguage, theme),
+                ),
+              ],
+              if (repo.user == null || (widget.adminMode && _adminDestination != 4))
                 IconButton(
                   onPressed: () => _settings(),
                   tooltip: t('settings'),
                   icon: const Icon(Icons.settings_outlined),
                 ),
-              if (repo.user != null && (!webWide || widget.adminMode))
-                TextButton(
-                  onPressed: widget.adminMode
-                      ? null
-                      : () => _selectDestination(2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _avatar(26),
-                      const SizedBox(width: 8),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 110),
-                        child: Text(
-                          displayName,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
+              if (widget.adminMode && repo.user != null)
+                _accountMenu(compact)
+              else if (repo.user != null && !webWide)
+                TextButton.icon(
+                  onPressed: () => _selectDestination(2),
+                  icon: _avatar(26),
+                  label: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 110),
+                    child: Text(displayName, overflow: TextOverflow.ellipsis),
                   ),
                 ),
-              if (repo.user == null)
+              if (repo.user == null && compact)
+                IconButton(
+                  key: const ValueKey('shop-login-entry'),
+                  onPressed: _login,
+                  tooltip: t('loginRegister'),
+                  icon: const Icon(Icons.login),
+                )
+              else if (repo.user == null)
                 FilledButton(
                   key: const ValueKey('shop-login-entry'),
                   onPressed: () => _login(),
@@ -843,22 +1053,25 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
           body: SafeArea(
             child: Column(
               children: [
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 10,
-                  ),
-                  color: Theme.of(context).colorScheme.secondaryContainer,
-                  child: Text(
-                    repo.demo
-                        ? t('offline')
-                        : '${repo.shopConfig['demo_mode'] == true ? 'Demo · ' : ''}${t('online')}',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSecondaryContainer,
+                if (!widget.adminMode || repo.demo)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 10,
+                    ),
+                    color: Theme.of(context).colorScheme.secondaryContainer,
+                    child: Text(
+                      repo.demo
+                          ? t('offline')
+                          : '${repo.shopConfig['demo_mode'] == true ? 'Demo · ' : ''}${t('online')}',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .onSecondaryContainer,
+                      ),
                     ),
                   ),
-                ),
                 if (busy) const LinearProgressIndicator(minHeight: 2),
                 if (operationError != null || repo.refreshError != null)
                   Padding(
@@ -883,17 +1096,13 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                         OutlinedButton(
                           onPressed: busy
                               ? null
-                              : () => _run(() async {
-                                  await repo.reconcilePending();
-                                }),
+                              : () => _resolvePending(retry: false),
                           child: Text(t('reconcile')),
                         ),
                         OutlinedButton(
                           onPressed: busy
                               ? null
-                              : () => _run(() async {
-                                  await repo.retryPending();
-                                }),
+                              : () => _resolvePending(retry: true),
                           child: Text(t('retry')),
                         ),
                       ],
@@ -909,7 +1118,9 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                           child: Align(
                             alignment: Alignment.topCenter,
                             child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 1200),
+                              constraints: widget.adminMode && repo.admin
+                                  ? const BoxConstraints.expand()
+                                  : const BoxConstraints(maxWidth: 1200),
                               child: widget.adminMode && !repo.admin
                                   ? _adminGate()
                                   : page == 0
@@ -917,7 +1128,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                                   : page == 1
                                   ? _orders()
                                   : widget.adminMode
-                                  ? _banners()
+                                  ? _adminSection()
                                   : repo.user == null
                                   ? _privateGate()
                                   : _profile(),
@@ -934,8 +1145,15 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
           bottomNavigationBar: webWide || (widget.adminMode && !repo.admin)
               ? null
               : NavigationBar(
-                  selectedIndex: page,
-                  onDestinationSelected: _selectDestination,
+                  labelBehavior: widget.adminMode
+                      ? NavigationDestinationLabelBehavior.onlyShowSelected
+                      : null,
+                  selectedIndex: widget.adminMode
+                      ? _adminPages.indexOf(_adminDestination)
+                      : page,
+                  onDestinationSelected: (index) => _selectDestination(
+                    widget.adminMode ? _adminPages[index] : index,
+                  ),
                   destinations: [
                     NavigationDestination(
                       icon: const Icon(Icons.storefront_outlined),
@@ -947,13 +1165,23 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                       selectedIcon: const Icon(Icons.receipt_long),
                       label: t(widget.adminMode ? 'orders' : 'myOrders'),
                     ),
-                    if (widget.adminMode)
+                    if (widget.adminMode) ...[
                       NavigationDestination(
-                        icon: const Icon(Icons.view_carousel_outlined),
-                        selectedIcon: const Icon(Icons.view_carousel),
-                        label: t('banners'),
-                      )
-                    else
+                        icon: const Icon(Icons.contacts_outlined),
+                        selectedIcon: const Icon(Icons.contacts),
+                        label: t('teachers'),
+                      ),
+                      NavigationDestination(
+                        icon: const Icon(Icons.forum_outlined),
+                        selectedIcon: const Icon(Icons.forum),
+                        label: t('messages'),
+                      ),
+                      NavigationDestination(
+                        icon: const Icon(Icons.settings_outlined),
+                        selectedIcon: const Icon(Icons.settings),
+                        label: t('settings'),
+                      ),
+                    ] else
                       NavigationDestination(
                         icon: _avatar(26),
                         selectedIcon: _avatar(28),
@@ -965,6 +1193,56 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
       },
     ),
   );
+  Widget _accountMenu(bool compact) => PopupMenuButton<String>(
+    key: const ValueKey('admin-account-menu'),
+    tooltip: displayName,
+    position: PopupMenuPosition.under,
+    onSelected: (action) {
+      repo.logout();
+      _selectDestination(0);
+      if (action == 'switchAccount') unawaited(_login());
+    },
+    itemBuilder: (context) => [
+      if (compact) PopupMenuItem(enabled: false, child: Text(displayName)),
+      for (final item in [
+        ('switchAccount', Icons.switch_account_outlined),
+        ('logout', Icons.logout),
+      ])
+        PopupMenuItem(
+          value: item.$1,
+          child: Row(
+            children: [
+              Icon(item.$2, size: 20),
+              const SizedBox(width: 12),
+              Flexible(child: Text(t(item.$1))),
+            ],
+          ),
+        ),
+    ],
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _avatar(28),
+          if (!compact) ...[
+            const SizedBox(width: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 126),
+              child: Text(
+                displayName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            const Icon(Icons.expand_more, size: 18),
+          ],
+        ],
+      ),
+    ),
+  );
+
   Widget _adminGate() => Center(
     child: Padding(
       padding: const EdgeInsets.all(32),
@@ -989,8 +1267,26 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
       child: Text(t('loginRegister')),
     ),
   );
+  Widget _adminSection() => switch (page) {
+    3 => AdminInbox(
+      key: ValueKey(repo.chatSession),
+      repo: repo,
+      language: widget.language,
+      text: _chatText,
+      pickImage: _pickChatImage,
+    ),
+    2 || 4 => _settingsContent(),
+    5 => TeacherDirectory(
+      key: ValueKey(repo.chatSession),
+      repo: repo,
+      t: t,
+      chat: _teacherChat,
+    ),
+    _ => _catalogue(),
+  };
+
   Widget _merchantNavigation() => Container(
-    width: 224,
+    width: (MediaQuery.sizeOf(context).width * .145).clamp(232, 280),
     decoration: BoxDecoration(
       border: Border(
         right: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
@@ -1000,19 +1296,23 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
       padding: const EdgeInsets.all(16),
       children: [
         const SizedBox(height: 12),
-        Text(t('merchant'), style: Theme.of(context).textTheme.titleMedium),
+        Text(t('merchant'), style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 20),
         for (final entry in [
           (0, 'products', Icons.inventory_2_outlined),
           (1, 'orders', Icons.receipt_long_outlined),
-          (2, 'banners', Icons.view_carousel_outlined),
+          (5, 'teachers', Icons.contacts_outlined),
+          (3, 'messages', Icons.forum_outlined),
+          (4, 'settings', Icons.settings_outlined),
         ])
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: _routeLink(
               ShopLocation(page: entry.$1),
               (go) => ListTile(
-                selected: page == entry.$1,
+                selected: _adminDestination == entry.$1,
+                minTileHeight: 56,
+                titleTextStyle: Theme.of(context).textTheme.titleLarge,
                 selectedTileColor: Theme.of(context)
                     .colorScheme
                     .secondaryContainer,
@@ -1091,6 +1391,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     ),
     child: ShopMedia(
       path: '${p['image'] ?? ''}',
+      category: p['category_id'] as String?,
       baseUrl: repo.baseUrl,
       packaged: widget.adminMode,
       brandSize: height < 120 ? 48 : 76,
@@ -1154,11 +1455,35 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                     baseUrl: repo.baseUrl,
                     onOpen: _openLink,
                   ),
-                const SizedBox(height: 24),
-                Text(
-                  t(widget.adminMode ? 'products' : 'hero'),
-                  style: Theme.of(context).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
+                if (!widget.adminMode) const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        t(widget.adminMode ? 'products' : 'hero'),
+                        style: Theme.of(context).textTheme.headlineSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    if (widget.adminMode)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.sizeOf(context).width < 550
+                              ? 178
+                              : 360,
+                        ),
+                        child: FilledButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  if (!repo.admin) await _login();
+                                  if (repo.admin) await _edit();
+                                },
+                          icon: const Icon(Icons.add),
+                          label: Text(t('newProduct')),
+                        ),
+                      ),
+                  ],
                 ),
                 if (!widget.adminMode) ...[
                   const SizedBox(height: 8),
@@ -1169,20 +1494,6 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                     ),
                   ),
                 ],
-                if (widget.adminMode)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: FilledButton.icon(
-                      onPressed: busy
-                          ? null
-                          : () async {
-                              if (!repo.admin) await _login();
-                              if (repo.admin) await _edit();
-                            },
-                      icon: const Icon(Icons.add),
-                      label: Text(t('newProduct')),
-                    ),
-                  ),
               ],
             ),
           ),
@@ -1193,12 +1504,35 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
             TabBar(
               controller: categoryTabs,
               isScrollable: true,
+              labelStyle: TextStyle(
+                fontSize: MediaQuery.sizeOf(context).width >= 900 ? 20 : 17,
+                fontWeight: FontWeight.w700,
+              ),
+              unselectedLabelStyle: TextStyle(
+                fontSize: MediaQuery.sizeOf(context).width >= 900 ? 19 : 16,
+                fontWeight: FontWeight.w500,
+              ),
+              labelPadding: EdgeInsets.symmetric(
+                horizontal: MediaQuery.sizeOf(context).width >= 900 ? 32 : 12,
+              ),
               tabAlignment: TabAlignment.center,
               onTap: (i) =>
                   _navigate(ShopLocation(category: shopCategories[i])),
               tabs: [
                 for (final key in ['graduation', 'journal', 'editing'])
-                  Tab(text: t(key)),
+                  if (widget.adminMode)
+                    Tab(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _categoryThumbnail(key),
+                          const SizedBox(width: 8),
+                          Text(t(key)),
+                        ],
+                      ),
+                    )
+                  else
+                    Tab(text: t(key)),
               ],
             ),
           ),
@@ -1216,6 +1550,31 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
           for (final key in ['graduation', 'journal', 'editing'])
             _categoryList(key),
         ],
+      ),
+    );
+  }
+
+  Widget _categoryThumbnail(String key) {
+    final cover = repo.products
+        .where((item) => item['category_id'] == key)
+        .map((item) => '${item['image'] ?? ''}'.trim())
+        .where((path) => path.isNotEmpty)
+        .firstOrNull;
+    return ExcludeSemantics(
+      child: SizedBox.square(
+        key: ValueKey('category-icon-$key'),
+        dimension: 28,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: ShopMedia(
+            path: cover ?? '',
+            category: key,
+            baseUrl: repo.baseUrl,
+            packaged: true,
+            brandSize: 30,
+            cacheWidth: 84,
+          ),
+        ),
       ),
     );
   }
@@ -1281,7 +1640,9 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
         ),
         const SizedBox(height: 16),
         Text(
-          money(p['price_minor']),
+          p['mentoring'] == true && _manualPayment
+              ? "${t('trial_payment')} · ${money(990)}"
+              : money(p['price_minor']),
           style: theme.textTheme.titleLarge?.copyWith(
             color: colors.primary,
             fontWeight: FontWeight.w700,
@@ -1366,7 +1727,9 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
               Text('${p['summary'] ?? ''}'),
               const SizedBox(height: 16),
               Text(
-                money(p['price_minor']),
+                p['mentoring'] == true && _manualPayment
+                    ? "${t('trial_payment')} · ${money(990)}"
+                    : money(p['price_minor']),
                 style: Theme.of(context).textTheme.headlineMedium
                     ?.copyWith(color: Theme.of(context).colorScheme.primary),
               ),
@@ -1397,6 +1760,13 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
         },
       ),
       Text('${p['description'] ?? ''}'),
+      if (objects(p['sections']).isNotEmpty) ...[
+        const SizedBox(height: 28),
+        Text(
+          t('serviceGuide'),
+          style: Theme.of(context).textTheme.headlineSmall,
+        ),
+      ],
       for (final section in objects(p['sections']))
         Container(
           margin: const EdgeInsets.only(top: 28),
@@ -1446,7 +1816,19 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                   if (!mounted || fields == null || result == null) return;
                   final order = object(result!['order']);
                   _navigate(ShopLocation(page: 1, orderId: order['id']));
-                  await _checkout(order);
+                  if (order['payment_status'] is String) {
+                    if (canPayManually(order)) {
+                      await showShopPaymentQr(
+                        context: context,
+                        order: order,
+                        repo: repo,
+                        t: t,
+                        openChat: () => _openOrderChat(order),
+                      );
+                    }
+                  } else if (!_manualPayment) {
+                    await _checkout(order);
+                  }
                 },
           child: Text(t(p['in_stock'] == true ? 'buy' : 'outOfStock')),
         );
@@ -1555,62 +1937,15 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
         child: FilledButton(onPressed: _login, child: Text(t('signInFirst'))),
       );
     }
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 16,
-          runSpacing: 16,
-          children: [
-            Text(
-              t('banners'),
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-            FilledButton.icon(
-              onPressed: busy ? null : () => _editBanner(),
-              icon: const Icon(Icons.add_photo_alternate_outlined),
-              label: Text(t('newBanner')),
-            ),
-          ],
-        ),
-        const SizedBox(height: 20),
-        if (repo.banners.isEmpty) _empty('emptyBanners'),
-        for (final banner in repo.banners)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _image(banner, height: 140),
-                    const SizedBox(height: 12),
-                    Text(
-                      banner['title_key'] is String
-                          ? t(banner['title_key'])
-                          : '${banner['title']}',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    Text(
-                      '${t('sortOrder')}: ${banner['sort_order']} · ${t(banner['active'] == true ? 'active' : 'inactive')}',
-                    ),
-                    if ('${banner['target_url'] ?? ''}'.isNotEmpty)
-                      Text('${banner['target_url']}'),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: busy ? null : () => _editBanner(banner),
-                      icon: const Icon(Icons.edit_outlined),
-                      label: Text(t('editBanner')),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-      ],
+    return ShopBannerManager(
+      embedded: true,
+      repo: repo,
+      language: widget.language,
+      busy: busy || repo.pending != null,
+      onEdit: _editBanner,
+      onAction: (row, action, neighbor) => _run(() async {
+        await repo.actBanner(row, action, neighbor: neighbor);
+      }),
     );
   }
 
@@ -1621,17 +1956,22 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
             : '${original?['title'] ?? ''}',
         image = '${original?['image'] ?? ''}',
         target = '${original?['target_url'] ?? ''}',
-        sort = '${original?['sort_order'] ?? repo.banners.length}',
+        sort = '${original?['sort_order'] ?? repo.nextBannerOrder}',
         active = original?['active'] ?? true,
         sending = false;
     await showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialog) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            vertical: 24,
+            horizontal: 16,
+          ),
           title: Text(t(original == null ? 'newBanner' : 'editBanner')),
           content: SizedBox(
-            width: 620,
+            width: 980,
             child: SingleChildScrollView(
+              padding: const EdgeInsets.only(top: 10),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1644,87 +1984,105 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                       },
                       child: Text(t('login')),
                     ),
-                  _image({'image': image}, height: 140),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    initialValue: title,
-                    decoration: InputDecoration(labelText: t('bannerTitle')),
-                    onChanged: (v) => title = v,
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    key: ValueKey(
-                      image.startsWith('data:') ? 'embedded' : 'url',
+                  ShopColumns(
+                    first: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _image({'image': image}, height: 140),
+                        const SizedBox(height: 16),
+                        TextFormField(
+                          initialValue: title,
+                          decoration: InputDecoration(
+                            labelText: t('bannerTitle'),
+                          ),
+                          onChanged: (v) => title = v,
+                        ),
+                        const SizedBox(height: 16),
+                        TextFormField(
+                          key: ValueKey(
+                            image.startsWith('data:') ? 'embedded' : 'url',
+                          ),
+                          initialValue: image.startsWith('data:') ? '' : image,
+                          decoration: InputDecoration(labelText: t('image')),
+                          onChanged: (v) => image = v,
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: sending
+                              ? null
+                              : () async {
+                                  try {
+                                    final file = await FilePicker.pickFile(
+                                      type: FileType.custom,
+                                      allowedExtensions: [
+                                        'png',
+                                        'jpg',
+                                        'jpeg',
+                                        'webp',
+                                      ],
+                                    );
+                                    if (file == null) return;
+                                    final bytes = await file.readAsBytes();
+                                    final extension = (file.extension ?? '')
+                                        .toLowerCase();
+                                    if (bytes.isEmpty ||
+                                        bytes.length > 2 * 1024 * 1024 ||
+                                        ![
+                                          'png',
+                                          'jpg',
+                                          'jpeg',
+                                          'webp',
+                                        ].contains(extension)) {
+                                      setDialog(() => error = t('imageLimit'));
+                                      return;
+                                    }
+                                    if (context.mounted) {
+                                      setDialog(
+                                        () => image =
+                                            'data:image/${extension == 'jpg' ? 'jpeg' : extension};base64,${base64Encode(bytes)}',
+                                      );
+                                    }
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      setDialog(() => error = t(e.toString()));
+                                    }
+                                  }
+                                },
+                          icon: const Icon(Icons.upload_outlined),
+                          label: Text(t('uploadImage')),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                     ),
-                    initialValue: image.startsWith('data:') ? '' : image,
-                    decoration: InputDecoration(labelText: t('image')),
-                    onChanged: (v) => image = v,
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: sending
-                        ? null
-                        : () async {
-                            try {
-                              final file = await FilePicker.pickFile(
-                                type: FileType.custom,
-                                allowedExtensions: [
-                                  'png',
-                                  'jpg',
-                                  'jpeg',
-                                  'webp',
-                                ],
-                              );
-                              if (file == null) return;
-                              final bytes = await file.readAsBytes();
-                              final extension = (file.extension ?? '')
-                                  .toLowerCase();
-                              if (bytes.isEmpty ||
-                                  bytes.length > 2 * 1024 * 1024 ||
-                                  ![
-                                    'png',
-                                    'jpg',
-                                    'jpeg',
-                                    'webp',
-                                  ].contains(extension)) {
-                                setDialog(() => error = t('imageLimit'));
-                                return;
-                              }
-                              if (context.mounted) {
-                                setDialog(
-                                  () => image =
-                                      'data:image/${extension == 'jpg' ? 'jpeg' : extension};base64,${base64Encode(bytes)}',
-                                );
-                              }
-                            } catch (e) {
-                              if (context.mounted) {
-                                setDialog(() => error = t(e.toString()));
-                              }
-                            }
-                          },
-                    icon: const Icon(Icons.upload_outlined),
-                    label: Text(t('uploadImage')),
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    initialValue: target,
-                    decoration: InputDecoration(labelText: t('targetUrl')),
-                    onChanged: (v) => target = v,
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    initialValue: sort,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      signed: true,
+                    second: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextFormField(
+                          initialValue: target,
+                          decoration: InputDecoration(
+                            labelText: t('targetUrl'),
+                          ),
+                          onChanged: (v) => target = v,
+                        ),
+                        const SizedBox(height: 16),
+                        TextFormField(
+                          initialValue: sort,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            signed: true,
+                          ),
+                          decoration: InputDecoration(
+                            labelText: t('sortOrder'),
+                          ),
+                          onChanged: (v) => sort = v,
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(t('active')),
+                          value: active,
+                          onChanged: (v) => setDialog(() => active = v),
+                        ),
+                      ],
                     ),
-                    decoration: InputDecoration(labelText: t('sortOrder')),
-                    onChanged: (v) => sort = v,
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(t('active')),
-                    value: active,
-                    onChanged: (v) => setDialog(() => active = v),
                   ),
                 ],
               ),
@@ -1797,14 +2155,32 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
       for (final key in ['requirements', 'contact', 'delivery_requirements'])
         key: '${order?[key] ?? ''}',
     };
+    Widget field(String key) => Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: TextFormField(
+        initialValue: fields[key],
+        decoration: InputDecoration(
+          labelText: t(
+            key == 'delivery_requirements' ? 'deliveryRequirements' : key,
+          ),
+        ),
+        minLines: key == 'contact' ? 1 : 3,
+        maxLines: key == 'contact' ? 2 : 7,
+        onChanged: (v) => fields[key] = v,
+      ),
+    );
     return showDialog<Json>(
       context: context,
       barrierDismissible: false,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialog) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            vertical: 24,
+            horizontal: 16,
+          ),
           title: Text(t(order == null ? 'requirements' : 'editRequirements')),
           content: SizedBox(
-            width: 560,
+            width: 900,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1812,23 +2188,15 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                   if (error != null) _error(error!),
                   Text(t('beforeAccepted')),
                   const SizedBox(height: 18),
-                  for (final key in fields.keys)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: TextFormField(
-                        initialValue: fields[key],
-                        decoration: InputDecoration(
-                          labelText: t(
-                            key == 'delivery_requirements'
-                                ? 'deliveryRequirements'
-                                : key,
-                          ),
-                        ),
-                        minLines: key == 'contact' ? 1 : 3,
-                        maxLines: key == 'contact' ? 2 : 7,
-                        onChanged: (v) => fields[key] = v,
-                      ),
+                  ShopColumns(
+                    first: field('requirements'),
+                    second: Column(
+                      children: [
+                        field('contact'),
+                        field('delivery_requirements'),
+                      ],
                     ),
+                  ),
                 ],
               ),
             ),
@@ -1866,6 +2234,78 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     );
   }
 
+  Widget _statusFilters() => LayoutBuilder(
+    builder: (context, constraints) {
+      final width = constraints.maxWidth;
+      final available = width / MediaQuery.textScalerOf(context).scale(1);
+      final count = available >= 720
+          ? 6
+          : available >= 340
+          ? 3
+          : available >= 220
+          ? 2
+          : 1;
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final key in [
+            'all',
+            'pending_payment',
+            'pending_completion',
+            'pending_review',
+            'completed',
+            'cancelled',
+          ])
+            SizedBox(
+              key: ValueKey('order-filter-$key'),
+              width: (width - (count - 1) * 8) / count,
+              child: ChoiceChip(
+                showCheckmark: false,
+                selected: filter == key,
+                selectedColor: Theme.of(context).colorScheme.primary,
+                label: Center(
+                  child: Text(
+                    t(key),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: filter == key
+                          ? Theme.of(context).colorScheme.onPrimary
+                          : Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+                onSelected: (_) =>
+                    _navigate(ShopLocation(page: 1, status: key)),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+
+  Future<void> _resolvePending({required bool retry}) async {
+    final session = repo.chatSession;
+    final registration = repo.pending?.path == '/admin/teachers/register';
+    Json? result;
+    await _run(() async {
+      result = await (retry ? repo.retryPending() : repo.reconcilePending());
+    });
+    if (registration &&
+        mounted &&
+        session == repo.chatSession &&
+        result != null) {
+      await showTeacherCredentials(context, repo, t, result!);
+    }
+  }
+
+  Widget _orderDetails(Json order) => _routeLink(
+    ShopLocation(page: 1, orderId: order['id'], status: filter),
+    (go) => TextButton(onPressed: go, child: Text(t('details'))),
+  );
+
   Widget _orders() {
     if (repo.user == null) {
       return Center(
@@ -1875,64 +2315,112 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
         ),
       );
     }
-    final list = repo.orders
+    if (widget.adminMode && location.orderId == null) {
+      return AdminOrderBoard(
+        key: ValueKey(repo.chatSession),
+        repo: repo,
+        t: t,
+        filter: filter,
+        onFilter: (key) => _navigate(ShopLocation(page: 1, status: key)),
+        details: (order) => _order(order, inline: true),
+        sellerState: _sellerState,
+        statusFilters: _statusFilters(),
+        empty: _empty('emptyOrders'),
+      );
+    }
+    final teaching = !widget.adminMode && filter == 'teaching';
+    final list = (teaching ? repo.teachingOrders : repo.orders)
         .where(
           (o) => location.orderId != null
               ? o['id'] == location.orderId
-              : filter == 'all' || o['status'] == filter,
+              : teaching || filter == 'all' || o['status'] == filter,
         )
         .toList();
-    return ListView(
+    return CustomScrollView(
       key: PageStorageKey('shop-orders-$filter-${location.orderId ?? 'list'}'),
-      padding: const EdgeInsets.all(24),
-      children: [
-        if (location.orderId != null)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: _routeLink(
-              ShopLocation(page: 1, status: filter),
-              (go) => TextButton(onPressed: go, child: Text(t('back'))),
-            ),
-          ),
-        Text(t('orders'), style: Theme.of(context).textTheme.headlineMedium),
-        const SizedBox(height: 20),
-        if (location.orderId == null)
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+          sliver: SliverList.list(
             children: [
-              for (final key in [
-                'all',
-                'pending_payment',
-                'pending_completion',
-                'pending_review',
-                'completed',
-                'cancelled',
-              ])
-                ChoiceChip(
-                  label: Text(t(key)),
-                  selected: filter == key,
-                  onSelected: (_) =>
-                      _navigate(ShopLocation(page: 1, status: key)),
+              if (location.orderId != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: _routeLink(
+                    ShopLocation(page: 1, status: filter),
+                    (go) => TextButton(onPressed: go, child: Text(t('back'))),
+                  ),
                 ),
+              Wrap(
+                spacing: 14,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    t(teaching ? 'teaching' : 'orders'),
+                    style: Theme.of(context).textTheme.headlineMedium,
+                  ),
+                  if (repo.teachingProfile != null || teaching)
+                    OutlinedButton(
+                      onPressed: () => _navigate(
+                        ShopLocation(
+                          page: 1,
+                          status: teaching ? 'all' : 'teaching',
+                        ),
+                      ),
+                      child: Text(t(teaching ? 'myOrders' : 'teaching')),
+                    ),
+                  if (teaching && repo.teachingProfile != null)
+                    OutlinedButton.icon(
+                      onPressed: _openOrderChat,
+                      icon: const Icon(Icons.support_agent_outlined),
+                      label: Text(t('contactCoordinator')),
+                    ),
+                  if (teaching)
+                    IconButton(
+                      onPressed: repo.loadTeachingOrders,
+                      tooltip: t('reload'),
+                      icon: const Icon(Icons.refresh),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              if (location.orderId == null && !teaching) _statusFilters(),
             ],
           ),
-        const SizedBox(height: 20),
+        ),
         if (list.isEmpty)
-          _empty(
-            location.orderId == null ? 'emptyOrders' : 'resourceUnavailable',
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: _empty(
+              location.orderId == null ? 'emptyOrders' : 'resourceUnavailable',
+            ),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            sliver: SliverList.builder(
+              itemCount: list.length,
+              itemBuilder: (_, index) => _order(list[index]),
+            ),
           ),
-        for (final order in list) _order(order),
       ],
     );
   }
 
-  Widget _order(Json order) {
+  Widget _order(Json order, {bool inline = false}) {
     final p = object(order['product_snapshot']);
     final status = '${order['status']}';
     final fulfill = '${order['fulfillment_status']}';
     final manual = order['payment_status'] is String;
     final payNow = manual ? canPayManually(order) : !_manualPayment;
+    final course = courseDetails(order);
+    final teaching = !widget.adminMode && filter == 'teaching';
+    final ready =
+        course == null ||
+        (course['workflow'] == 'mentoring'
+            ? course['stage'] == 'course_confirmed'
+            : '${course['schedule'] ?? ''}'.isNotEmpty);
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Card(
@@ -1941,31 +2429,35 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                '${p['name']}',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '${order['id']}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 12,
-                runSpacing: 6,
-                children: [
-                  Chip(
-                    label: Text(t(repo.admin ? _sellerState(order) : status)),
-                  ),
-                  if (status == 'pending_completion')
-                    Chip(label: Text(t(fulfill))),
-                  Text(
-                    money(order['amount_minor']),
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ],
-              ),
+              if (inline)
+                SelectableText("#${order['id']}")
+              else ...[
+                Text(
+                  '${p['name']}',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  "${repo.admin || teaching ? '${orderOwner(order)} · ' : ''}${order['id']} · ${orderTime(order['created_at'])}",
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 6,
+                  children: [
+                    Chip(
+                      label: Text(t(repo.admin ? _sellerState(order) : status)),
+                    ),
+                    if (!repo.admin && status == 'pending_completion')
+                      Chip(label: Text(t(fulfill))),
+                    Text(
+                      money(order['amount_minor']),
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ],
+                ),
+              ],
               if (!manual && order['payment'] is Map)
                 Text(
                   '${t('mockRecord')} · ${t('${order['payment']['channel']}')} · ${money(order['payment']['amount_minor'])}',
@@ -1988,6 +2480,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                     ),
                   ),
               if (!repo.admin &&
+                  !teaching &&
                   !shopOrderEditable(order) &&
                   '${order['accepted_at'] ?? ''}'.isNotEmpty)
                 Padding(
@@ -2002,112 +2495,109 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                   ),
                 ),
               const SizedBox(height: 12),
-              if (location.orderId == null)
-                _routeLink(
-                  ShopLocation(page: 1, orderId: order['id'], status: filter),
-                  (go) => TextButton(onPressed: go, child: Text(t('details'))),
-                ),
-              if (manual)
+              if (!inline && location.orderId == null) _orderDetails(order),
+              if (manual || teaching)
                 ManualOrderActions(
                   key: ValueKey('payment-${order['id']}'),
                   repo: repo,
                   order: order,
                   t: t,
-                  openChat: () => _openOrderChat(order),
+                  openChat: teaching ? null : () => _openOrderChat(order),
+                  teacherChat: _teacherChat,
                 ),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  if (!repo.admin && shopOrderEditable(order))
-                    OutlinedButton.icon(
-                      onPressed: busy
-                          ? null
-                          : () async {
-                              await _requirements(
-                                order: order,
-                                onSave: (fields) async {
-                                  await repo.action(order, 'edit', fields);
-                                },
-                              );
-                            },
-                      icon: const Icon(Icons.edit_note),
-                      label: Text(t('editRequirements')),
-                    ),
-                  if (!repo.admin && status == 'pending_payment') ...[
-                    if (payNow)
+              if (inline && manual) const SizedBox(height: 10),
+              if (!teaching)
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    if (!repo.admin && shopOrderEditable(order))
+                      OutlinedButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                await _requirements(
+                                  order: order,
+                                  onSave: (fields) async {
+                                    await repo.action(order, 'edit', fields);
+                                  },
+                                );
+                              },
+                        icon: const Icon(Icons.edit_note),
+                        label: Text(t('editRequirements')),
+                      ),
+                    if (!repo.admin && status == 'pending_payment') ...[
+                      if (payNow)
+                        FilledButton(
+                          onPressed: busy
+                              ? null
+                              : () => manual
+                                    ? showShopPaymentQr(
+                                        context: context,
+                                        order: order,
+                                        repo: repo,
+                                        t: t,
+                                        openChat: () => _openOrderChat(order),
+                                      )
+                                    : _checkout(order),
+                          child: Text(t('checkout')),
+                        ),
+                      if (!manual ||
+                          (courseDetails(order) == null &&
+                              order['payment_status'] == 'pending_payment'))
+                        OutlinedButton(
+                          onPressed: busy
+                              ? null
+                              : () => _run(() async {
+                                  await repo.action(order, 'cancel');
+                                }),
+                          child: Text(t('cancel')),
+                        ),
+                    ],
+                    if (repo.admin &&
+                        status == 'pending_completion' &&
+                        fulfill == 'pending' &&
+                        ready)
                       FilledButton(
                         onPressed: busy
                             ? null
-                            : () => manual
-                                  ? showShopPaymentQr(
-                                      context: context,
-                                      order: order,
-                                      repo: repo,
-                                      t: t,
-                                      openChat: () => _openOrderChat(order),
-                                    )
-                                  : _checkout(order),
-                        child: Text(t('checkout')),
+                            : () => _run(() async {
+                                await repo.action(order, 'start');
+                              }),
+                        child: Text(t('acceptOrder')),
                       ),
-                    if (!manual ||
-                        (courseDetails(order) == null &&
-                            order['payment_status'] == 'pending_payment'))
-                      OutlinedButton(
+                    if (repo.admin &&
+                        status == 'pending_completion' &&
+                        fulfill != 'delivered' &&
+                        (course?['workflow'] != 'mentoring' ||
+                            fulfill == 'in_progress') &&
+                        ready)
+                      FilledButton(
+                        onPressed: busy
+                            ? null
+                            : () => _textAction(order, 'deliver'),
+                        child: Text(t('deliver')),
+                      ),
+                    if (!repo.admin &&
+                        status == 'pending_completion' &&
+                        fulfill == 'delivered')
+                      FilledButton(
                         onPressed: busy
                             ? null
                             : () => _run(() async {
-                                await repo.action(order, 'cancel');
+                                await repo.action(order, 'accept');
                               }),
-                        child: Text(t('cancel')),
+                        child: Text(t('accept')),
+                      ),
+                    if (!repo.admin && status == 'pending_review')
+                      FilledButton(
+                        onPressed: busy
+                            ? null
+                            : () => _textAction(order, 'review'),
+                        child: Text(t('review')),
                       ),
                   ],
-                  if (repo.admin &&
-                      status == 'pending_completion' &&
-                      fulfill == 'pending' &&
-                      (courseDetails(order) == null ||
-                          '${courseDetails(order)?['schedule'] ?? ''}'
-                              .isNotEmpty))
-                    FilledButton(
-                      onPressed: busy
-                          ? null
-                          : () => _run(() async {
-                              await repo.action(order, 'start');
-                            }),
-                      child: Text(t('acceptOrder')),
-                    ),
-                  if (repo.admin &&
-                      status == 'pending_completion' &&
-                      fulfill != 'delivered' &&
-                      (courseDetails(order) == null ||
-                          '${courseDetails(order)?['schedule'] ?? ''}'
-                              .isNotEmpty))
-                    FilledButton(
-                      onPressed: busy
-                          ? null
-                          : () => _textAction(order, 'deliver'),
-                      child: Text(t('deliver')),
-                    ),
-                  if (!repo.admin &&
-                      status == 'pending_completion' &&
-                      fulfill == 'delivered')
-                    FilledButton(
-                      onPressed: busy
-                          ? null
-                          : () => _run(() async {
-                              await repo.action(order, 'accept');
-                            }),
-                      child: Text(t('accept')),
-                    ),
-                  if (!repo.admin && status == 'pending_review')
-                    FilledButton(
-                      onPressed: busy
-                          ? null
-                          : () => _textAction(order, 'review'),
-                      child: Text(t('review')),
-                    ),
-                ],
-              ),
+                ),
             ],
           ),
         ),
@@ -2122,10 +2612,15 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialog) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            vertical: 24,
+            horizontal: 16,
+          ),
           title: Text(t('checkout')),
           content: SizedBox(
-            width: 460,
+            width: 980,
             child: SingleChildScrollView(
+              padding: const EdgeInsets.only(top: 10),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2139,28 +2634,40 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                       },
                       child: Text(t('login')),
                     ),
-                  Text(
-                    '${order['product_snapshot']['name']}',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(money(order['amount_minor'])),
-                  const SizedBox(height: 18),
-                  Text(t('mockHint')),
-                  const SizedBox(height: 18),
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 12,
-                    children: [
-                      for (final key in ['alipay', 'wechat'])
-                        ChoiceChip(
-                          label: Text(t(key)),
-                          selected: channel == key,
-                          onSelected: sending
-                              ? null
-                              : (_) => setDialog(() => channel = key),
+                  ShopColumns(
+                    first: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          '${order['product_snapshot']['name']}',
+                          style: Theme.of(context).textTheme.titleLarge,
                         ),
-                    ],
+                        const SizedBox(height: 12),
+                        Text(money(order['amount_minor'])),
+                        const SizedBox(height: 18),
+                      ],
+                    ),
+                    second: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(t('mockHint')),
+                        const SizedBox(height: 18),
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 12,
+                          children: [
+                            for (final key in ['alipay', 'wechat'])
+                              ChoiceChip(
+                                label: Text(t(key)),
+                                selected: channel == key,
+                                onSelected: sending
+                                    ? null
+                                    : (_) => setDialog(() => channel = key),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -2199,18 +2706,24 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
 
   bool loginOpen = false;
   Future<void> _prefillAdminLogin() async {
-    final prefill = await widget.adminPrefill;
+    final prefill = await widget.loginPrefill;
     if (mounted && prefill != null && !repo.admin) {
-      await _login(prefill: prefill);
+      await _login();
     }
   }
 
-  Future<void> _login({({String account, String password})? prefill}) async {
+  Future<void> _login() async {
     if (loginOpen) return;
     loginOpen = true;
+    final source = repo.baseUrl;
     try {
       await repo.loadConfiguration();
-      if (!mounted) return;
+      if (!mounted || source != repo.baseUrl) return;
+      // 只复用本次部署已兑换的内存凭据，切换服务地址后不带出。
+      final prefill = source == _deploymentApi && repo.user == null
+          ? await widget.loginPrefill
+          : null;
+      if (!mounted || source != repo.baseUrl) return;
       await showDialog<void>(
         context: context,
         builder: (_) => ShopAuthDialog(
@@ -2235,9 +2748,13 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialog) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            vertical: 24,
+            horizontal: 16,
+          ),
           title: Text(t(action)),
           content: SizedBox(
-            width: 460,
+            width: 680,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -2337,10 +2854,15 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialog) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            vertical: 24,
+            horizontal: 16,
+          ),
           title: Text(t(original == null ? 'newProduct' : 'edit')),
           content: SizedBox(
-            width: 620,
+            width: 980,
             child: SingleChildScrollView(
+              padding: const EdgeInsets.only(top: 10),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -2353,112 +2875,154 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                       },
                       child: Text(t('login')),
                     ),
-                  for (final key in ['name', 'summary', 'description', 'image'])
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: TextFormField(
-                        initialValue: '${product[key] ?? ''}',
-                        decoration: InputDecoration(
-                          labelText: t(key == 'description' ? 'text' : key),
+                  ShopColumns(
+                    first: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final key in [
+                          'name',
+                          'summary',
+                          'description',
+                          'image',
+                        ])
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 16),
+                            child: TextFormField(
+                              key: ValueKey('product-field-$key'),
+                              initialValue: '${product[key] ?? ''}',
+                              decoration: InputDecoration(
+                                labelText: t(
+                                  key == 'description' ? 'text' : key,
+                                ),
+                              ),
+                              minLines: key == 'description' ? 3 : 1,
+                              maxLines: key == 'description' ? 6 : 1,
+                              onChanged: (v) => product[key] = v,
+                            ),
+                          ),
+                        TextFormField(
+                          initialValue: price,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: InputDecoration(labelText: t('price')),
+                          onChanged: (v) => price = v,
                         ),
-                        minLines: key == 'description' ? 3 : 1,
-                        maxLines: key == 'description' ? 6 : 1,
-                        onChanged: (v) => product[key] = v,
-                      ),
+                        const SizedBox(height: 16),
+                        DropdownButtonFormField<String>(
+                          initialValue: product['category_id'],
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            labelText: t('productCategory'),
+                          ),
+                          items: [
+                            for (final key in [
+                              'graduation',
+                              'journal',
+                              'editing',
+                            ])
+                              DropdownMenuItem(value: key, child: Text(t(key))),
+                          ],
+                          onChanged: (v) => product['category_id'] = v,
+                        ),
+                        const SizedBox(height: 16),
+                        DropdownButtonFormField<String>(
+                          initialValue: product['kind'],
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            labelText: t('productKind'),
+                          ),
+                          items: [
+                            for (final key in ['course', 'service'])
+                              DropdownMenuItem(value: key, child: Text(t(key))),
+                          ],
+                          onChanged: (v) => product['kind'] = v,
+                        ),
+                        const SizedBox(height: 28),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(t('mentoring')),
+                          subtitle: Text(
+                            "${t('trial_payment')} · ${money(990)}",
+                          ),
+                          value: product['mentoring'] == true,
+                          onChanged: (v) =>
+                              setDialog(() => product['mentoring'] = v),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(t('active')),
+                          value: product['active'] == true,
+                          onChanged: (v) =>
+                              setDialog(() => product['active'] = v),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(t('inStock')),
+                          value: product['in_stock'] == true,
+                          onChanged: (v) =>
+                              setDialog(() => product['in_stock'] = v),
+                        ),
+                      ],
                     ),
-                  TextFormField(
-                    initialValue: price,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    decoration: InputDecoration(labelText: t('price')),
-                    onChanged: (v) => price = v,
-                  ),
-                  const SizedBox(height: 16),
-                  DropdownButtonFormField<String>(
-                    initialValue: product['category_id'],
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      labelText: t('productCategory'),
-                    ),
-                    items: [
-                      for (final key in ['graduation', 'journal', 'editing'])
-                        DropdownMenuItem(value: key, child: Text(t(key))),
-                    ],
-                    onChanged: (v) => product['category_id'] = v,
-                  ),
-                  const SizedBox(height: 16),
-                  DropdownButtonFormField<String>(
-                    initialValue: product['kind'],
-                    isExpanded: true,
-                    decoration: InputDecoration(labelText: t('productKind')),
-                    items: [
-                      for (final key in ['course', 'service'])
-                        DropdownMenuItem(value: key, child: Text(t(key))),
-                    ],
-                    onChanged: (v) => product['kind'] = v,
-                  ),
-                  const SizedBox(height: 28),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      t('sections'),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  for (final row in sections)
-                    Padding(
-                      key: ValueKey(row),
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: Column(
-                        children: [
-                          TextFormField(
-                            initialValue: '${row['title'] ?? ''}',
-                            decoration: InputDecoration(
-                              labelText: t('sectionTitle'),
+                    second: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            t('sections'),
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        for (final row in sections)
+                          Padding(
+                            key: ValueKey(row),
+                            padding: const EdgeInsets.only(bottom: 16),
+                            child: Column(
+                              children: [
+                                TextFormField(
+                                  initialValue: '${row['title'] ?? ''}',
+                                  decoration: InputDecoration(
+                                    labelText: t('sectionTitle'),
+                                  ),
+                                  onChanged: (v) => row['title'] = v,
+                                ),
+                                const SizedBox(height: 12),
+                                TextFormField(
+                                  initialValue: '${row['body'] ?? ''}',
+                                  decoration: InputDecoration(
+                                    labelText: t('text'),
+                                  ),
+                                  minLines: 2,
+                                  maxLines: 8,
+                                  onChanged: (v) => row['body'] = v,
+                                ),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton(
+                                    onPressed: sending
+                                        ? null
+                                        : () => setDialog(
+                                            () => sections.remove(row),
+                                          ),
+                                    child: Text(t('remove')),
+                                  ),
+                                ),
+                              ],
                             ),
-                            onChanged: (v) => row['title'] = v,
                           ),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                            initialValue: '${row['body'] ?? ''}',
-                            decoration: InputDecoration(labelText: t('text')),
-                            minLines: 2,
-                            maxLines: 8,
-                            onChanged: (v) => row['body'] = v,
-                          ),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: TextButton(
-                              onPressed: sending
-                                  ? null
-                                  : () => setDialog(() => sections.remove(row)),
-                              child: Text(t('remove')),
-                            ),
-                          ),
-                        ],
-                      ),
+                        OutlinedButton(
+                          onPressed: sending || sections.length >= 30
+                              ? null
+                              : () => setDialog(
+                                  () => sections.add({'title': '', 'body': ''}),
+                                ),
+                          child: Text(t('addSection')),
+                        ),
+                      ],
                     ),
-                  OutlinedButton(
-                    onPressed: sending || sections.length >= 30
-                        ? null
-                        : () => setDialog(
-                            () => sections.add({'title': '', 'body': ''}),
-                          ),
-                    child: Text(t('addSection')),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(t('active')),
-                    value: product['active'] == true,
-                    onChanged: (v) => setDialog(() => product['active'] = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(t('inStock')),
-                    value: product['in_stock'] == true,
-                    onChanged: (v) => setDialog(() => product['in_stock'] = v),
                   ),
                 ],
               ),
@@ -2512,234 +3076,30 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     );
   }
 
+  Widget _settingsContent() => ShopSettings(
+    key: ValueKey(repo.chatSession),
+    repo: repo,
+    t: t,
+    adminMode: widget.adminMode,
+    displayName: displayName,
+    language: widget.language,
+    mode: widget.mode,
+    onPreferences: widget.onPreferences,
+    onSwitch: _login,
+    banners: widget.adminMode && repo.admin ? _banners() : null,
+    expandBanners: widget.adminMode && page == 2,
+  );
+
   Future<void> _settings() async {
-    String? error;
-    var saving = false;
-    var username = displayName;
-    String? avatar;
-    var language = widget.language,
-        mode = widget.mode,
-        url = repo.baseUrl,
-        timeout = repo.timeoutMs.toString();
+    if (widget.adminMode) {
+      if (!repo.admin) await _login();
+      if (!mounted || !repo.admin) return;
+      _selectDestination(4);
+      return;
+    }
     await showDialog<void>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialog) => AlertDialog(
-          title: Text(t('settings')),
-          content: SizedBox(
-            width: 560,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (error != null) _error(error!),
-                  if (widget.adminMode && repo.admin) ...[
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.email_outlined),
-                      label: Text(t('registrationSettings')),
-                      onPressed: saving
-                          ? null
-                          : () => showDialog<void>(
-                              context: context,
-                              barrierDismissible: false,
-                              builder: (_) => ShopRegistrationSettingsDialog(
-                                repository: repo,
-                                t: t,
-                              ),
-                            ),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
-                  if (repo.user != null) ...[
-                    Center(
-                      child: SizedBox(
-                        width: 72,
-                        height: 72,
-                        child: ClipOval(
-                          child: ShopMedia(
-                            path: avatar ?? '${repo.user?['avatar_url'] ?? ''}',
-                            baseUrl: repo.baseUrl,
-                            packaged: widget.adminMode,
-                            fit: BoxFit.cover,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      key: const ValueKey('profile-username'),
-                      initialValue: username,
-                      decoration: InputDecoration(labelText: t('username')),
-                      onChanged: (value) => username = value,
-                    ),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.upload_outlined),
-                      label: Text(t('uploadAvatar')),
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              try {
-                                final file = await FilePicker.pickFile(
-                                  type: FileType.custom,
-                                  allowedExtensions: [
-                                    'png',
-                                    'jpg',
-                                    'jpeg',
-                                    'webp',
-                                  ],
-                                );
-                                if (file == null) return;
-                                final bytes = await file.readAsBytes();
-                                final extension = (file.extension ?? '')
-                                    .toLowerCase();
-                                if (bytes.isEmpty ||
-                                    bytes.length > 2 * 1024 * 1024 ||
-                                    ![
-                                      'png',
-                                      'jpg',
-                                      'jpeg',
-                                      'webp',
-                                    ].contains(extension)) {
-                                  throw ApiFailure('imageLimit');
-                                }
-                                final uploaded =
-                                    'data:image/${extension == 'jpg' ? 'jpeg' : extension};base64,${base64Encode(bytes)}';
-                                if (!context.mounted) return;
-                                setDialog(() => saving = true);
-                                await repo.updateProfile(
-                                  username: username,
-                                  avatar: uploaded,
-                                );
-                                if (context.mounted) {
-                                  setDialog(() {
-                                    avatar = uploaded;
-                                    error = null;
-                                  });
-                                }
-                              } catch (e) {
-                                if (context.mounted) {
-                                  setDialog(() => error = t(e.toString()));
-                                }
-                              } finally {
-                                if (context.mounted) {
-                                  setDialog(() => saving = false);
-                                }
-                              }
-                            },
-                    ),
-                    Text(t('avatarHint')),
-                    const SizedBox(height: 16),
-                  ],
-                  DropdownButtonFormField<String>(
-                    initialValue: language,
-                    isExpanded: true,
-                    decoration: InputDecoration(labelText: t('language')),
-                    items: shopLanguages.entries
-                        .map(
-                          (e) => DropdownMenuItem(
-                            value: e.key,
-                            child: Text(e.value),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setDialog(() => language = v);
-                    },
-                  ),
-                  const SizedBox(height: 16),
-                  DropdownButtonFormField<ThemeMode>(
-                    initialValue: mode,
-                    isExpanded: true,
-                    decoration: InputDecoration(labelText: t('theme')),
-                    items: ThemeMode.values
-                        .map(
-                          (v) => DropdownMenuItem(
-                            value: v,
-                            child: Text(t(v.name)),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setDialog(() => mode = v);
-                    },
-                  ),
-                  if (repo.demoMode) ...[
-                    const SizedBox(height: 16),
-                    TextFormField(
-                      initialValue: url,
-                      decoration: InputDecoration(labelText: t('api')),
-                      onChanged: (v) => url = v,
-                    ),
-                    const SizedBox(height: 16),
-                    TextFormField(
-                      initialValue: timeout,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(labelText: t('timeout')),
-                      onChanged: (v) => timeout = v,
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  if (repo.user != null)
-                    TextButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        _login();
-                      },
-                      child: Text(t('switchAccount')),
-                    ),
-                  if (repo.user != null)
-                    TextButton(
-                      onPressed: () {
-                        repo.logout();
-                        Navigator.pop(context);
-                      },
-                      child: Text(t('logout')),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: saving ? null : () => Navigator.pop(context),
-              child: Text(t('cancel')),
-            ),
-            FilledButton(
-              onPressed: saving
-                  ? null
-                  : () async {
-                      setDialog(() => saving = true);
-                      try {
-                        final parsed = int.tryParse(timeout);
-                        if (parsed == null) throw ApiFailure('required');
-                        if (repo.user != null && username != displayName) {
-                          await repo.updateProfile(username: username);
-                        }
-                        if (repo.demoMode &&
-                            (url != repo.baseUrl || parsed != repo.timeoutMs)) {
-                          repo.configure(url, parsed);
-                          final prefs = await SharedPreferences.getInstance();
-                          await prefs.setString('shop-api', repo.baseUrl);
-                          await prefs.setInt('shop-timeout', parsed);
-                        }
-                        await widget.onPreferences(language, mode);
-                        if (context.mounted) Navigator.pop(context);
-                        await repo.refresh();
-                      } catch (e) {
-                        if (context.mounted) {
-                          setDialog(() => error = t(e.toString()));
-                        }
-                      } finally {
-                        if (context.mounted) setDialog(() => saving = false);
-                      }
-                    },
-              child: Text(t('save')),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => _settingsContent(),
     );
   }
 }

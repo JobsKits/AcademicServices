@@ -12,7 +12,7 @@
 
 ## 一、<span id="entry">职责与执行</span> <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
 
-入口 `admin_widget_test.dart` 保存既有后台动作规则及宽窄窗口报价表单用例，从原混合 Widget 文件拆分，测试主体与覆盖数量保留。
+入口 `admin_widget_test.dart` 保存既有后台动作规则及宽窄窗口报价表单用例，从原混合 Widget 文件拆分，注册用例进入独立设置页，核对固定的验证要求、邮件服务状态以及没有关闭验证的入口和写入。
 
 在项目根运行：
 

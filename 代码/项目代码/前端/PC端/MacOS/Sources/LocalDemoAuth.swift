@@ -57,8 +57,7 @@ import Foundation
     }
 
     func register(_ values: [String: String]) throws {
-        let suppliedEmail = (values["email"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let email = suppliedEmail.isEmpty ? nil : try validateEmail(suppliedEmail)
+        let email = try validateEmail(values["email"] ?? "")
         let username = (values["username"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let accountKey = username.lowercased()
         let password = try validatePassword(values)
@@ -66,13 +65,13 @@ import Foundation
               !["admin", "customer", "customer2"].contains(accountKey), accounts[accountKey] == nil else {
             throw APIError(status: 422, message: "required")
         }
-        if let email {
-            guard !accounts.values.contains(where: { $0.user.email == email }) else {
-                throw APIError(status: 422, message: "required")
-            }
-            try verify(email: email, purpose: "register", code: values["code"] ?? "")
-            challenges.removeValue(forKey: email + ":register")
+        guard !accounts.values.contains(where: { $0.user.email == email }) else {
+            throw APIError(status: 422, message: "required")
         }
+        try verify(email: email,
+                   purpose: "register",
+                   code: values["code"] ?? "")
+        challenges.removeValue(forKey: email + ":register")
         let salt = UUID().uuidString
         accounts[accountKey] = Account(user: Buyer(id: "demo-" + UUID().uuidString, name: username, username: username, email: email),
                                        salt: salt,
@@ -94,15 +93,15 @@ import Foundation
 
     private func validateEmail(_ value: String) throws -> String {
         let email = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard email.range(of: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$", options: .regularExpression) != nil else {
-            throw APIError(status: 422, message: "required")
+        guard ShopStore.AuthenticationPolicy.acceptsEmail(email) else {
+            throw APIError(status: 422, message: "invalidEmail")
         }
         return email
     }
 
     private func validatePassword(_ values: [String: String]) throws -> String {
         let password = values["password"] ?? ""
-        let policy = ShopStore.AuthenticationPolicy(emailVerificationRequired: true, debugMode: false)
+        let policy = ShopStore.AuthenticationPolicy(debugMode: false)
         guard policy.acceptsPassword(password), password == values["confirm_password"] else {
             throw APIError(status: 422, message: "required")
         }

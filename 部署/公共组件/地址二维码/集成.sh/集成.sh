@@ -13,52 +13,49 @@ qr_prepare() {
     log '警告：二维码辅助工具构建失败，继续部署并显示URL；详情见本次日志。'
   fi
 }
-# 同源用户端与管理端分别编码；纯文本日志不包含ANSI。
-qr_display() {
-  local qr_card_mode="${3:-}" qr_skipped=0
-  if [ "$qr_card_mode" = access-cards ]; then qr_skipped=1; fi
-  [ "${QR_READY:-0}" = 1 ] || return "$qr_skipped"
-  qr_base="${1%/}"
-  case "$qr_base" in https://?*) ;; *) return "$qr_skipped" ;; esac
+# 两端共用一次离线编码。仅保存页面链接和按入口编号标记的像素行。
+qr_generate() {
+  [ "${QR_READY:-0}" = 1 ] || return 1
+  local qr_base="${1%/}" qr_host qr_width=0 qr_page
+  case "$qr_base" in https://?*) ;; *) return 1 ;; esac
   qr_host="${qr_base#*://}"
   qr_host="${qr_host%%/*}"
-  case "$qr_host" in 127.*|localhost|localhost:*|\[::1\]|\[::1\]:*|0.0.0.0|0.0.0.0:*) return "$qr_skipped" ;; esac
-  qr_width=0
-  set -- --output-dir "$QR_OUTPUT" --title "$2" --entry "用户端|$qr_base/client/"
+  case "$qr_host" in 127.*|localhost|localhost:*|\[::1\]|\[::1\]:*|0.0.0.0|0.0.0.0:*) return 1 ;; esac
+  local lan="${3:-}"
+  set -- --output-dir "$QR_OUTPUT" --title "$2" --terminal-parts --entry "用户端|$qr_base/client/"
   if [ -f "${ADMIN_STATIC_DIR:-}/index.html" ]; then
     set -- "$@" --entry "管理端|$qr_base/admin/"
   fi
-  if [ "$qr_card_mode" = access-cards ]; then set -- "$@" --access-cards; fi
-  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ] &&
-    { [ "$qr_card_mode" != access-cards ] || jobs_prompt_color_ready; }; then
+  if [ -n "$lan" ]; then set -- "$@" --lan-browser; fi
+  if [ -t 1 ] && jobs_prompt_color_ready; then
     qr_width="${COLUMNS:-}"
     case "$qr_width" in ''|*[!0-9]*) qr_width="$(stty size 2>/dev/null | awk '{print $2}')" ;; esac
     case "$qr_width" in ''|*[!0-9]*) qr_width=0 ;; esac
     set -- "$@" --terminal-width "$qr_width" --ansi
   fi
   if [ -f "$QR_OUTPUT/index.html" ]; then qr_expire; fi
-  if "$QR_BIN" "$@" > "$QR_OUTPUT/display.log" 2>&1; then
-    cat "$QR_OUTPUT/display.log"
-    sed "$(printf 's/\033\\[[0-9;]*m//g')" "$QR_OUTPUT/display.log" >> "$LOG_FILE"
-  else
-    qr_expire
-    log '警告：二维码未生成（请核对无凭据的完整 HTTPS 地址）；原 URL 仍可复制，服务继续运行。'
-    return "$qr_skipped"
+  if (clear_deployment_browser_environment; exec "$QR_BIN" "$@") > "$QR_OUTPUT/display.log" 2>&1 &&
+     IFS= read -r qr_page < "$QR_OUTPUT/display.log"; then
+    case "$qr_page" in file:///*) return 0 ;; esac
   fi
+  qr_expire
+  log '警告：二维码未生成，仍可使用各端的访问地址。'
+  return 1
+}
+# 像素只进入终端。纯文本和窄窗口也有本组可直接定位的扫码链接。
+qr_print_entry() {
+  local qr_page hint='浏览器打开'
+  IFS= read -r qr_page < "$QR_OUTPUT/display.log" || return 1
+  if [ "${TARGET_OS:-}" = darwin ]; then hint='⌘+双击打开'; fi
+  log "手机扫码｜$2"
+  LC_ALL=C awk -F '\t' -v entry="$1" 'NR > 1 && $1 == entry { print $2 }' "$QR_OUTPUT/display.log"
+  log "本地二维码页面（$hint）"
+  log "$qr_page#entry-$1"
 }
 # 仅失效本次创建的页面；已另存的图片无法撤销。
 qr_expire() {
   if [ "${QR_READY:-0}" = 1 ] && [ -n "${QR_OUTPUT:-}" ]; then
-    "$QR_BIN" --expire --output-dir "$QR_OUTPUT" >> "$LOG_FILE" 2>&1 || log '警告：本轮二维码页面未能标记失效，请丢弃旧码。'
+    (clear_deployment_browser_environment; exec "$QR_BIN" --expire --output-dir "$QR_OUTPUT") >> "$LOG_FILE" 2>&1 || log '警告：本轮二维码页面未能标记失效，请丢弃旧码。'
   fi
   return 0
-}
-# 仅在调用方验证公开 HTTPS 成功后，显示服务器访问地址。
-qr_server_access() {
-  case "${PUBLIC_BASE_URL:-}" in https://?*) ;; *) return 0 ;; esac
-  case "$PUBLIC_BASE_URL" in *[[:space:][:cntrl:]]*|*'@'*|*'?'*|*'#'*|*'\'*) return 0 ;; esac
-  local qr_server_base="${PUBLIC_BASE_URL%/}"
-  log_access_url '服务器 HTTPS｜用户端' "$qr_server_base/client/"
-  log_admin_url '服务器 HTTPS｜管理端' "$qr_server_base/admin/"
-  qr_display "$qr_server_base" '知序｜服务器 HTTPS 访问'
 }

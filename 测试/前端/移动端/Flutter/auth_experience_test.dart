@@ -56,6 +56,7 @@ class AccountService {
       if (path.endsWith('/banners')) {
         return response({'banners': defaultShopBanners()});
       }
+      if (path.endsWith('/auth/email-code')) return response({});
       if (path.endsWith('/auth/register')) return response({}, 201);
       if (path.endsWith('/auth/login')) {
         if (rejectLogin) {
@@ -93,6 +94,7 @@ Future<void> openShop(
   bool admin = false,
   String location = '/',
   bool settle = true,
+  Future<({String account, String password})?>? customerPrefill,
 }) async {
   tester.view.physicalSize = const Size(1440, 1100);
   tester.view.devicePixelRatio = 1;
@@ -107,6 +109,7 @@ Future<void> openShop(
       repository: repository,
       adminMode: admin,
       initialLocation: location,
+      customerPrefill: customerPrefill,
     ),
   );
   if (settle) await tester.pumpAndSettle();
@@ -167,6 +170,98 @@ void main() {
     expect(find.byKey(const ValueKey('auth-emailCode')), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'buyer Door reflows, restores only login credentials and waits for submit',
+    (tester) async {
+      final service = AccountService();
+      await openShop(
+        tester,
+        service.repository,
+        customerPrefill: Future.value((
+          account: 'customer',
+          password: 'fixture-only',
+        )),
+      );
+      Finder key(String name) => find.byKey(ValueKey('auth-$name'));
+      Rect bounds(String name) => tester.getRect(key(name));
+      Future<void> press(String name) async {
+        await tester.tap(key(name));
+        await tester.pumpAndSettle();
+      }
+
+      void checkLogin() {
+        expect(service.repository.user, isNull);
+        expect(
+          tester.widget<AlertDialog>(find.byType(AlertDialog)).title,
+          isNull,
+        );
+        expect(
+          tester.widget<TextField>(key('loginAccount')).controller!.text,
+          'customer',
+        );
+        final secret = tester.widget<TextField>(key('password'));
+        expect(secret.controller!.text, 'fixture-only');
+        expect(secret.obscureText, isTrue);
+      }
+
+      await openAccountDoor(tester);
+      checkLogin();
+      expect(bounds('tab-login').right, lessThan(bounds('loginAccount').left));
+      expect(
+        bounds('tab-register').top,
+        greaterThan(bounds('tab-login').bottom),
+      );
+      await tester.enterText(key('password'), 'edited');
+      await press('tab-register');
+      expect(
+        tester.widget<TextField>(key('password')).controller!.text,
+        isEmpty,
+      );
+      expect(
+        bounds('password').right,
+        lessThan(bounds('confirmPassword').left),
+      );
+      await press('tab-login');
+      checkLogin();
+      await press('tab-forgotPassword');
+      expect(
+        tester.widget<TextField>(key('password')).controller!.text,
+        isEmpty,
+      );
+      await tester.enterText(key('email'), 'draft@example.test');
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(bounds('tab-register').top, bounds('tab-login').top);
+      expect(
+        bounds('tab-forgotPassword').bottom,
+        lessThan(bounds('email').top),
+      );
+      expect(bounds('email').right, lessThan(bounds('send-code').left));
+      expect(
+        bounds('confirmPassword').top,
+        greaterThan(bounds('password').bottom),
+      );
+      expect(find.text('draft@example.test'), findsOneWidget);
+      await press('tab-login');
+      checkLogin();
+      await tester.tap(find.text(shopText('zh', 'cancel')).last);
+      await tester.pumpAndSettle();
+      await openAccountDoor(tester);
+      checkLogin();
+      final logins = service.requests.where(
+        (r) => r.url.path.endsWith('/auth/login'),
+      );
+      expect(logins, isEmpty);
+      await press('submit');
+      expect(jsonDecode(logins.single.body), {
+        'account': 'customer',
+        'password': 'fixture-only',
+      });
+      expect(service.repository.user?['role'], 'customer');
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'guest personal navigation asks for login and cancel stays home',
@@ -272,54 +367,98 @@ void main() {
     );
   });
 
-  testWidgets('registration can clear email and continue with a username', (
-    tester,
-  ) async {
-    final service = AccountService();
-    await openShop(tester, service.repository);
-    await openAccountDoor(tester);
-    await tester.tap(find.byKey(const ValueKey('auth-tab-register')));
-    await tester.pumpAndSettle();
+  testWidgets(
+    'registration and reset require valid email, retain drafts at breakpoints and separate purpose',
+    (tester) async {
+      final service = AccountService();
+      await openShop(tester, service.repository);
+      await openAccountDoor(tester);
+      await tester.tap(find.byKey(const ValueKey('auth-tab-register')));
+      await tester.pumpAndSettle();
 
-    final code = find.byKey(const ValueKey('auth-emailCode'));
-    final address = find.byKey(const ValueKey('auth-email'));
-    expect(find.text(shopText('zh', 'optionalEmail')), findsOneWidget);
-    expect(code, findsNothing);
-    await tester.enterText(address, 'river@example.test');
-    await tester.pumpAndSettle();
-    expect(code, findsOneWidget);
-    await tester.enterText(code, '123456');
-    await tester.enterText(address, '');
-    await tester.pumpAndSettle();
-    expect(code, findsNothing);
-
-    for (final entry in {
-      'username': 'river-user',
-      'password': 'password-one',
-      'confirmPassword': 'password-one',
-    }.entries) {
-      await tester.enterText(
-        find.byKey(ValueKey('auth-${entry.key}')),
-        entry.value,
+      final code = find.byKey(const ValueKey('auth-emailCode'));
+      final address = find.byKey(const ValueKey('auth-email'));
+      final send = find.byKey(const ValueKey('auth-send-code'));
+      bool enabled() => tester.widget<OutlinedButton>(send).onPressed != null;
+      expect(code, findsOneWidget);
+      expect(enabled(), isFalse);
+      for (final invalid in [
+        'a@b',
+        '@test.com',
+        'a b@site.org',
+        'a..b@example.org',
+        'a@host-.org',
+        'a@a..com',
+      ]) {
+        await tester.enterText(address, invalid);
+        await tester.pump();
+        expect(enabled(), isFalse);
+      }
+      await tester.enterText(address, 'river@example.test');
+      await tester.pumpAndSettle();
+      for (final size in [
+        const Size(1440, 1100),
+        const Size(350, 780),
+        const Size(1440, 1100),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(enabled(), isTrue);
+        expect(
+          tester.getTopLeft(send).dx,
+          greaterThan(tester.getTopRight(address).dx),
+        );
+        expect(
+          tester.getTopLeft(send).dy,
+          closeTo(tester.getTopLeft(address).dy, 2),
+        );
+        expect(tester.takeException(), isNull);
+      }
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(enabled(), isFalse);
+      for (final tab in ['forgotPassword', 'register']) {
+        await tester.tap(find.byKey(ValueKey('auth-tab-$tab')));
+        await tester.pumpAndSettle();
+        expect(enabled(), isTrue);
+      }
+      await tester.enterText(code, '123456');
+      await tester.enterText(address, '');
+      await tester.pumpAndSettle();
+      expect(enabled(), isFalse);
+      expect(tester.widget<TextField>(code).controller!.text, isEmpty);
+      await tester.enterText(address, 'river@example.test');
+      await tester.enterText(code, '123456');
+      for (final entry in {
+        'username': 'river-user',
+        'password': 'password-one',
+        'confirmPassword': 'password-one',
+      }.entries) {
+        await tester.enterText(
+          find.byKey(ValueKey('auth-${entry.key}')),
+          entry.value,
+        );
+      }
+      await tester.tap(find.byKey(const ValueKey('auth-submit')));
+      await tester.pumpAndSettle();
+      final registration = service.requests.singleWhere(
+        (r) => r.url.path.endsWith('/auth/register'),
       );
-    }
-    await tester.tap(find.byKey(const ValueKey('auth-submit')));
-    await tester.pumpAndSettle();
-    final registration = service.requests.singleWhere(
-      (r) => r.url.path.endsWith('/auth/register'),
-    );
-    expect(jsonDecode(registration.body), {
-      'username': 'river-user',
-      'password': 'password-one',
-      'confirm_password': 'password-one',
-    });
-    final login = service.requests.singleWhere(
-      (r) => r.url.path.endsWith('/auth/login'),
-    );
-    expect(jsonDecode(login.body)['account'], 'river-user');
-    expect(service.repository.user?['username'], 'river-user');
-    expect(find.byType(AlertDialog), findsNothing);
-  });
+      expect(jsonDecode(registration.body), {
+        'email': 'river@example.test',
+        'code': '123456',
+        'username': 'river-user',
+        'password': 'password-one',
+        'confirm_password': 'password-one',
+      });
+      final login = service.requests.singleWhere(
+        (r) => r.url.path.endsWith('/auth/login'),
+      );
+      expect(jsonDecode(login.body)['account'], 'river-user');
+      expect(service.repository.user?['username'], 'river-user');
+      expect(find.byType(AlertDialog), findsNothing);
+    },
+  );
 
   for (final debug in [false, true]) {
     testWidgets('registration applies the server debug policy ($debug)', (
@@ -333,6 +472,14 @@ void main() {
       await openAccountDoor(tester);
       await tester.tap(find.byKey(const ValueKey('auth-tab-register')));
       await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('auth-email')),
+        'user@example.test',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('auth-emailCode')),
+        '123456',
+      );
       final minimum = debug ? 4 : 8;
       final rules = shopText(
         'zh',
@@ -371,43 +518,40 @@ void main() {
     });
   }
 
-  testWidgets(
-    'formal registration accepts a contact email with verification off',
-    (tester) async {
-      final service = AccountService(
-        configuration: (_) async => response({
-          'demo_mode': false,
-          'registration_email_verification_required': false,
-        }),
+  testWidgets('legacy verification flag cannot bypass verified registration', (
+    tester,
+  ) async {
+    final service = AccountService(
+      configuration: (_) async => response({
+        'demo_mode': false,
+        'registration_email_verification_required': false,
+      }),
+    );
+    await openShop(tester, service.repository);
+    await openAccountDoor(tester);
+    await tester.tap(find.byKey(const ValueKey('auth-tab-register')));
+    await tester.pumpAndSettle();
+    for (final entry in {
+      'email': 'river@example.test',
+      'username': 'river-user',
+      'password': 'password-one',
+      'confirmPassword': 'password-one',
+    }.entries) {
+      await tester.enterText(
+        find.byKey(ValueKey('auth-${entry.key}')),
+        entry.value,
       );
-      await openShop(tester, service.repository);
-      await openAccountDoor(tester);
-      await tester.tap(find.byKey(const ValueKey('auth-tab-register')));
-      await tester.pumpAndSettle();
-      for (final entry in {
-        'email': 'river@example.test',
-        'username': 'river-user',
-        'password': 'password-one',
-        'confirmPassword': 'password-one',
-      }.entries) {
-        await tester.enterText(
-          find.byKey(ValueKey('auth-${entry.key}')),
-          entry.value,
-        );
-      }
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('auth-emailCode')), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('auth-submit')));
-      await tester.pumpAndSettle();
-      final registration = service.requests.singleWhere(
-        (r) => r.url.path.endsWith('/auth/register'),
-      );
-      final body = jsonDecode(registration.body) as Map;
-      expect(body['email'], 'river@example.test');
-      expect(body, isNot(contains('code')));
-      expect(service.repository.user?['username'], 'river-user');
-    },
-  );
+    }
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('auth-emailCode')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('auth-submit')));
+    await tester.pumpAndSettle();
+    expect(
+      service.requests.where((r) => r.url.path.endsWith('/auth/register')),
+      isEmpty,
+    );
+    expect(service.repository.user, isNull);
+  });
 
   for (final location in ['/products', '/orders', '/banners']) {
     testWidgets(

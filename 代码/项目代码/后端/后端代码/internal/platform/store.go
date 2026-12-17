@@ -56,7 +56,7 @@ func OpenFileStore(dir string) (*FileStore, error) {
 		store.Close()
 		return nil, e
 	}
-	if len(store.state.Banners) == 0 {
+	if store.state.needsBannerSeeds() {
 		store.state.Banners = defaultBannerMap()
 		initialize = true
 	}
@@ -91,7 +91,16 @@ func validState(s *State) error {
 		}
 	}
 	for id, account := range s.Accounts {
-		if id != account.User.ID || !validUsername(account.User.Username) || len(account.Salt) != 16 || len(account.Hash) != 32 || (account.User.Role != "admin" && account.User.Role != "customer") {
+		if id != account.User.ID || !validUsername(account.User.Username) || (account.User.Role != "admin" && account.User.Role != "customer") {
+			return errors.New("invalid account state; do not overwrite data")
+		}
+		if account.JobsIMUserID != "" {
+			t := s.ShopTeachers[id]
+			if !t.Temporary || t.ID != id || t.JobsIMNumber != account.User.Username || account.User.Role != "customer" ||
+				account.loginEmail() != "" || len(account.Hash) != 0 || len(account.Salt) != 0 {
+				return errors.New("invalid JobsIM-linked teacher; do not overwrite data")
+			}
+		} else if len(account.Salt) != 16 || len(account.Hash) != 32 {
 			return errors.New("invalid account state; do not overwrite data")
 		}
 		if account.loginEmail() != "" {
@@ -224,9 +233,9 @@ func OpenPGStore(ctx context.Context, url string) (*PGStore, error) {
 		pool.Close()
 		return nil, e
 	}
-	// Only an empty banner map is initialized; configured and deliberately hidden rows are retained.
+	// Legacy stores without banner configuration still need the initial rows.
 	e = s.Update(ctx, func(state *State) error {
-		if len(state.Banners) != 0 {
+		if !state.needsBannerSeeds() {
 			return errBannersAlreadyConfigured
 		}
 		state.Banners = defaultBannerMap()

@@ -1,6 +1,7 @@
 import 'experience_strings.dart';
 import 'auth_strings.dart';
 import 'payment_strings.dart';
+import 'mentoring_strings.dart';
 
 const shopLanguages = {
   'zh': '简体中文',
@@ -942,16 +943,16 @@ const _words = <String, List<String>>{
     '이미지 주소',
   ],
   'sections': [
-    '详情分节（每行：标题|正文）',
-    '詳情分節（每行：標題|正文）',
-    'ཞིབ་ཕྲ། ཐིག་རེ། ཁ་བྱང་|ནང་དོན།',
-    'Sections (one title|body per line)',
-    '詳細（各行：見出し|本文）',
-    'Sections (titre|texte par ligne)',
-    'Secciones (título|texto por línea)',
-    'Abschnitte (Titel|Text je Zeile)',
-    'Разделы (заголовок|текст в строке)',
-    '상세 섹션(줄마다: 제목|내용)',
+    '详情分节',
+    '詳情分節',
+    'ཞིབ་ཕྲ།',
+    'Product sections',
+    '詳細セクション',
+    'Sections du produit',
+    'Secciones del producto',
+    'Produktabschnitte',
+    'Разделы товара',
+    '상세 섹션',
   ],
   'active': [
     '上架',
@@ -1164,7 +1165,8 @@ String shopText(String language, String key) {
       _words[key] ??
       experienceWords[key] ??
       authWords[key] ??
-      paymentWords[key];
+      paymentWords[key] ??
+      mentoringWords[key];
   if (values == null) return key;
   final index = shopLanguages.keys.toList().indexOf(language);
   return values[index < 0 ? 0 : index];
@@ -1176,6 +1178,7 @@ bool get shopTranslationsComplete =>
       ...experienceWords.values,
       ...authWords.values,
       ...paymentWords.values,
+      ...mentoringWords.values,
     ].every(
       (v) => v.length == shopLanguages.length && v.every((s) => s.isNotEmpty),
     );

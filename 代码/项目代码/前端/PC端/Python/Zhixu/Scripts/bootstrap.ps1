@@ -325,6 +325,7 @@ function Show-Intro {
     if($Mode -eq 'build'){Write-Host '生成EXE+ZIP，会清理本应用Dist旧包；成功后打开产物目录并启动本次软件。'}
     Write-Host '缺少兼容 Python 时从 Astral 官方稳定发布解析 uv，校验 SHA256 后取得项目范围内的稳定 Python。'
     Write-Host '来源：https://github.com/astral-sh/uv/releases/latest；Python依赖来自https://pypi.org/'
+    Write-Host '仅在中国大陆且取得官方 SHA-256 后尝试山东大学镜像，其他地区只用官方源。'
     Write-Host '日志：Zhixu/.build/session.log；Ctrl+C取消。'
     Confirm-Enter '已了解用途与影响，直接回车继续，任意字符取消'
 }
@@ -364,11 +365,100 @@ function Find-Python([string]$Requirement) {
     }
     return $null
 }
+# 仅使用系统 curl.exe，旧系统仍可通过 PowerShell 获取官方文件。
+function Get-JobsSystemCurl {
+    if (![Environment]::SystemDirectory) { return }
+    $tool = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
+    if ([IO.File]::Exists($tool)) { return $tool }
+}
+# 只接受唯一的大陆出口结果，不记录 IP。
+function Test-JobsUvMainland([string]$Curl) {
+    if ($env:JOBS_DOWNLOAD_REGION) { return $env:JOBS_DOWNLOAD_REGION -ieq 'CN' }
+    try {
+        $locations = @(& $Curl -q --silent --fail --proto '=https' --connect-timeout 2 --max-time 3 --max-filesize 4096 `
+            'https://www.cloudflare.com/cdn-cgi/trace' 2>$null | Where-Object { $_ -clike 'loc=*' })
+        return $LASTEXITCODE -eq 0 -and $locations.Count -eq 1 -and $locations[0] -ceq 'loc=CN'
+    } catch [Management.Automation.PipelineStoppedException] { throw }
+      catch [OperationCanceledException] { throw }
+      catch { return $false }
+}
+function Write-JobsUvMessage([string]$Log, [string]$Message) {
+    Write-Host $Message
+    if ($Log) { Add-Content -LiteralPath $Log -Value $Message -Encoding UTF8 }
+}
+# 发布记录和 SHA-256 仅从官方获取。镜像只接受同版本、同架构且可校验的 ZIP。
+function Get-JobsAsset {
+    param([string]$Url, [string]$Destination, [string]$Log, [string]$ExpectedSha256 = '')
+    $curl = Get-JobsSystemCurl
+    $sources = @($Url)
+    if ($ExpectedSha256 -and $ExpectedSha256 -cnotmatch '^[0-9a-f]{64}$') { throw '官方 SHA-256 格式错误。' }
+    if ($curl -and $ExpectedSha256 -and $Url -cmatch '^https://github\.com/astral-sh/uv/releases/download/([0-9]+\.[0-9]+\.[0-9]+/uv-(?:x86_64|aarch64)-pc-windows-msvc\.zip)$') {
+        $asset = $Matches[1]
+        if (Test-JobsUvMainland $curl) {
+            $sources = @("https://mirrors.sdu.edu.cn/github-release/astral-sh_uv/$asset", $Url)
+        }
+    }
+    if ($curl) { $sources += $Url }
+    $timeout = if ($ExpectedSha256) { 300 } else { 30 }
+    for ($index = 0; $index -lt $sources.Count; $index++) {
+        $source = $sources[$index]
+        $retry = $curl -and $index -eq ($sources.Count - 1)
+        Write-JobsUvMessage $Log "下载：$source → $Destination"
+        $part = "$Destination.$([Guid]::NewGuid().ToString('N')).part"
+        try {
+            if ($curl) {
+                $options = @('-q','--silent','--fail','--location','--max-redirs','5','--proto','=https','--proto-redir','=https',
+                    '--connect-timeout','8','--max-time',"$timeout",'--speed-time','20','--speed-limit','65536','--retry','0')
+                if ($retry) { $options += '--http1.1' }
+                $http = & $curl @options --write-out '%{http_code}' --output $part --url $source 2>$null
+                $code = $LASTEXITCODE
+                if ($code -in @(130,-1073741510)) { throw [OperationCanceledException]::new('下载已取消。') }
+                if ($code -ne 0 -or $http -cne '200') {
+                    $reason = "curl $code / HTTP $http"
+                    $temporary = $code -in @(5,6,7,16,18,28,35,52,55,56,92) -or $http -match '^(408|429|5[0-9]{2})$'
+                    if ($code -in @(23,26,27,37) -or $retry -or ($source -ceq $Url -and !$temporary)) {
+                        throw "下载失败：$source，$reason。"
+                    }
+                    $next = if ($source -ceq $Url) { '官方 HTTP/1.1' } else { '官方源' }
+                    Write-JobsUvMessage $Log "下载未完成（$reason），改用$next。"
+                    continue
+                }
+            } else {
+                $tls = [Net.ServicePointManager]::SecurityProtocol
+                try {
+                    [Net.ServicePointManager]::SecurityProtocol = $tls -bor [Net.SecurityProtocolType]::Tls12
+                    Invoke-WebRequest -UseBasicParsing -Uri $source -OutFile $part -TimeoutSec $timeout -ErrorAction Stop
+                } finally { [Net.ServicePointManager]::SecurityProtocol = $tls }
+            }
+            if ($ExpectedSha256) {
+                $actual = (Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actual -cne $ExpectedSha256) {
+                    if ($source -ceq $Url) { throw '官方 ZIP 的 SHA-256 不匹配，未解压或执行。' }
+                    Write-JobsUvMessage $Log '镜像 ZIP 的 SHA-256 不匹配，改用官方源。'
+                    continue
+                }
+            }
+            Move-Item -LiteralPath $part -Destination $Destination -Force -ErrorAction Stop
+            if ($ExpectedSha256) { return $actual }
+            return
+        } catch {
+            if ($Log) { Add-Content -LiteralPath $Log -Value $_.Exception.Message -Encoding UTF8 }
+            throw
+        } finally {
+            if ([IO.File]::Exists($part)) { [IO.File]::Delete($part) }
+        }
+    }
+}
 function Install-Python([string]$Requirement) {
     Confirm-Enter '缺少可用Python。将下载到项目私有.tools，直接回车安装，任意字符取消'
     $nativeArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $Arch = switch ($nativeArch) { 'ARM64' { 'aarch64' } 'AMD64' { 'x86_64' } default { throw '不支持该CPU架构。' } }
-    $Release = Invoke-RestMethod -UseBasicParsing -TimeoutSec 30 -Uri 'https://api.github.com/repos/astral-sh/uv/releases/latest'
+    $metadata = [IO.Path]::GetTempFileName()
+    try {
+        Get-JobsAsset 'https://api.github.com/repos/astral-sh/uv/releases/latest' $metadata
+        if ((Get-Item -LiteralPath $metadata).Length -gt 262144) { throw '官方发布记录超过大小上限。' }
+        $Release = Get-Content -LiteralPath $metadata -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+    } finally { [IO.File]::Delete($metadata) }
     $Tag = [string]$Release.tag_name
     if ($Tag -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $Release.draft -or $Release.prerelease) { throw '无法确认 Astral uv 官方稳定发布。' }
     $Tools = Join-Path $Project '.tools'
@@ -380,10 +470,10 @@ function Install-Python([string]$Requirement) {
         New-Item -ItemType Directory -Force $Cache | Out-Null
         Write-Host "来源：$Source → $Cache"
         $Archive=Join-Path $Cache $Asset
-        Invoke-WebRequest -UseBasicParsing -Uri $Source -OutFile $Archive
-        Invoke-WebRequest -UseBasicParsing -Uri "$Source.sha256" -OutFile "$Archive.sha256"
-        $Expected=((Get-Content "$Archive.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
-        if ($Expected -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash $Archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Expected) { throw 'uv文件SHA256不一致。' }
+        Get-JobsAsset "$Source.sha256" "$Archive.sha256"
+        $Expected=((Get-Content -LiteralPath "$Archive.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+        if ($Expected -notmatch '^[a-f0-9]{64}$') { throw '官方 SHA-256 文件格式错误。' }
+        [void](Get-JobsAsset $Source $Archive -ExpectedSha256 $Expected)
         Expand-Archive -LiteralPath $Archive -DestinationPath $Unpacked -Force
     }
     $candidates = @(Get-ChildItem -LiteralPath $Unpacked -Filter uv.exe -Recurse -File)
@@ -414,7 +504,15 @@ function Run-Application {
     & $Python (Join-Path $PSScriptRoot 'manage.py') $Mode --entry-confirmed 2>&1 | Tee-Object -FilePath $log -ErrorAction Stop | Out-Host
     $result = $LASTEXITCODE
     if ($result -ne 0) {
-        [Console]::Error.WriteLine("执行失败，退出码 $result。日志：$log")
+        if ((Test-JobsEnterChoiceColor) -and ![Console]::IsErrorRedirected) {
+            [Console]::Error.Write('执行失败，退出码 ')
+            $previous = [Console]::ForegroundColor
+            try { [Console]::ForegroundColor = [ConsoleColor]::Red; [Console]::Error.Write($result) }
+            finally { [Console]::ForegroundColor = $previous }
+            [Console]::Error.WriteLine("。日志：$log")
+        } else {
+            [Console]::Error.WriteLine("执行失败，退出码 $result。日志：$log")
+        }
     }
     return $result
 }

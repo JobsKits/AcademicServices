@@ -74,10 +74,11 @@
     healthy --&gt;|是| access{"检查所选 HTTPS 入口"}
     access --&gt;|本机或同一 Wi-Fi| direct["本机浏览器用回环地址，同网手机扫码"]
     access --&gt;|临时公网| tunnel{"60 秒内或到时复检通过？"}
-    tunnel --&gt;|是| public["显示临时公网地址，联合调试同时显示局域网入口"]
+    tunnel --&gt;|是| public["只显示已验证的临时域名和二维码"]
     tunnel --&gt;|否| recovery{"fzf 选择恢复方式"}
     recovery --&gt;|继续等待或重新穿透| tunnel
-    recovery --&gt;|退回局域网或本机| direct
+    recovery --&gt;|确认退回局域网或本机| direct
+    recovery --&gt;|取消或无法选择| stop
     access --&gt;|线上或服务器| server["运行 HTTPS 源站，验证已配置的公网反向代理"]
     direct --&gt; run["前台运行，退出时回收本轮学术服务及自动启动的 JobsIM"]
     public --&gt; run
@@ -122,16 +123,17 @@
     healthy --&gt;|是| access{"检查所选 HTTPS 入口"}
     access --&gt;|本机或同一 Wi-Fi| direct["分别核验本机浏览器和真机入口，提示证书信任"]
     access --&gt;|临时公网| tunnel{"等待域名及公网 HTTPS&lt;br/&gt;默认 60 秒，到点重试一次"}
-    tunnel --&gt;|是| public["显示临时公网地址，联合调试同时显示局域网入口"]
-    tunnel --&gt;|复检失败或进程退出| recovery{"选择穿透处理方式"}
+    tunnel --&gt;|是| public["只显示已验证的临时公网入口"]
+    tunnel --&gt;|复检失败、连接器缺失或退出| recovery{"选择穿透处理方式"}
     recovery --&gt;|继续等待，限存活进程| tunnel
     recovery --&gt;|重建| reconnect["回收旧隧道，申请新域名"]
     reconnect --&gt; tunnel
-    recovery --&gt;|退回、Esc 或无交互| fallback["回收隧道，联合调试回到局域网，单项目回到本机"]
+    recovery --&gt;|取消、无法交互或菜单异常| stop
+    recovery --&gt;|明确选择退回| fallback["回收隧道，联合调试回到局域网，单项目回到本机"]
     access --&gt;|线上或服务器| server["运行 HTTPS 源站，验证已配置的公网反向代理"]
     direct --&gt; run["前台运行，退出时回收本轮学术服务及自动启动的 JobsIM"]
     public --&gt; run
-    fallback --&gt; run
+    fallback --&gt; direct
     server --&gt; run
 </pre>
     </section>
@@ -164,8 +166,8 @@
     tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
     choice --&gt;|继续等待，限原连接器仍在运行| tunnel
     choice --&gt;|重新 Tunnel 穿透| connect
-    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
-    choice --&gt;|Ctrl+C| stop
+    choice --&gt;|确认退回本机部署| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|取消或无法选择| stop
     access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
     direct --&gt; run["前台运行，终端退出时回收本轮进程"]
     public --&gt; run
@@ -202,8 +204,8 @@
     tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
     choice --&gt;|继续等待，限原连接器仍在运行| tunnel
     choice --&gt;|重新 Tunnel 穿透| connect
-    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
-    choice --&gt;|Ctrl+C| stop
+    choice --&gt;|确认退回本机部署| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|取消或无法选择| stop
     access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
     direct --&gt; run["前台运行，终端退出时回收本轮进程"]
     public --&gt; run
@@ -240,8 +242,8 @@
     tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
     choice --&gt;|继续等待，限原连接器仍在运行| tunnel
     choice --&gt;|重新 Tunnel 穿透| connect
-    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
-    choice --&gt;|Ctrl+C| stop
+    choice --&gt;|确认退回本机部署| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|取消或无法选择| stop
     access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
     direct --&gt; run["前台运行，终端退出时回收本轮进程"]
     public --&gt; run
@@ -278,8 +280,8 @@
     tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
     choice --&gt;|继续等待，限原连接器仍在运行| tunnel
     choice --&gt;|重新 Tunnel 穿透| connect
-    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
-    choice --&gt;|Ctrl+C| stop
+    choice --&gt;|确认退回本机部署| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|取消或无法选择| stop
     access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
     direct --&gt; run["前台运行，终端退出时回收本轮进程"]
     public --&gt; run
@@ -316,8 +318,8 @@
     tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
     choice --&gt;|继续等待，限原连接器仍在运行| tunnel
     choice --&gt;|重新 Tunnel 穿透| connect
-    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
-    choice --&gt;|Ctrl+C| stop
+    choice --&gt;|确认退回本机部署| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|取消或无法选择| stop
     access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
     direct --&gt; run["前台运行，终端退出时回收本轮进程"]
     public --&gt; run
@@ -354,8 +356,8 @@
     tunnel --&gt;|复检失败或连接器退出| choice{"fzf 选择下一步"}
     choice --&gt;|继续等待，限原连接器仍在运行| tunnel
     choice --&gt;|重新 Tunnel 穿透| connect
-    choice --&gt;|退回本机部署或 Esc| fallback["回收隧道，保留本机 HTTPS"]
-    choice --&gt;|Ctrl+C| stop
+    choice --&gt;|确认退回本机部署| fallback["回收隧道，保留本机 HTTPS"]
+    choice --&gt;|取消或无法选择| stop
     access --&gt;|服务器| server["本机 HTTPS 或经反向代理验证的公网 HTTPS"]
     direct --&gt; run["前台运行，终端退出时回收本轮进程"]
     public --&gt; run

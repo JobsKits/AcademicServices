@@ -147,13 +147,22 @@ find_reset_program() {
 report_reset_build_progress() {
   trap - EXIT
   trap '[ -z "${delay_pid:-}" ] || kill "$delay_pid" 2>/dev/null; exit 0' HUP TERM
-  while :; do
-    sleep 5 &
+  frame=0
+  while kill -0 "$$" 2>/dev/null; do
+    case "$frame" in 0) mark='|' ;; 1) mark='/' ;; 2) mark='-' ;; *) mark='\' ;; esac
+    frame=$(((frame+1)%4))
+    elapsed=$(($(date +%s) - build_started))
+    width="$(stty size <&2 2>/dev/null)" || width=''
+    width="${width##* }"
+    case "$width" in ''|0|*[!0-9]*) width=80 ;; esac
+    if [ "$width" -ge 48 ]; then line="离线编译归零程序，已用 ${elapsed}s "
+    elif [ "$width" -ge 12 ]; then line="${elapsed}s "
+    else line=''; fi
+    printf '\r\033[2K%s%s' "$line" "$mark" >&2
+    sleep 0.2 &
     delay_pid=$!
     wait "$delay_pid" 2>/dev/null || return 0
     delay_pid=''
-    elapsed=$(($(date +%s) - build_started))
-    printf '正在离线编译归零程序，已等待 %s 秒。\n' "$elapsed" >&2
   done
 }
 # 先收回进度进程，再结束或进入交互菜单。
@@ -162,6 +171,7 @@ stop_reset_build_progress() {
   kill "$progress_pid" 2>/dev/null || :
   wait "$progress_pid" 2>/dev/null || :
   progress_pid=''
+  printf '\r\033[2K' >&2 || :
 }
 # 只清理本轮创建且身份未变的私有目录。
 cleanup_reset_work() {
@@ -179,6 +189,7 @@ build_reset_program() (
   work="$(mktemp -d "$work_base/academic-database-reset.XXXXXXXX")" || return 1
   work_inode="$(ls -di -- "$work" | awk '{print $1}')"
   [ -n "$work_inode" ] || return 1
+  progress_pid=''
   trap cleanup_reset_work EXIT
   trap 'exit 130' INT TERM HUP
   mkdir -p -- "$work/modules/cache" || return 1
@@ -197,15 +208,18 @@ build_reset_program() (
   fi
   printf '%s\n' '正在离线编译归零程序，请稍候。' >&2
   build_started="$(date +%s)"
-  report_reset_build_progress &
-  progress_pid=$!
+  if reset_color_supported 2; then
+    report_reset_build_progress &
+    progress_pid=$!
+  fi
   build_status=0
   GOENV=off GOFLAGS='' GOTOOLCHAIN=local GOTELEMETRY=off CGO_ENABLED=0 GOWORK=off \
     GOPROXY=off GONOPROXY=none GOSUMDB=off GOVCS='*:off' GOTMPDIR="$work" \
     GOMODCACHE="$work/modules" GOCACHE="$work/build" \
     "$reset_go" build -buildvcs=false -mod=readonly -modcacherw -modfile="$work/reset.mod" \
-      -o "$work/server" ./cmd/server || build_status=$?
+      -o "$work/server" ./cmd/server 2>"$work/build.log" || build_status=$?
   stop_reset_build_progress
+  if [ -s "$work/build.log" ]; then cat "$work/build.log" >&2; fi
   elapsed=$(($(date +%s) - build_started))
   if [ "$build_status" -ne 0 ]; then
     printf '归零程序编译失败，耗时 %s 秒（退出码 %s）。\n' "$elapsed" "$build_status" >&2

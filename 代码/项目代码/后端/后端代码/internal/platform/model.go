@@ -222,8 +222,12 @@ type State struct {
 	ShopOrders     map[string]*ShopOrder    `json:"shop_orders"`
 	ShopReceipts   map[string]ShopReceipt   `json:"shop_receipts"`
 	ShopImageSends map[string]ShopImageSend `json:"shop_image_sends,omitempty"`
+	ShopChats      map[string]ShopChat      `json:"shop_chats,omitempty"`
+	ShopTeachers   map[string]ShopTeacher   `json:"shop_teachers,omitempty"`
+	ShopNotices    map[string]shopNotice    `json:"shop_notices,omitempty"`
 	ShopAudit      []ShopEvent              `json:"shop_audit"`
 	Banners        map[string]*Banner       `json:"banners"`
+	BannersCleared bool                     `json:"banners_cleared,omitempty"`
 	Accounts       map[string]Account       `json:"accounts,omitempty"`
 
 	RegistrationEmailVerificationRequired *bool `json:"registration_email_verification_required,omitempty"`

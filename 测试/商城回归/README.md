@@ -81,6 +81,6 @@ python3 './测试/运行测试.py/运行测试.py' --group go --group http --gro
 | 输入与可读性 | 物理点击不被透明层拦截；单一真实链接焦点，屏外自动滚入，Tab／Enter可进入详情；德文200%字号三弹窗通过Widget测试 | [键盘](./证据/键盘操作检查.json)、Flutter缩放用例；不将系统文字倍率写成真机已验 |
 | 离线语言 | Qt注册随包中日韩／藏文字体，保留OFL许可；Web离线无外部字体请求 | [桌面藏文](./证据/页面/桌面藏文预览.png)、字体字形用例、离线页面检查 |
 
-账户入口验收覆盖游客首页、完整登录／注册／忘记密码门、邮箱验证码、头像上传、正式后台登录保护与Demo后台自动进入。新增外置测试位于 [Flutter账户体验](../前端/移动端/Flutter/auth_experience_test.dart)、[账户仓库](../前端/移动端/Flutter/auth_repository_test.dart)；小程序与桌面各自验证账户API消费。页面与构建哈希记录位于 [账户入口证据](证据/账户入口/验证结果.json)。真实SMTP送达、微信真机及Windows原生安装分别另验。
+账户入口验收覆盖游客首页、完整登录／注册／忘记密码门、邮箱验证码、头像上传、正式后台登录保护、测试部署凭据预填和手动确认，以及无预填时原有的 Demo 自动进入。新增外置测试位于 [Flutter账户体验](../前端/移动端/Flutter/auth_experience_test.dart)、[账户仓库](../前端/移动端/Flutter/auth_repository_test.dart)；小程序与桌面各自验证账户API消费。页面与构建哈希记录位于 [账户入口证据](证据/账户入口/验证结果.json)。真实SMTP送达、微信真机及Windows原生安装分别另验。
 
 <a id="🔚" href="#前言" style="font-size:17px; color:green; font-weight:bold;">我是有底线的➤点我回到首页</a>

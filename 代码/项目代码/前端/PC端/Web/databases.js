@@ -7,9 +7,11 @@ function updateJumps() {
 
 async function applyShopPreferences() {
   const theme = localStorage.getItem('zhixu-native-theme');
-  if (theme === 'light' || theme === 'dark') root.dataset.theme = theme;
-  const language = localStorage.getItem('zhixu-native-language');
-  if (!language || language === 'zh' || location.protocol === 'file:') return;
+  if (location.protocol === 'file:') return;
+  const { themes, resolveLanguage } = await import('./preferences.js');
+  if (themes.includes(theme)) root.dataset.theme = theme;
+  const language = resolveLanguage(localStorage.getItem('zhixu-native-language'));
+  if (language === 'zh') return;
   const response = await fetch('Assets/shop_strings.json');
   const strings = await response.json();
   if (!Object.hasOwn(strings, language)) return;

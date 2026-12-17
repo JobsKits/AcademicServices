@@ -28,34 +28,35 @@ import (
 )
 
 type Config struct {
-	Environment          string
-	Listen               string
-	DataDir              string
-	DatabaseURL          string
-	DeploymentStorage    string
-	DebugPostgresRoot    string
-	DebugAdminPrefillKey string
-	AdminStaticDir       string
-	ClientStaticDir      string
-	Origins              []string
-	AdminPassword        string
-	CustomerPassword     string
-	PaymentMode          string
-	ShopPaymentQR        string
-	JobsIMBaseURL        string
-	JobsIMHostToken      string
-	JobsIMDebugRoots     *x509.CertPool
-	JobsIMWidget         []byte
-	DemoMode             bool
-	LANDebugHTTPS        bool
-	LocalTLSCert         string
-	LocalTLSKey          string
-	SMTPHost             string
-	SMTPPort             string
-	SMTPUsername         string
-	SMTPPassword         string
-	SMTPFrom             string
-	SMTPTLSMode          string
+	Environment            string
+	Listen                 string
+	DataDir                string
+	DatabaseURL            string
+	DeploymentStorage      string
+	DebugPostgresRoot      string
+	DebugAdminPrefillKey   string
+	DeploymentAdminPrefill bool
+	AdminStaticDir         string
+	ClientStaticDir        string
+	Origins                []string
+	AdminPassword          string
+	CustomerPassword       string
+	PaymentMode            string
+	ShopPaymentQR          string
+	JobsIMBaseURL          string
+	JobsIMHostToken        string
+	JobsIMDebugRoots       *x509.CertPool
+	JobsIMWidget           []byte
+	DemoMode               bool
+	LANDebugHTTPS          bool
+	LocalTLSCert           string
+	LocalTLSKey            string
+	SMTPHost               string
+	SMTPPort               string
+	SMTPUsername           string
+	SMTPPassword           string
+	SMTPFrom               string
+	SMTPTLSMode            string
 }
 
 func LoadConfig() (Config, error) {
@@ -63,6 +64,7 @@ func LoadConfig() (Config, error) {
 	c.DeploymentStorage = os.Getenv("ACADEMIC_DEPLOYMENT_STORAGE")
 	c.DebugPostgresRoot = os.Getenv("ACADEMIC_DEBUG_POSTGRES_ROOT")
 	c.DebugAdminPrefillKey = os.Getenv("ACADEMIC_DEBUG_ADMIN_PREFILL_KEY")
+	c.DeploymentAdminPrefill = os.Getenv("ACADEMIC_DEPLOYMENT_ADMIN_PREFILL") == "1"
 	defaultPaymentMode := "mock"
 	if c.Environment == "production" || c.Environment == "debug" {
 		defaultPaymentMode = "manual"
@@ -263,9 +265,10 @@ func defaultClientStaticDir() string {
 }
 
 type credential struct {
-	user User
-	salt []byte
-	hash []byte
+	user         User
+	jobsIMUserID string
+	salt         []byte
+	hash         []byte
 }
 type session struct {
 	user    User
@@ -276,18 +279,19 @@ type loginRate struct {
 	since time.Time
 }
 type API struct {
-	engine       *Engine
-	config       Config
-	credentials  map[string]credential
-	mu           sync.Mutex
-	sessions     map[string]session
-	rates        map[string]loginRate
-	static       http.Handler
-	clientStatic http.Handler
-	adminPrefill *deploymentAdminPrefill
-	emailCodes   map[string]emailChallenge
-	emailRates   map[string]loginRate
-	sendEmail    func(context.Context, string, string, string) error
+	engine          *Engine
+	config          Config
+	credentials     map[string]credential
+	mu              sync.Mutex
+	sessions        map[string]session
+	rates           map[string]loginRate
+	static          http.Handler
+	clientStatic    http.Handler
+	adminPrefill    *deploymentPrefill
+	customerPrefill *deploymentPrefill
+	emailCodes      map[string]emailChallenge
+	emailRates      map[string]loginRate
+	sendEmail       func(context.Context, string, string, string) error
 }
 
 func NewAPI(engine *Engine, c Config) *API {
@@ -301,6 +305,7 @@ func NewAPI(engine *Engine, c Config) *API {
 		engine.PaymentMode = "manual"
 	}
 	engine.shopIsolatedDemo = c.DemoMode || c.LANDebugHTTPS && c.Environment != "debug"
+	engine.shopDebugTeachers = c.Environment != "production" && !engine.shopIsolatedDemo && engine.PaymentMode == "manual"
 	if engine.shopIsolatedDemo {
 		engine.JobsIM = nil
 	} else if c.JobsIMBaseURL != "" || c.JobsIMHostToken != "" {
@@ -315,23 +320,31 @@ func NewAPI(engine *Engine, c Config) *API {
 	}
 	a := &API{engine: engine, config: c, credentials: map[string]credential{}, sessions: map[string]session{}, rates: map[string]loginRate{}, emailCodes: map[string]emailChallenge{}, emailRates: map[string]loginRate{}}
 	a.sendEmail = a.deliverEmail
-	a.adminPrefill = newDeploymentAdminPrefill(c)
+	a.adminPrefill = newDeploymentPrefill(c, "admin", "/admin/", c.AdminPassword)
+	a.customerPrefill = newDeploymentPrefill(c, "customer", "/client/", c.CustomerPassword)
 	a.addUser("admin", c.AdminPassword, User{ID: "admin", Name: "运营管理员", Role: "admin"})
 	a.addUser("customer", c.CustomerPassword, User{ID: "customer", Name: "客户", Role: "customer"})
 	if c.Environment != "production" {
 		a.addUser("customer2", c.CustomerPassword, User{ID: "customer2", Name: "第二位客户", Role: "customer"})
+		if engine.shopDebugTeachers {
+			a.addUser("customer3", c.CustomerPassword, User{ID: "customer3", Name: "第三位客户", Role: "customer"})
+		}
 	}
 	if c.AdminStaticDir != "" {
-		a.static = spa(c.AdminStaticDir, "/admin/")
+		a.static = shopSPA(c.AdminStaticDir, "/admin/", a.adminPrefill, false)
 	}
 	if c.ClientStaticDir != "" {
-		a.clientStatic = spa(c.ClientStaticDir, "/client/")
+		a.clientStatic = shopSPA(c.ClientStaticDir, "/client/", a.customerPrefill, c.Environment == "debug")
 	}
 	return a
 }
 
 // Serve only files under the configured root, with index fallback for extensionless routes.
 func spa(dir, prefix string) http.Handler {
+	return shopSPA(dir, prefix, nil, false)
+}
+
+func shopSPA(dir, prefix string, prefill *deploymentPrefill, debug bool) http.Handler {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return http.NotFoundHandler()
@@ -364,6 +377,14 @@ func spa(dir, prefix string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		// 在解析真实路径后限制调试说明，避免文件别名绕过页脚的显示条件。
+		if !debug && prefix == "/client/" {
+			switch strings.ToLower(filepath.Base(resolved)) {
+			case "databases.html", "databases.js", "databases.css":
+				http.NotFound(w, r)
+				return
+			}
+		}
 		f, err := os.Open(resolved)
 		if err != nil {
 			http.NotFound(w, r)
@@ -373,6 +394,9 @@ func spa(dir, prefix string) http.Handler {
 		info, err = f.Stat()
 		if err != nil || info.IsDir() {
 			http.NotFound(w, r)
+			return
+		}
+		if prefill != nil && name == "" && prefill.serveLoginPage(w, r, f, info.Size()) {
 			return
 		}
 		http.ServeContent(w, r, filepath.Base(resolved), info.ModTime(), f)
@@ -389,7 +413,7 @@ func (a *API) addUser(name, password string, user User) {
 	if err != nil {
 		panic(err)
 	}
-	a.credentials[name] = credential{user, salt, h}
+	a.credentials[name] = credential{user: user, salt: salt, hash: h}
 }
 func respond(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -474,10 +498,17 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		c = a.credentials["customer"]
 	}
-	h, _ := pbkdf2.Key(sha256.New, in.Password, c.salt, 210000, 32)
-	if !ok || subtle.ConstantTimeCompare(h, c.hash) != 1 {
-		fail(w, &Problem{401, "unauthorized", "账号或密码不正确"})
-		return
+	if c.jobsIMUserID != "" {
+		if err := a.engine.verifyTeacherLogin(r.Context(), c, in.Password); err != nil {
+			fail(w, err)
+			return
+		}
+	} else {
+		h, _ := pbkdf2.Key(sha256.New, in.Password, c.salt, 210000, 32)
+		if !ok || subtle.ConstantTimeCompare(h, c.hash) != 1 {
+			fail(w, &Problem{401, "unauthorized", "账号或密码不正确"})
+			return
+		}
 	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -488,7 +519,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	// A concurrent reset must not publish a new session from the old password.
 	current, stillValid, lookupErr := a.findCredential(r.Context(), in.Account)
-	if lookupErr != nil || !stillValid || subtle.ConstantTimeCompare(current.hash, c.hash) != 1 {
+	if lookupErr != nil || !stillValid || current.user.ID != c.user.ID || current.jobsIMUserID != c.jobsIMUserID || subtle.ConstantTimeCompare(current.hash, c.hash) != 1 {
 		a.mu.Unlock()
 		if lookupErr != nil {
 			fail(w, lookupErr)
@@ -588,8 +619,12 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.login(w, r)
 		return
 	}
-	if r.URL.Path == debugAdminPrefillRoute || r.URL.Path == debugAdminPrefillRoute+"/issue" {
-		a.serveDebugAdminPrefill(w, r)
+	switch r.URL.Path {
+	case debugAdminPrefillRoute, debugAdminPrefillRoute + "/issue":
+		a.adminPrefill.serve(w, r)
+		return
+	case debugCustomerPrefillRoute, debugCustomerPrefillRoute + "/issue":
+		a.customerPrefill.serve(w, r)
 		return
 	}
 	if a.publicAuth(w, r) {

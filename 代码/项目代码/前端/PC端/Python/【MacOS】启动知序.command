@@ -436,6 +436,7 @@ show_script_intro_and_wait() {
     fi
     print -r -- "构建会清理本应用 Dist 内旧包，生成APP+DMG；成功后定位产物并启动本次软件。"
     print -r -- "缺少兼容 Python 时，解析官方稳定 uv 并校验 SHA256，在工程 .tools 取得项目范围内的稳定 Python。"
+    print -r -- "uv 版本与 SHA-256 只取自 GitHub。仅大陆尝试高校镜像，境外及未知地区仅用官方线路。"
     print -r -- "来源：https://github.com/astral-sh/uv/releases/latest；依赖：https://pypi.org/"
     print -r -- "日志：${LOG_FILE}；Ctrl+C取消。"
     local answer=""
@@ -459,9 +460,141 @@ load_python_requirement() {
 test_python() {
     [[ -n "$1" && -x "$1" ]] && "$1" -c 'import sys; version = lambda x: tuple(map(int, x.split("."))); assert version(sys.argv[1]) <= sys.version_info[:2] < version(sys.argv[2]) and sys.version_info.releaselevel == "final"' "$PYTHON_MIN" "$PYTHON_MAX" 2>/dev/null
 }
+# 只在本轮确需取得 uv 归档时判断出口，地区冲突和断网均按未知处理。
+zhixu_uv_region() (
+  jobs_region=${JOBS_DOWNLOAD_REGION:-}
+  if [ -z "$jobs_region" ]; then
+    jobs_trace=$(/usr/bin/curl -q -fsS --output - --connect-timeout 2 --max-time 3 --max-filesize 4096 \
+      https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null) || {
+      jobs_result=$?
+      case "$jobs_result" in 129|130|131|137|143) return "$jobs_result" ;; esac
+      jobs_trace=''
+    }
+    jobs_region=$(printf '%s\n' "$jobs_trace" | LC_ALL=C /usr/bin/awk '
+      /^loc=/ {n++; if ($0 ~ /^loc=[A-Z][A-Z]$/) code=substr($0,5)}
+      END {if (n==1) print code}')
+  fi
+  case "$jobs_region" in
+    CN|cn) printf '%s\n' CN ;;
+    ''|XX|T1) printf '%s\n' unknown ;;
+    [A-Z][A-Z]|overseas|OVERSEAS) printf '%s\n' overseas ;;
+    *) printf '%s\n' unknown ;;
+  esac
+)
+# 官方发布目录和摘要只走 GitHub。网络故障时先换 HTTP 版本，再可中断地退避。
+zhixu_uv_official() (
+  jobs_delay=2
+  while :; do
+    for jobs_mode in auto http1; do
+      jobs_http=--show-error
+      [ "$jobs_mode" = auto ] || jobs_http=--http1.1
+      jobs_reply=$(/usr/bin/curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 5 \
+        --speed-time 8 --speed-limit 1024 --max-time 20 "$jobs_http" "$@") && {
+        printf '%s' "$jobs_reply"
+        return 0
+      }
+      jobs_result=$?
+      case "$jobs_result" in
+        5|6|7|16|18|28|35|52|55|56|92) ;;
+        *) return "$jobs_result" ;;
+      esac
+    done
+    printf 'uv 官方请求中断，%s 秒后重试，Ctrl+C 取消。\n' "$jobs_delay" >&2
+    /bin/sleep "$jobs_delay" || return $?
+    [ "$jobs_delay" -ge 16 ] || jobs_delay=$((jobs_delay * 2))
+  done
+)
+# 镜像只接收无认证的公开文件名。校验范围和 gzip 文件头，避免把首页当成下载样本。
+zhixu_uv_probe() (
+  jobs_sample="$2/sample"
+  jobs_metrics=$(/usr/bin/curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    --connect-timeout 3 --max-time 8 --range 0-65535 --max-filesize 65536 \
+    --dump-header "$jobs_sample.headers" --output "$jobs_sample" \
+    --write-out '%{http_code} %{size_download} %{time_starttransfer} %{speed_download}' "$1") || return $?
+  case "$jobs_metrics" in '206 65536 '*) ;; *) return 1 ;; esac
+  [ "$(/usr/bin/od -An -N2 -tx1 "$jobs_sample" | /usr/bin/tr -d ' \n')" = 1f8b ] || return 1
+  LC_ALL=C /usr/bin/awk '
+    /^HTTP\// {ok=0}
+    tolower($1)=="content-range:" && $2=="bytes" && $3 ~ /^0-65535\/[0-9]+\r?$/ {
+      split($3, limits, "/"); ok=(limits[2]+0 > 65536)
+    }
+    END {exit !ok}' "$jobs_sample.headers" || return 1
+  printf 'uv 样本 64 KiB，%s B/s。\n' "${jobs_metrics##* }" >&2
+)
+# 摘要已由官方取得。只在本次下载中启用选路，失败文件留在私有临时目录。
+zhixu_uv_fetch() (
+  jobs_tag=$1
+  jobs_file=$2
+  jobs_stage=$3
+  jobs_sha=$4
+  jobs_delay=2
+  jobs_origin="https://github.com/astral-sh/uv/releases/download/$jobs_tag/$jobs_file"
+  while :; do
+    jobs_region=$(zhixu_uv_region) || return $?
+    set -- official http1
+    if [ "$jobs_region" = CN ] && [ ! -f "${CURL_HOME:-$HOME}/.curlrc" ] &&
+       [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/curlrc" ] && [ ! -f "$HOME/.curlrc" ]; then
+      set -- mirror "$@"
+    fi
+    for jobs_route in "$@"; do
+      jobs_url=$jobs_origin
+      case "$jobs_route" in
+        mirror) jobs_url="https://mirrors.sdu.edu.cn/github-release/astral-sh_uv/$jobs_tag/$jobs_file"; jobs_option=-q ;;
+        official) jobs_option=--show-error ;;
+        http1) jobs_option=--http1.1 ;;
+      esac
+      if [ -t 2 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ] &&
+         [ "${PLAIN_OUTPUT:-}" != 1 ] && [ "${IS_SOURCETREE_RUNTIME:-}" != 1 ]; then
+        printf 'uv 下载出口 %s · \033[34;4m%s\033[0m (%s)\n' "$jobs_region" "$jobs_url" "$jobs_route" >&2
+      else
+        printf 'uv 下载出口 %s · %s (%s)\n' "$jobs_region" "$jobs_url" "$jobs_route" >&2
+      fi
+      jobs_result=0
+      if [ "$jobs_route" = mirror ]; then
+        zhixu_uv_probe "$jobs_url" "$jobs_stage" || jobs_result=$?
+      fi
+      if [ "$jobs_result" -eq 0 ]; then
+        /usr/bin/curl "$jobs_option" --fail --show-error --location --proto '=https' --proto-redir '=https' \
+          --tlsv1.2 --connect-timeout 5 --speed-limit 65536 --speed-time 20 --max-filesize 134217728 \
+          --output "$jobs_stage/$jobs_file" "$jobs_url" || jobs_result=$?
+      fi
+      if [ "$jobs_result" -eq 0 ]; then
+        jobs_actual=$(/usr/bin/shasum -a 256 "$jobs_stage/$jobs_file") || return 1
+        jobs_actual=${jobs_actual%% *}
+        [ "$jobs_actual" != "$jobs_sha" ] || return 0
+        printf 'uv SHA-256 不匹配，未解压或执行。\n' >&2
+        [ "$jobs_route" = mirror ] || return 1
+        continue
+      fi
+      printf 'uv %s 线路请求失败（%s）。\n' "$jobs_route" "$jobs_result" >&2
+      case "$jobs_result" in
+        23|26|27|126|127|129|130|131|137|143) return "$jobs_result" ;;
+        5|6|7|16|18|28|35|52|55|56|92) ;;
+        *) [ "$jobs_route" = mirror ] || return "$jobs_result" ;;
+      esac
+    done
+    printf 'uv 线路中断或连续 20 秒低于 64 KiB/s，%s 秒后重测，Ctrl+C 取消。\n' "$jobs_delay" >&2
+    /bin/sleep "$jobs_delay" || return $?
+    [ "$jobs_delay" -ge 16 ] || jobs_delay=$((jobs_delay * 2))
+  done
+)
+# 归档和摘要先写入私有目录，通过官方 SHA-256 才放入对应架构缓存。
+download_uv_asset() (
+    local tag="$1" asset="$2" cache="$3" stage expected
+    stage=$(/usr/bin/mktemp -d "$cache/.uv.XXXXXXXX") || return 1
+    trap '/bin/rm -r -- "$stage"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' HUP TERM
+    zhixu_uv_official --max-filesize 4096 --output "$stage/$asset.sha256" \
+        "https://github.com/astral-sh/uv/releases/download/$tag/$asset.sha256" || return $?
+    expected=$(/usr/bin/awk 'NR==1 {print tolower($1)}' "$stage/$asset.sha256") || return 1
+    [[ "$expected" =~ '^[a-f0-9]{64}$' ]] || { print -u2 'uv 官方 SHA-256 格式无效。'; return 1; }
+    zhixu_uv_fetch "$tag" "$asset" "$stage" "$expected" || return $?
+    /bin/mv -f "$stage/$asset" "$stage/$asset.sha256" "$cache/" || return 1
+)
 resolve_uv_release() {
     local metadata tag
-    metadata="$(/usr/bin/curl -fsS --proto '=https' --connect-timeout 10 --max-time 30 https://api.github.com/repos/astral-sh/uv/releases/latest)" || return 1
+    metadata="$(zhixu_uv_official --max-filesize 1048576 https://api.github.com/repos/astral-sh/uv/releases/latest)" || return $?
     tag="$(printf '%s' "$metadata" | /usr/bin/plutil -extract tag_name raw -o - -)" || return 1
     [[ "$tag" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] || return 1
     print -r -- "$tag"
@@ -479,21 +612,15 @@ ensure_python() {
     local arch="$(uname -m)"
     [[ "$arch" == arm64 ]] && arch=aarch64
     [[ "$arch" == aarch64 || "$arch" == x86_64 ]] || { print -u2 '不支持该CPU架构'; exit 1; }
-    local uv_tag
-    uv_tag="$(resolve_uv_release)" || { print -u2 '无法确认 Astral uv 官方稳定发布。'; return 1; }
+    local uv_tag request_result
+    uv_tag="$(resolve_uv_release)" || { request_result=$?; print -u2 '无法确认 Astral uv 官方稳定发布。'; return "$request_result"; }
     local tools="${PROJECT}/.tools" request="cpython${PYTHON_RANGE}"
     local asset="uv-${arch}-apple-darwin.tar.gz"
-    local source="https://github.com/astral-sh/uv/releases/download/${uv_tag}/${asset}"
     local cache="${tools}/uv/${uv_tag}/${arch}"
     local uv="${cache}/uv-${arch}-apple-darwin/uv"
     if [[ ! -x "$uv" ]]; then
         mkdir -p "$cache"
-        print -r -- "来源：${source} → ${cache}"
-        /usr/bin/curl -fL --proto '=https' --proto-redir '=https' --retry 2 "$source" -o "${cache}/${asset}"
-        /usr/bin/curl -fL --proto '=https' --proto-redir '=https' --retry 2 "${source}.sha256" -o "${cache}/${asset}.sha256"
-        local expected="$(awk 'NR==1 {print $1}' "${cache}/${asset}.sha256")"
-        local actual="$(shasum -a 256 "${cache}/${asset}" | awk '{print $1}')"
-        [[ "$expected" =~ '^[a-f0-9]{64}$' && "$expected" == "$actual" ]] || { print -u2 'uv校验失败'; exit 1; }
+        download_uv_asset "$uv_tag" "$asset" "$cache" || return $?
         tar -xzf "${cache}/${asset}" -C "$cache"
     fi
     local uv_version

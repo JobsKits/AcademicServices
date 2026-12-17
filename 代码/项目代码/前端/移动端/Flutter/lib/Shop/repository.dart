@@ -9,6 +9,40 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../Data/models.dart';
 import '../Data/repository.dart' show ApiFailure, WorkspaceRepository;
 
+int? parseShopPrice(String value) {
+  if (!RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(value)) return null;
+  final parts = value.split('.');
+  final whole = int.tryParse(parts.first);
+  if (whole == null || whole > 1000000000) return null;
+  final minor =
+      whole * 100 +
+      int.parse(parts.length == 1 ? '0' : parts.last.padRight(2, '0'));
+  return minor >= 0 && minor <= 100000000000 ? minor : null;
+}
+
+bool isValidShopEmail(String value) {
+  final address = value.trim();
+  final parts = address.split('@');
+  if (parts.length != 2 || address.length > 254) return false;
+  final local = parts.first;
+  if (local.length > 64 ||
+      local.startsWith('.') ||
+      local.endsWith('.') ||
+      local.contains('..') ||
+      !RegExp(r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+$").hasMatch(local)) {
+    return false;
+  }
+  final domain = parts.last.split('.');
+  final label = RegExp(r'^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$');
+  return domain.length > 1 && domain.every(label.hasMatch);
+}
+
+void _validateBinding(String email, String code) {
+  if (!isValidShopEmail(email)) throw ApiFailure('invalidEmail');
+  if (code.trim().isEmpty) throw ApiFailure('required');
+  if (!RegExp(r'^[0-9]{6}$').hasMatch(code)) throw ApiFailure('invalidCode');
+}
+
 final shopSamples = <Json>[
   for (final entry in [
     ['graduation', 'outline', '论文提纲', 'course', '从选题到结构的论文提纲辅导', '49800'],
@@ -76,6 +110,8 @@ class ShopPending {
   final Json body;
 }
 
+typedef ShopAvatar = ({String id, String url, bool current});
+
 class ShopRepository extends ChangeNotifier {
   ShopRepository({
     required String baseUrl,
@@ -103,23 +139,33 @@ class ShopRepository extends ChangeNotifier {
   List<Json> products = shopSamples.map(copy).toList(), orders = [];
   List<Json> banners = defaultShopBanners();
   Json shopConfig = {'demo_mode': false};
-  bool get registrationEmailVerificationRequired =>
-      shopConfig['registration_email_verification_required'] != false;
   int _bannerSequence = 0, _configSequence = 0;
   bool _bannersKnown = false;
   List<Json> get demoCredentials =>
       shopConfig['demo_mode'] == true && shopConfig['demo_credentials'] is List
       ? objects(shopConfig['demo_credentials'])
       : [];
+  List<Json> get orderedBanners => [...banners]
+    ..sort((a, b) {
+      final order = (a['sort_order'] as int).compareTo(b['sort_order'] as int);
+      if (order != 0) return order;
+      return (a['id'] as String).compareTo(b['id'] as String);
+    });
+
+  int get nextBannerOrder {
+    if (banners.isEmpty) return 0;
+    return min((orderedBanners.last['sort_order'] as int) + 1, 1000000);
+  }
+
   List<Json> get visibleBanners {
-    final list = banners.where((b) => b['active'] == true).toList()
-      ..sort(
-        (a, b) => (a['sort_order'] as int).compareTo(b['sort_order'] as int),
-      );
+    final list = orderedBanners.where((b) => b['active'] == true).toList();
     return list.isEmpty && !_bannersKnown ? defaultShopBanners() : list;
   }
 
   final List<Json> _demoOrders = [];
+  List<Json> teachers = [], teachingOrders = [];
+  Json? teachingProfile;
+  int _teacherSequence = 0, _assignmentSequence = 0, _orderSequence = 0;
   ShopPending? pending;
   int _generation = 0, _sequence = 0;
   bool _writing = false;
@@ -146,7 +192,15 @@ class ShopRepository extends ChangeNotifier {
     });
     if (body != null) request.body = jsonEncode(body);
     final duration = Duration(
-      milliseconds: path == '/auth/email-code' || body?['action'] == 'mark_paid'
+      milliseconds:
+          path == '/auth/email-code' ||
+              path.startsWith('/admin/teachers') ||
+              [
+                'mark_paid',
+                'send_teacher',
+                'confirm_received',
+                'accept_trial',
+              ].contains(body?['action'])
           ? max(timeoutMs, 15000)
           : timeoutMs,
     );
@@ -204,7 +258,7 @@ class ShopRepository extends ChangeNotifier {
     return result;
   }
 
-  List<Json> _orders(dynamic value) {
+  List<Json> _orders(dynamic value, {bool teaching = false}) {
     if (value is! List) throw const FormatException('Missing orders');
     final result = objects(value);
     for (final order in result) {
@@ -222,7 +276,11 @@ class ShopRepository extends ChangeNotifier {
           ].contains(order['status'])) {
         throw const FormatException('Invalid order');
       }
-      if (!admin && user != null && order['owner_id'] != user!['id']) {
+      if (teaching) {
+        if (user == null || order['course']?['teacher_id'] != user!['id']) {
+          throw const FormatException('Assignment mismatch');
+        }
+      } else if (!admin && user != null && order['owner_id'] != user!['id']) {
         throw const FormatException('Order ownership mismatch');
       }
     }
@@ -237,12 +295,13 @@ class ShopRepository extends ChangeNotifier {
         admin && adminCatalogue ? '/admin/products' : '/products',
       );
       final nextProducts = _products(result['products']);
+      final orderSequence = ++_orderSequence;
       final nextOrders = user == null
           ? <Json>[]
           : _orders((await _request('GET', '/shop-orders'))['orders']);
       if (generation != _generation || sequence != _sequence) return;
       products = nextProducts;
-      orders = nextOrders;
+      if (orderSequence == _orderSequence) orders = nextOrders;
       demo = false;
       refreshError = null;
     } catch (e) {
@@ -251,7 +310,84 @@ class ShopRepository extends ChangeNotifier {
       refreshError = demo ? null : 'updateFailed';
     }
     notifyListeners();
-    await Future.wait([loadConfiguration(), loadBanners()]);
+    await Future.wait([
+      loadConfiguration(),
+      loadBanners(),
+      if (token != null && !admin) loadTeachingOrders(),
+    ]);
+  }
+
+  Future<void> reloadOrders() async {
+    if (token == null) throw ApiFailure('signInFirst');
+    final session = _generation, sequence = ++_orderSequence;
+    final result = await _request('GET', '/shop-orders');
+    if (session != _generation || sequence != _orderSequence) return;
+    orders = _orders(result['orders']);
+    notifyListeners();
+  }
+
+  Future<void> loadTeachingOrders() async {
+    final session = _generation, sequence = ++_assignmentSequence;
+    if (token == null || admin) return;
+    try {
+      final response = await _request('GET', '/teacher-orders');
+      if (_generation != session || _assignmentSequence != sequence) return;
+      final profile = response['teacher'];
+      final own = profile is Map && profile['id'] == user?['id'];
+      teachingOrders = own ? _orders(response['orders'], teaching: true) : [];
+      teachingProfile = own ? object(profile) : null;
+    } catch (error) {
+      if (_generation != session || _assignmentSequence != sequence) return;
+      if (error is ApiFailure && error.status == 403) {
+        teachingProfile = null;
+        teachingOrders = [];
+      } else if (teachingProfile != null) {
+        refreshError = 'updateFailed';
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> loadTeachers() async {
+    if (!admin || token == null) throw ApiFailure('signInFirst');
+    final session = _generation, sequence = ++_teacherSequence;
+    final result = await _request('GET', '/admin/teachers');
+    if (_generation != session || _teacherSequence != sequence) return;
+    if (result['teachers'] is! List) throw ApiFailure('updateFailed');
+    teachers = objects(result['teachers']);
+    notifyListeners();
+  }
+
+  Future<Json> registerTeacher(String nickname) async {
+    if (!admin || token == null) throw ApiFailure('signInFirst');
+    return _write(
+      'POST',
+      '/admin/teachers/register',
+      {'nickname': nickname},
+      liveOnly: true,
+    );
+  }
+
+  Future<Json> saveTeacher({
+    required String id,
+    int? version,
+    String? nickname,
+    String? avatar,
+  }) async {
+    if (!admin || token == null) throw ApiFailure('signInFirst');
+    return _write(
+      version == null ? 'POST' : 'PUT',
+      version == null
+          ? '/admin/teachers'
+          : '/admin/teachers/${Uri.encodeComponent(id)}',
+      {
+        if (version == null) 'id': id,
+        'expected_version': ?version,
+        'nickname': ?nickname,
+        'avatar_url': ?avatar,
+      },
+      liveOnly: true,
+    );
   }
 
   Future<void> loadConfiguration() async {
@@ -395,6 +531,10 @@ class ShopRepository extends ChangeNotifier {
   Future<Json> requestEmailCode(String email, {required String purpose}) async {
     final generation = _generation, target = baseUrl;
     email = email.trim().toLowerCase();
+    if (!isValidShopEmail(email) ||
+        !['register', 'reset_password'].contains(purpose)) {
+      throw ApiFailure('invalidEmail');
+    }
     try {
       final result = await _request('POST', '/auth/email-code', {
         'email': email,
@@ -409,10 +549,6 @@ class ShopRepository extends ChangeNotifier {
       _checkAuthContext(generation, target);
       if (e is ApiFailure && e.code == 'email_unavailable') rethrow;
       if (!demoMode || !_fallback(e)) rethrow;
-      if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email) ||
-          !['register', 'reset_password'].contains(purpose)) {
-        throw ApiFailure('invalidEmail');
-      }
       final prior = _demoCodes['$email:$purpose'];
       if (prior != null &&
           DateTime.now().difference(prior['sent'] as DateTime).inSeconds < 60) {
@@ -489,10 +625,11 @@ class ShopRepository extends ChangeNotifier {
     username = username.trim();
     _validateAccountInput(username, password, confirmPassword);
     if (username.isEmpty) throw ApiFailure('invalidUsername');
+    _validateBinding(email, code);
     try {
       await _request('POST', '/auth/register', {
-        if (email.isNotEmpty) 'email': email,
-        if (email.isNotEmpty && code.isNotEmpty) 'code': code,
+        'email': email,
+        'code': code,
         'username': username,
         'password': password,
         'confirm_password': confirmPassword,
@@ -501,17 +638,10 @@ class ShopRepository extends ChangeNotifier {
     } catch (e) {
       _checkAuthContext(generation, target);
       if (!demoMode || !_fallback(e)) rethrow;
-      final verifyEmail =
-          email.isNotEmpty &&
-          (registrationEmailVerificationRequired || code.isNotEmpty);
-      if (email.isNotEmpty &&
-          !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
-        throw ApiFailure('invalidEmail');
-      }
-      if (verifyEmail) _verifyDemoCode(email, 'register', code);
+      _verifyDemoCode(email, 'register', code);
       if (_demoAccounts.values.any(
             (row) =>
-                (verifyEmail && row['auth_email'] == email) ||
+                row['auth_email'] == email ||
                 '${row['username']}'.toLowerCase() == username.toLowerCase(),
           ) ||
           ['admin', 'customer'].contains(username.toLowerCase())) {
@@ -523,13 +653,13 @@ class ShopRepository extends ChangeNotifier {
         'role': 'customer',
         'name': username,
         'username': username,
-        if (email.isNotEmpty) 'email': email,
-        if (verifyEmail) 'auth_email': email,
+        'email': email,
+        'auth_email': email,
         'password': password,
         'avatar_url': '',
         'avatar_color': Random.secure().nextInt(0xffffff),
       };
-      if (verifyEmail) _demoCodes.remove('$email:register');
+      _demoCodes.remove('$email:register');
     }
     await login(username, password);
   }
@@ -543,6 +673,7 @@ class ShopRepository extends ChangeNotifier {
     final generation = _generation, target = baseUrl;
     email = email.trim().toLowerCase();
     _validateAccountInput('', password, confirmPassword);
+    _validateBinding(email, code);
     try {
       await _request('POST', '/auth/reset-password', {
         'email': email,
@@ -601,12 +732,95 @@ class ShopRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  // 离线演示只在本次管理员会话内保留图片，真实账号仅使用本人接口。
+  final _demoAvatars = <({String id, String url})>[];
+
+  void _applyAvatar(Json response) {
+    final profile = object(response['user']);
+    if (!admin ||
+        profile['role'] != 'admin' ||
+        profile['id'] != user?['id'] ||
+        profile['avatar_url'] is! String) {
+      throw ApiFailure('account');
+    }
+    user = {...user!, 'avatar_url': profile['avatar_url']};
+    notifyListeners();
+  }
+
+  Future<List<ShopAvatar>> avatarHistory() async {
+    if (!admin) throw ApiFailure('signInFirst');
+    if (demoMode && token == null) {
+      return [
+        for (final item in _demoAvatars)
+          (id: item.id, url: item.url, current: item == _demoAvatars.first),
+      ];
+    }
+    final result = await _request('GET', '/auth/profile/avatars');
+    final rows = result['avatars'];
+    if (rows is! List) throw ApiFailure('unexpected_response');
+    final avatars = rows.map((item) {
+      if (item
+          case {
+            'id': final String id,
+            'avatar_url': final String url,
+            'current': final bool current,
+          }
+          when id.isNotEmpty && url.startsWith('data:image/')) {
+        return (id: id, url: url, current: current);
+      }
+      throw ApiFailure('unexpected_response');
+    }).toList();
+    _applyAvatar(result);
+    return avatars;
+  }
+
+  Future<void> changeAvatar({
+    String? upload,
+    String? selectId,
+    String? deleteId,
+  }) async {
+    if (!admin) throw ApiFailure('signInFirst');
+    final data = <String, dynamic>{
+      'avatar': ?upload,
+      'avatar_id': ?selectId,
+      'delete_avatar_id': ?deleteId,
+    };
+    if (data.length != 1) throw ArgumentError('Expected one avatar operation');
+    if (demoMode && token == null) {
+      final existing = _demoAvatars
+          .where(
+            (item) => upload != null
+                ? item.url == upload
+                : item.id == (selectId ?? deleteId),
+          )
+          .firstOrNull;
+      if (existing == null && upload == null) {
+        throw ApiFailure('avatar_not_found');
+      }
+      if (existing == null && _demoAvatars.length >= 20) {
+        throw ApiFailure('avatar_library_full');
+      }
+      _demoAvatars.remove(existing);
+      if (deleteId == null) {
+        _demoAvatars.insert(0, existing ?? (id: _key(), url: upload!));
+      }
+      user = {...user!, 'avatar_url': _demoAvatars.firstOrNull?.url ?? ''};
+      notifyListeners();
+      return;
+    }
+    _applyAvatar(await _request('PUT', '/auth/profile', data));
+  }
+
   void logout() {
+    _demoAvatars.clear();
     _generation++;
     _sequence++;
     token = null;
     user = null;
     orders = [];
+    teachers = [];
+    teachingProfile = null;
+    teachingOrders = [];
     pending = null;
     refreshError = null;
     adminCatalogue = false;
@@ -728,8 +942,31 @@ class ShopRepository extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<ShopChatTransport> openChat({String? orderId}) async {
-    final transport = ShopChatTransport._(this, _generation, orderId);
+  Future<List<ShopInboxItem>> chatInbox() async {
+    if (!admin) throw ApiFailure('signInFirst');
+    final response = await _chatRequest(_generation, {'action': 'inbox'});
+    final rows = object(
+      jsonDecode(utf8.decode(response.bodyBytes)),
+    )['conversations'];
+    if (rows is! List) throw ApiFailure('chatUnavailable');
+    return rows.map((row) => ShopInboxItem.fromJson(object(row))).toList();
+  }
+
+  // 只传会话编号，客户身份和中间人权限由服务端重新核对。
+  ShopChatTransport inboxChat(ShopInboxItem item) {
+    if (!admin || token == null) throw ApiFailure('signInFirst');
+    return ShopChatTransport._(this, _generation, null)
+      .._customerName = item.name
+      .._conversationId = item.id;
+  }
+
+  Future<ShopChatTransport> openChat({
+    String? orderId,
+    String? teacherId,
+    String? peerName,
+  }) async {
+    final transport = ShopChatTransport._(this, _generation, orderId, teacherId)
+      .._customerName = peerName;
     final response = await transport._json('open');
     final id = response['conversation_id'];
     if (id is! String || id.isEmpty) {
@@ -772,6 +1009,7 @@ class ShopRepository extends ChangeNotifier {
       for (final key in [
         'category_id',
         'kind',
+        'mentoring',
         'name',
         'summary',
         'description',
@@ -804,17 +1042,33 @@ class ShopRepository extends ChangeNotifier {
     },
   );
 
-  Future<Json> registrationSettings() =>
-      _request('GET', '/admin/auth-settings');
-
-  Future<void> setRegistrationEmailVerification(bool required) async {
-    final result = await _request('PUT', '/admin/auth-settings', {
-      'registration_email_verification_required': required,
-    });
-    if (result['registration_email_verification_required'] != required) {
-      throw const FormatException('Invalid registration settings');
+  Future<Json> actBanner(Json banner, String action, {Json? neighbor}) async {
+    final generation = _generation;
+    try {
+      return await _write(
+        'POST',
+        '/admin/banners/${Uri.encodeComponent(banner['id'] as String)}/actions',
+        {
+          'action': action,
+          'expected_version': banner['version'],
+          if (neighbor != null) ...{
+            'neighbor_id': neighbor['id'],
+            'neighbor_version': neighbor['version'],
+          },
+        },
+      );
+    } on ApiFailure catch (error) {
+      if (generation == _generation &&
+          (error.status == 409 || error.status == 404)) {
+        await loadBanners();
+        throw ApiFailure('version', status: error.status);
+      }
+      rethrow;
     }
   }
+
+  Future<Json> registrationSettings() =>
+      _request('GET', '/admin/auth-settings');
 
   Future<Json> _write(
     String method,
@@ -903,8 +1157,37 @@ class ShopRepository extends ChangeNotifier {
   void _apply(Json result) {
     _sequence++;
     if (result['order'] is Map) {
+      // 老师有独立的授课工单，不能把学生订单并入老师的购买记录。
+      final row = object(result['order']);
+      if (!admin &&
+          row['owner_id'] != user?['id'] &&
+          row['course']?['teacher_id'] == user?['id']) {
+        final assignment = _orders([row], teaching: true).single;
+        _assignmentSequence++;
+        teachingOrders = [
+          assignment,
+          ...teachingOrders.where((o) => o['id'] != assignment['id']),
+        ];
+        return;
+      }
       final order = _orders([result['order']]).single;
+      _orderSequence++;
       orders = [order, ...orders.where((o) => o['id'] != order['id'])];
+    } else if (result['teacher'] is Map && admin) {
+      final teacher = object(result['teacher']);
+      _teacherSequence++;
+      if (teachers.any((row) => row['id'] == teacher['id'])) {
+        teachers = [
+          for (final row in teachers)
+            if (row['id'] == teacher['id']) teacher else row,
+        ];
+      } else {
+        teachers = [...teachers, teacher];
+      }
+    } else if (result['banners'] is List) {
+      banners = _banners(result['banners']);
+      _bannersKnown = true;
+      _bannerSequence++;
     } else if (result['banner'] is Map) {
       final banner = _banners([result['banner']]).single;
       _bannersKnown = true;
@@ -918,16 +1201,66 @@ class ShopRepository extends ChangeNotifier {
     }
   }
 
+  Json _localBannerAction(ShopPending operation) {
+    final rows = orderedBanners;
+    final body = operation.body;
+    final id = Uri.decodeComponent(operation.path.split('/')[3]);
+    final index = rows.indexWhere((row) => row['id'] == id);
+    if (index < 0 || rows[index]['version'] != body['expected_version']) {
+      throw ApiFailure('version', status: 409);
+    }
+    final action = body['action'];
+    if (action == 'activate' || action == 'deactivate') {
+      rows[index] = {
+        ...rows[index],
+        'active': action == 'activate',
+        'version': rows[index]['version'] + 1,
+      };
+    } else {
+      if (action == 'delete') {
+        rows.removeAt(index);
+      } else if (action == 'move_up' || action == 'move_down') {
+        final to = index + (action == 'move_up' ? -1 : 1);
+        if (to < 0 ||
+            to >= rows.length ||
+            rows[to]['id'] != body['neighbor_id'] ||
+            rows[to]['version'] != body['neighbor_version']) {
+          throw ApiFailure('version', status: 409);
+        }
+        rows.insert(to, rows.removeAt(index));
+      } else {
+        throw ApiFailure('state', status: 400);
+      }
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i]['sort_order'] != i) {
+          rows[i] = {
+            ...rows[i],
+            'sort_order': i,
+            'version': rows[i]['version'] + 1,
+          };
+        }
+      }
+    }
+    final result = {'banners': rows};
+    _apply(result);
+    return result;
+  }
+
   Json _local(ShopPending operation) {
     _sequence++;
     final body = operation.body;
     if (operation.path.startsWith('/admin/banners')) {
       if (!admin) throw ApiFailure('admin', status: 403);
+      if (operation.path.endsWith('/actions')) {
+        return _localBannerAction(operation);
+      }
       final id = operation.method == 'POST'
           ? 'demo-${_key()}'
           : operation.path.split('/').last;
       final previous = banners.where((b) => b['id'] == id).firstOrNull;
-      if (previous != null && previous['version'] != body['expected_version']) {
+      if (operation.method == 'PUT' &&
+          (previous == null ||
+              previous['version'] != body['expected_version'])) {
         throw ApiFailure('version', status: 409);
       }
       final banner = {
@@ -936,6 +1269,7 @@ class ShopRepository extends ChangeNotifier {
         'version': (previous?['version'] ?? 0) + 1,
       };
       banners = [banner, ...banners.where((b) => b['id'] != id)];
+      _bannerSequence++;
       _bannersKnown = true;
       return {'banner': banner};
     }
@@ -1069,13 +1403,71 @@ class ShopRepository extends ChangeNotifier {
   }
 }
 
+final class ShopInboxItem {
+  const ShopInboxItem._(
+    this.id,
+    this.name,
+    this.lastSender,
+    this.updated,
+    this.isTeacher,
+  );
+
+  factory ShopInboxItem.fromJson(Json row) {
+    final id = row['conversation_id'];
+    final name = row['customer_name'];
+    final updated = DateTime.tryParse('${row['updated_at']}');
+    if (id is! String ||
+        id.isEmpty ||
+        name is! String ||
+        name.isEmpty ||
+        updated == null) {
+      throw ApiFailure('chatUnavailable');
+    }
+    return ShopInboxItem._(
+      id,
+      name,
+      '${row['last_sender'] ?? ''}',
+      updated.toLocal(),
+      row['peer_role'] == 'teacher',
+    );
+  }
+
+  final bool isTeacher;
+  final String id;
+  final String name;
+  final String lastSender;
+  final DateTime updated;
+}
+
 final class ShopChatTransport implements JobsIMTransport {
-  ShopChatTransport._(this._repo, this._session, this.orderId);
+  ShopChatTransport._(
+    this._repo,
+    this._session,
+    this.orderId, [
+    this.teacherId,
+  ]);
 
   final ShopRepository _repo;
   final int _session;
   final String? orderId;
+  final String? teacherId;
   String? _conversationId;
+  String? _customerName;
+
+  String _sender(Json message) {
+    if (teacherId != null) {
+      if (message['own'] != true) return _customerName ?? '';
+      return _repo.admin ? '客服' : '${_repo.user?['username'] ?? ''}';
+    }
+    final staff = _repo.user?['role'] != 'customer';
+    if ((message['own'] == true) == staff) return '客服';
+    final name = '${message['senderName'] ?? ''}'.trim();
+    if (name.isNotEmpty && !name.toLowerCase().startsWith('debug_')) {
+      return name;
+    }
+    return _customerName ??
+        '${_repo.user?['username'] ?? _repo.user?['name'] ?? ''}';
+  }
 
   String get conversationId => _conversationId!;
 
@@ -1083,6 +1475,7 @@ final class ShopChatTransport implements JobsIMTransport {
       _repo._chatRequest(_session, {
         'action': action,
         'order_id': ?orderId,
+        'teacher_id': ?teacherId,
         'conversation_id': ?_conversationId,
         ...fields,
       });
@@ -1098,7 +1491,7 @@ final class ShopChatTransport implements JobsIMTransport {
     if (result['messages'] is! List) {
       throw const FormatException('Invalid messages');
     }
-    if (orderId case final String id) {
+    if (orderId case final String id when teacherId == null) {
       try {
         await _repo.refreshOrder(id);
       } catch (_) {
@@ -1114,7 +1507,8 @@ final class ShopChatTransport implements JobsIMTransport {
             own: message['own'] == true,
             text: '${message['text'] ?? ''}',
             hasImage: message['image'] == true,
-            senderName: '${message['senderName'] ?? ''}',
+            senderName: _sender(message),
+            clientId: '${message['clientId'] ?? ''}',
           ),
     ];
   }
@@ -1136,6 +1530,7 @@ final class ShopChatTransport implements JobsIMTransport {
   Future<String> sendImage(String clientId, JobsIMImage image) =>
       _messageId('send_image', {
         'client_id': clientId,
+        if (image.caption.isNotEmpty) 'text': image.caption,
         'filename': image.filename,
         'content_type': image.contentType,
         'data_base64': base64Encode(image.bytes),
@@ -1144,7 +1539,14 @@ final class ShopChatTransport implements JobsIMTransport {
   @override
   Future<Uint8List> loadImage(String messageId) async {
     final response = await _send('image', {'message_id': messageId});
-    final type = response.headers['content-type']?.split(';').first;
+    final type = response.headers.entries
+        .where((header) => header.key.toLowerCase() == 'content-type')
+        .firstOrNull
+        ?.value
+        .split(';')
+        .first
+        .trim()
+        .toLowerCase();
     if (!const [
       'image/png',
       'image/jpeg',

@@ -26,6 +26,18 @@ const bannerSeeds = [
 function validLink(value) { return typeof value==='string' && /^https:\/\/[^\s\\/@?#]+(?:[/?#][^\s\\]*)?$/.test(value); }
 function editableOrder(o) { return !!o && !o.accepted_at && o.fulfillment_status==='pending' && (o.status==='pending_payment'||o.status==='pending_completion') && o.editable===true; }
 function validRequirements(details) { return ['requirements','contact','delivery_requirements'].every((field,index)=>typeof(details[field]||'')==='string'&&Array.from(details[field]||'').length<=[10000,200,2000][index]&&!(details[field]||'').includes('\0')); }
+function validEmail(value) {
+  const email=value.trim();
+  const [name,domain,...extra]=email.split('@');
+  if(email.length>254||name.length>64||!domain||extra.length||!domain.includes('.'))return false;
+  const atom=/^[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+$/;
+  const label=/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
+  return name.split('.').every(part=>atom.test(part))&&domain.split('.').every(part=>label.test(part));
+}
+function checkVerification(email,code) {
+  if(!validEmail(email))throw new ApiError('invalidEmail',422);
+  if(!/^\d{6}$/.test(code))throw new ApiError('invalidCode',422);
+}
 class ShopClient extends Client {
   constructor(wx) { super(wx); this.demoOrders=[]; this.shopOrders=[]; this.pendingShop=null; this.orderRead=0; this.config={demo_mode:false}; this.imageCache=new Map(); this.demoAccounts=new Map(); this.emailCodes=new Map(); }
   configure(base,timeoutMs=this.timeoutMs) { super.configure(base,timeoutMs); this.config={demo_mode:false}; this.bannerCache=undefined; this.demoAccounts.clear(); this.emailCodes.clear(); }
@@ -55,6 +67,7 @@ class ShopClient extends Client {
     if(username&&(!/^[\p{L}\p{N}_-]{3,32}$/u.test(username)))throw new ApiError('invalidUsername',422);
   }
   async requestEmailCode(email,purpose) {
+    if(!validEmail(email)||!['register','reset_password'].includes(purpose))throw new ApiError('invalidEmail',422);
     email=email.trim().toLowerCase();const generation=this.generation,base=this.base;
     try {
       const result=await this.request('/auth/email-code','POST',{email,purpose});this.authContext(generation,base);
@@ -63,7 +76,6 @@ class ShopClient extends Client {
     } catch(e) {
       this.authContext(generation,base);
       if(!this.config.demo_mode||e.code==='email_unavailable'||!this.fallback(e))throw e;
-      if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!['register','reset_password'].includes(purpose))throw new ApiError('invalidEmail',422);
       const key=email+':'+purpose,prior=this.emailCodes.get(key);
       if(prior&&Date.now()-prior.sent<60000)throw new ApiError('codeCooldown',429);
       const code=String(Math.floor(Math.random()*1000000)).padStart(6,'0');
@@ -77,24 +89,25 @@ class ShopClient extends Client {
   async register({email='',code='',username,password,confirmPassword}) {
     email=email.trim().toLowerCase();username=username.trim();this.validateAccount(username,password,confirmPassword);if(!username)throw new ApiError('invalidUsername',422);
     const generation=this.generation,base=this.base;
+    checkVerification(email,code);
     const usernameKey=username.toLowerCase();
-    try{await this.request('/auth/register','POST',{...(email?{email}:{}),...(email&&code?{code}:{}),username,password,confirm_password:confirmPassword});this.authContext(generation,base);}
+    try{await this.request('/auth/register','POST',{email,code,username,password,confirm_password:confirmPassword});this.authContext(generation,base);}
     catch(e){
       this.authContext(generation,base);
       if(!this.config.demo_mode||!this.fallback(e))throw e;
-      const verifyEmail=email!==''&&(this.config.registration_email_verification_required!==false||code!=='');
-      if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new ApiError('invalidEmail',422);
-      if(verifyEmail)this.verifyDemoCode(email,'register',code);
-      if(['admin','customer'].includes(usernameKey)||[...this.demoAccounts.values()].some(row=>(verifyEmail&&row.authEmail===email)||row.username.toLowerCase()===usernameKey))throw new ApiError('usernameTaken',409);
-      this.demoAccounts.set(usernameKey,{id:'demo',name:username,username,...(email?{email}:{}),...(verifyEmail?{authEmail:email}:{}),password,role:'customer',avatar_url:'',avatar_color:['#905737','#4d7083','#627a51','#91648b'][Math.floor(Math.random()*4)]});
-      if(verifyEmail)this.emailCodes.delete(email+':register');
+      this.verifyDemoCode(email,'register',code);
+      if(['admin','customer'].includes(usernameKey)||[...this.demoAccounts.values()].some(row=>row.authEmail===email||row.username.toLowerCase()===usernameKey))throw new ApiError('usernameTaken',409);
+      this.demoAccounts.set(usernameKey,{id:'demo',name:username,username,email,authEmail:email,password,role:'customer',avatar_url:'',avatar_color:['#905737','#4d7083','#627a51','#91648b'][Math.floor(Math.random()*4)]});
     }
+    this.emailCodes.delete(email+':register');
     return this.login(username,password,this.config.demo_mode);
   }
   async resetPassword({email,code,password,confirmPassword}) {
     email=email.trim().toLowerCase();this.validateAccount('',password,confirmPassword);const generation=this.generation,base=this.base;
+    checkVerification(email,code);
     try{await this.request('/auth/reset-password','POST',{email,code,password,confirm_password:confirmPassword});this.authContext(generation,base);}
-    catch(e){this.authContext(generation,base);if(!this.config.demo_mode||!this.fallback(e))throw e;this.verifyDemoCode(email,'reset_password',code);const saved=[...this.demoAccounts.values()].find(row=>row.authEmail===email);if(!saved)throw new ApiError('invalidCode',422);saved.password=password;this.emailCodes.delete(email+':reset_password');}
+    catch(e){this.authContext(generation,base);if(!this.config.demo_mode||!this.fallback(e))throw e;this.verifyDemoCode(email,'reset_password',code);const saved=[...this.demoAccounts.values()].find(row=>row.authEmail===email);if(!saved)throw new ApiError('invalidCode',422);saved.password=password;}
+    this.emailCodes.delete(email+':reset_password');
     this.logout();
   }
   async updateProfile(username,avatar) {
@@ -124,7 +137,7 @@ class ShopClient extends Client {
       const r=await this.request('/shop-config');
       if(generation!==this.generation)throw new ApiError('state',409);
       check(r,c=>typeof c.demo_mode==='boolean'&&(!c.demo_mode||Array.isArray(c.demo_credentials)&&c.demo_credentials.every(v=>['customer','admin'].includes(v.role)&&typeof v.account==='string'&&typeof v.password==='string')));
-      this.config={demo_mode:r.demo_mode,debug_mode:r.debug_mode===true,payment_mode:r.payment_mode,registration_email_verification_required:r.registration_email_verification_required!==false,...(r.demo_mode?{demo_credentials:r.demo_credentials}:{})};return clone(this.config);
+      this.config={demo_mode:r.demo_mode,debug_mode:r.debug_mode===true,payment_mode:r.payment_mode,registration_email_verification_required:true,...(r.demo_mode?{demo_credentials:r.demo_credentials}:{})};return clone(this.config);
     } catch(e) { if(generation!==this.generation||e.status&&e.status<500)throw e; return clone(this.config); }
   }
   async banners() {
@@ -271,4 +284,4 @@ class ShopClient extends Client {
     check(r.order,o=>this.matchesWrite(o,p.path,p.body)); this.saveShopPending(null); this.orderRead++;this.shopOrders=[r.order,...this.shopOrders.filter(o=>o.id!==r.order.id)];return r.order;
   }
 }
-module.exports={ShopClient,seeds,validProduct,validOrder,bannerSeeds,validLink,editableOrder};
+module.exports={ShopClient,validEmail,seeds,validProduct,validOrder,bannerSeeds,validLink,editableOrder};

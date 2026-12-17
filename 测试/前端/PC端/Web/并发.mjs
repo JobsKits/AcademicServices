@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const web = path.resolve(here, '../../../../代码/项目代码/前端/PC端/Web');
 const original = await fs.readFile(path.join(web, 'shop.js'), 'utf8');
+const preferences = await fs.readFile(path.join(web, 'preferences.js'), 'utf8');
 const orderChat = await fs.readFile(path.join(web, 'order-chat.js'), 'utf8');
 const resources = Object.fromEntries(await Promise.all(['products.json', 'shop_strings.json'].map(async file => [file, JSON.parse(await fs.readFile(path.join(web, 'Assets', file), 'utf8'))])));
 const product = resources['products.json'][0];
@@ -21,21 +22,24 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-async function fixture({noRandomUUID = false, savedApi, guest = false, initialHash = guest ? '#home' : '#orders', carousel = false} = {}) {
+async function fixture({noRandomUUID = false, savedApi, guest = false, initialHash = guest ? '#home' : '#orders', carousel = false, mobile = true, ticket, protocol='https:'} = {}) {
   const elements = new Map();
   const listeners = new Map();
   const timers = new Map();
   const calls = [];
   let hash = initialHash;
   let hovered = false;
-  const location = { protocol: 'https:', origin: 'https://fixture.test',
+  const location = { protocol, origin: protocol+'//fixture.test', pathname:'/client/', search:'',
     get hash() { return hash; }, set hash(value) { hash=value.startsWith('#')?value:'#'+value; } };
+  let marker=ticket?{content:ticket,remove(){marker=null;}}:null;
   const motion = { matches: !carousel, addEventListener(name, handler) { listeners.set('motion-'+name, handler); } };
   const element = selector => {
     if (!elements.has(selector)) elements.set(selector, {
       dataset: {}, files: [], value: '', open: false, disabled: false, hidden: true, textContent: '', innerHTML: '', closeCount: 0,
       querySelector: sub => element(selector+' '+sub), querySelectorAll: () => [],
       setAttribute(name, value) { this[name]=value; }, addEventListener() {},
+      setCustomValidity(message) { this.validityMessage=message; },
+      reportValidity() { return !this.validityMessage; },
       contains: () => false, matches: query => query===':hover'&&hovered,
       showModal() { this.open = true; }, close() { this.open = false; this.closeCount++; },
     });
@@ -45,17 +49,22 @@ async function fixture({noRandomUUID = false, savedApi, guest = false, initialHa
   element('#carousel').querySelectorAll=()=>dots;
   const document = {
     documentElement: { lang: '', dataset: {} }, activeElement: null, hidden: false,
-    querySelector: selector => selector==='#carousel'&&(!carousel||!element('#main').innerHTML.includes('id="carousel"'))?null:element(selector),
+    querySelector(selector){
+      if(selector==='meta[name="academic-customer-prefill"]')return marker;
+      if(selector==='#carousel'&&(!carousel||!element('#main').innerHTML.includes('id="carousel"')))return null;
+      return element(selector);
+    },
     querySelectorAll: () => [], addEventListener(name, handler) { listeners.set(name, handler); },
   };
   const saved = new Map(savedApi ? [['zhixu-native-api', savedApi]] : []);
   const context = vm.createContext({
-    document, window: { addEventListener() {}, scrollTo() {} },
-    location, history: { state: null, replaceState(_state, _title, url) { location.hash = url; } },
+    document, navigator: { languages:['unsupported','zh-HK','en-US'] },
+    window: { addEventListener(name, handler) { listeners.set(name,handler); }, scrollTo() {} },
+    location, history: { state: null, replaceState(_state, _title, url) { hash = new URL(url,location.origin).hash; } },
     localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) },
     URL, AbortController, TextEncoder, structuredClone, queueMicrotask,
     crypto: noRandomUUID ? { getRandomValues: values => values.fill(0xab) } : { randomUUID },
-    matchMedia: query => query.includes('reduced-motion')?motion:{matches:true},
+    matchMedia: query => query.includes('reduced-motion') ? motion : {matches: query.includes('max-width') ? mobile : true},
     Image: class {},
     FormData: class { constructor(target) { this.values = Object.entries(target.values ?? {}); } [Symbol.iterator]() { return this.values[Symbol.iterator](); } },
     setTimeout(fn, delay) { const timer = setTimeout(fn, delay); timers.set(timer,{fn,delay}); return timer; },
@@ -68,8 +77,9 @@ async function fixture({noRandomUUID = false, savedApi, guest = false, initialHa
   // Only the evaluated test copy exposes state and omits automatic startup requests.
   const startup = 'render();refresh();';
   assert.ok(original.trimEnd().endsWith(startup), 'Update the fixture when the startup entry changes.');
-  const source = orderChat.replace('export function createOrderChat', 'function createOrderChat') + '\n'
-    + original.slice(0, original.lastIndexOf(startup)).replace("import { createOrderChat } from './order-chat.js';", '')
+  const source = preferences.replace(/^export /gm, '') + '\n'
+    + orderChat.replace('export function createOrderChat', 'function createOrderChat') + '\n'
+    + original.slice(0, original.lastIndexOf(startup)).replace(/^import .+ from '.+';$/gm, '')
     + '\nreturn {state, request, mutate, refresh, render, logout, modal, settings, orderCard, auth, submit: data => submit(data)};';
   const app = await vm.runInContext('(async () => {\n' + source + '\n})()', context, { filename: 'shop-test-copy.js' });
   if(!guest)Object.assign(app.state, { user: { id: 'buyer', name: 'Fixture' }, token: 'fixture-token', live: true, source: 'live', orders: [order()] });
@@ -94,7 +104,7 @@ async function fixture({noRandomUUID = false, savedApi, guest = false, initialHa
     timers.delete(timer);
     fn();
   };
-  return { app, calls, wait, respond, finishRefresh, element, listeners, location, dots, carouselTimers, tickCarousel,
+  return { app, saved, document, calls, wait, respond, finishRefresh, element, listeners, location, dots, carouselTimers, tickCarousel,
     setHover(value) { hovered=value; }, setReducedMotion(value) { motion.matches=value; listeners.get('motion-change')(); },
     dispose: () => { for (const timer of timers.keys()) clearTimeout(timer); } };
 }
@@ -105,6 +115,54 @@ async function test(name, run, options) {
   try { await run(f); passed++; console.log('PASS ' + name); }
   finally { f.dispose(); }
 }
+
+await test('desktop toolbar changes language and theme without an API request or resetting the page', async f => {
+  f.app.settings();
+  assert.match(f.element('#dialog-content').innerHTML, /id="settings-preferences"/);
+  f.element('#theme').onchange({target:{value:'glass'}});
+  assert.equal(f.document.documentElement.dataset.theme, 'glass');
+  assert.equal(f.saved.get('zhixu-native-theme'), 'glass');
+  f.element('#language').onchange({target:{value:'system'}});
+  assert.equal(f.document.documentElement.lang, 'zh-Hant');
+  assert.equal(f.saved.get('zhixu-native-language'), 'system');
+  f.element('#language').onchange({target:{value:'en'}});
+  assert.equal(f.element('#settings')['aria-label'], 'Settings');
+  assert.equal(f.app.state.theme, 'glass');
+  assert.equal(f.location.hash, '#orders');
+  assert.equal(f.calls.length, 0);
+}, {mobile:false});
+
+await test('mobile settings expose language and theme, including the selected values', async f => {
+  f.app.settings();
+  const html=f.element('#dialog-content').innerHTML;
+  assert.match(html, /<select name="language">.*value="zh" selected/);
+  assert.match(html, /<select name="theme">.*value="system" selected/);
+  assert.match(html, /value="glass"/);
+});
+
+await test('only explicit debug mode from this deployment enables the report link', async f => {
+  const slot=f.element('#debug-report');
+  assert.equal(slot.hidden, true);
+  for(const debug_mode of [true, false, 'true', undefined, true]){
+    const start=f.calls.length;
+    const refresh=f.app.refresh();
+    await f.finishRefresh(start, null, {debug_mode, demo_mode:true});
+    await refresh;
+    assert.equal(slot.hidden, debug_mode!==true);
+    assert.equal(slot.innerHTML.includes('./databases.html'), debug_mode===true);
+  }
+  const start=f.calls.length;
+  const failed=f.app.refresh();
+  await f.wait(start+1); f.respond(start, {}, 500);
+  await f.wait(start+2); f.respond(start+1,{banners:[]});
+  await f.wait(start+3); f.respond(start+2,{products:[product]});
+  await failed;
+  assert.equal(slot.innerHTML, '');
+  f.app.state.api='https://other.test/api/v1';
+  f.app.state.debugMode=true;
+  f.app.render();
+  assert.equal(slot.hidden, true);
+}, {guest:true});
 
 await test('write intent freezes before the request and rejects concurrent submission', async f => {
   const first = f.app.mutate('/shop-orders', createBody());
@@ -271,11 +329,89 @@ async function clickAccountLink(f, page) {
   assert.equal(prevented,true);
 }
 
+const pageTicket='a'.repeat(64);
+const menuTicket='b'.repeat(64);
+const prefillResponse={account:'customer',password:'fixture-only'};
+const afterResponse=()=>new Promise(resolve=>setImmediate(resolve));
+for(const menu of [false,true]){
+  await test((menu?'menu':'page')+' ticket fills the buyer login only, without automatic login', async f=>{
+    assert.equal(f.location.hash,menu?'':'#product/example');
+    assert.equal(f.document.querySelector('meta[name="academic-customer-prefill"]'),null);
+    assert.equal(f.calls.length,1);
+    const {url,options}=f.calls[0];
+    assert.equal(url,'https://fixture.test/api/v1/deployment/customer-prefill');
+    assert.equal(options.headers.Authorization,'Bearer '+(menu?menuTicket:pageTicket));
+    assert.equal(options.method,'POST');
+    assert.equal(options.cache,'no-store');
+    assert.equal(options.mode,'same-origin');
+    assert.equal(options.redirect,'error');
+    f.respond(0,prefillResponse);
+    await afterResponse();
+    assert.equal(f.element('#modal').open,false);
+    f.app.auth();
+    assert.equal(f.element('#form [name=account]').value,'customer');
+    assert.equal(f.element('#form [name=password]').value,prefillResponse.password);
+    assert.ok(!f.element('#dialog-content').innerHTML.includes(prefillResponse.password));
+    assert.equal(f.calls.length,1);
+    assert.equal(f.saved.size,0);
+    assert.equal(f.app.state.user,null);
+  },{guest:true,ticket:pageTicket,initialHash:menu?'#academic-customer='+menuTicket:'#product/example'});
+}
+for(const [caseName,options] of [
+  ['no ticket',{}],['invalid menu ticket',{initialHash:'#academic-customer=broken',ticket:pageTicket}],
+  ['different API',{ticket:pageTicket,savedApi:'https://elsewhere.test/api/v1'}],
+  ['insecure origin',{ticket:pageTicket,protocol:'http:'}],
+]){
+  await test(caseName+' skips prefill and leaves a manual buyer login',async f=>{
+    assert.equal(f.document.querySelector('meta[name="academic-customer-prefill"]'),null);
+    assert.ok(!f.location.hash.startsWith('#academic-customer='));
+    f.app.auth();
+    assert.equal(f.calls.length,0);
+    assert.equal(f.element('#form [name=account]').value,'');
+    assert.equal(f.element('#form [name=password]').value,'');
+  },{guest:true,...options});
+}
+for(const [caseName,body,status] of [
+  ['wrong role',{...prefillResponse,account:'admin'},200],
+  ['missing password',{account:'customer'},200],
+  ['expired ticket',prefillResponse,404],
+]){
+  await test(caseName+' cannot populate a buyer login',async f=>{
+    f.app.auth();
+    f.respond(0,body,status);
+    await afterResponse();
+    assert.equal(f.element('#form [name=account]').value,'');
+    assert.equal(f.element('#form [name=password]').value,'');
+  },{guest:true,ticket:pageTicket});
+}
+await test('late prefill never replaces manual credentials',async f=>{
+  f.app.auth();
+  f.element('#form [name=account]').value='another';
+  f.respond(0,prefillResponse);
+  await afterResponse();
+  assert.equal(f.element('#form [name=account]').value,'another');
+  assert.equal(f.element('#form [name=password]').value,'');
+},{guest:true,ticket:pageTicket});
+await test('changing API invalidates a ticket even after returning to the same origin',async f=>{
+  for(const api of ['https://elsewhere.test/api/v1','https://fixture.test/api/v1']){
+    f.app.settings();
+    const start=f.calls.length;
+    const saving=f.app.submit({api,timeout:2500});
+    await f.finishRefresh(start);
+    await saving;
+  }
+  f.respond(0,prefillResponse);
+  await afterResponse();
+  f.app.auth();
+  assert.equal(f.element('#form [name=account]').value,'');
+  assert.equal(f.element('#form [name=password]').value,'');
+},{guest:true,ticket:pageTicket});
 for(const page of ['orders','mine']) await test(`guest ${page} opens login and resumes the requested page`, async f => {
   await clickAccountLink(f,page);
   assert.equal(f.location.hash,'#home');
   assert.equal(f.element('#modal').open,true);
-  assert.match(f.element('#dialog-content').innerHTML,/<h2>登录<\/h2>/);
+  assert.doesNotMatch(f.element('#dialog-content').innerHTML,/<h2/);
+  assert.match(f.element('#dialog-content').innerHTML,/data-auth="login" aria-pressed="true" id="dialog-title"/);
   assert.match(f.element('#dialog-content').innerHTML,/data-auth="register"/);
   const failed=f.element('#form').onsubmit({preventDefault(){},target:{values:{account:'customer',password:'demo-customer'}}});
   await f.wait(1);
@@ -308,43 +444,48 @@ await test('protected deep link opens login and cancel keeps the unauthenticated
   assert.equal(f.element('#modal').open,false);
 }, {guest:true,initialHash:'#mine'});
 
-await test('blank email skips verification, while entering and clearing an email updates the form', async f => {
-  f.app.auth('register');
-  const markup=f.element('#dialog-content').innerHTML;
-  assert.match(markup,/邮箱（选填）<input name="email" type="email" value="" >/);
-  assert.match(markup,/id="registration-code" hidden disabled>/);
-  const email=f.element('#form [name=email]');
-  const fields=f.element('#registration-code');
-  email.value='buyer@example.test';
-  email.oninput();
-  assert.equal(fields.hidden,false);
-  assert.equal(fields.disabled,false);
-
-  const account={email:email.value,username:'buyer',password:'test-only',confirmPassword:'test-only',code:'123456'};
-  const verified=f.app.submit(account);
-  await f.wait(1);
-  assert.equal(JSON.parse(f.calls[0].options.body).code,'123456');
-  f.respond(0,{});
-  await verified;
-
-  f.app.auth('register');
-  f.element('#registration-code [name=code]').value=account.code;
-  email.value='  ';
-  email.oninput();
-  assert.equal(fields.hidden,true);
-  assert.equal(fields.disabled,true);
-  assert.equal(f.element('#registration-code [name=code]').value,'');
-  const withoutEmail=f.app.submit({...account,email:email.value});
-  await f.wait(2);
-  assert.deepEqual(JSON.parse(f.calls[1].options.body),{
-    username:account.username,password:account.password,confirm_password:account.confirmPassword,
-  });
-  f.respond(1,{});
-  await withoutEmail;
-}, {guest:true});
+for (const [mode,purpose] of [['register','register'],['forgotPassword','reset_password']]) {
+  await test(mode+' requires a valid email, with the code button guarded against duplicate and stale requests', async f => {
+    f.app.auth(mode);
+    const markup=f.element('#dialog-content').innerHTML;
+    assert.match(markup,/class="email-row"><label>邮箱<input name="email" type="email" value="" required>/);
+    assert.match(markup,/name="code".+required>/);
+    const email=f.element('#form [name=email]');
+    const code=f.element('#form [name=code]');
+    const button=f.element('#form [data-code]');
+    button.dataset.code=purpose;
+    for (const value of ['','  ','a@b','a..b@example.test','a@.test','a@-host.test','a@host-.test','a@@example.test']) {
+      email.value=value;
+      email.oninput();
+      assert.equal(button.disabled,true,value);
+      await button.onclick();
+    }
+    assert.equal(f.calls.length,0);
+    email.value='a+buyer@example.test';
+    email.oninput();
+    assert.equal(button.disabled,false);
+    const pending=button.onclick();
+    assert.equal(button.disabled,true);
+    await button.onclick();
+    assert.equal(f.calls.length,1);
+    assert.deepEqual(JSON.parse(f.calls[0].options.body),{email:email.value,purpose});
+    code.value='012345';
+    email.value='a@';
+    email.oninput();
+    assert.equal(code.value,'');
+    f.respond(0,{demo_code:'123456'});
+    await pending;
+    assert.equal(button.disabled,true);
+    assert.equal(f.element('#form-error').textContent,'');
+    const account={username:'buyer',password:'test-only',confirmPassword:'test-only'};
+    await assert.rejects(f.app.submit(account),/邮箱地址/);
+    await assert.rejects(f.app.submit({...account,email:'a@example.test'}),/六位邮箱验证码/);
+    assert.equal(f.calls.length,1);
+  },{guest:true});
+}
 
 await test('only the explicit debug server accepts four Unicode password characters', async f => {
-  const account={email:'',username:'buyer',password:'泉羽ab',confirmPassword:'泉羽ab'};
+  const account={email:'buyer@example.test',code:'012345',username:'buyer',password:'泉羽ab',confirmPassword:'泉羽ab'};
   f.app.auth('register',true);
   assert.match(f.element('#dialog-content').innerHTML,/密码至少8个字符/);
   await assert.rejects(f.app.submit(account),/密码至少8个字符/);
@@ -366,42 +507,48 @@ await test('only the explicit debug server accepts four Unicode password charact
   assert.match(f.element('#dialog-content').innerHTML,/密码至少4个字符/);
 }, {guest:true});
 
-await test('registration respects the server policy while recovery still submits a code', async f => {
+await test('legacy configuration cannot disable registration or recovery codes', async f => {
   f.app.auth('register');
-  const email=f.element('#form [name=email]');
-  email.value='buyer@example.test';
-  email.oninput();
-  assert.equal(f.element('#registration-code').disabled,false);
   const refresh=f.app.refresh();
   await f.finishRefresh(0,null,{registration_email_verification_required:false});
   await refresh;
-  assert.equal(f.element('#registration-code').hidden,true);
-  assert.equal(f.element('#registration-code').disabled,true);
   const fields={email:'buyer@example.test',username:'buyer',password:'test-only',confirmPassword:'test-only'};
-  const register=f.app.submit({...fields,code:'former-value'});
+  await assert.rejects(f.app.submit(fields),/六位邮箱验证码/);
+  const register=f.app.submit({...fields,code:'012345'});
   await f.wait(4);
   assert.match(f.calls[3].url,/\/auth\/register$/);
   assert.deepEqual(JSON.parse(f.calls[3].options.body),{
-    email:fields.email,username:fields.username,password:fields.password,confirm_password:fields.confirmPassword,
+    email:fields.email,username:fields.username,password:fields.password,confirm_password:fields.confirmPassword,code:'012345',
   });
   f.respond(3,{});
   await register;
   f.app.auth('forgotPassword');
   assert.match(f.element('#dialog-content').innerHTML,/data-code="reset_password"/);
-  const recover=f.app.submit({...fields,code:'fixture-code'});
+  const recover=f.app.submit({...fields,code:'543210'});
   await f.wait(5);
   assert.match(f.calls[4].url,/\/auth\/reset-password$/);
-  assert.equal(JSON.parse(f.calls[4].options.body).code,'fixture-code');
+  assert.equal(JSON.parse(f.calls[4].options.body).code,'543210');
   f.respond(4,{});
   await recover;
-  const legacy=f.app.refresh();
-  await f.finishRefresh(5);
-  await legacy;
-  assert.equal(f.app.state.registrationEmailVerificationRequired,true);
-  f.app.auth('register');
-  email.oninput();
-  assert.equal(f.element('#registration-code').disabled,false);
 }, {guest:true});
+
+for(const category of ['graduation','journal','editing']) {
+  await test(category+' shares the same fallback on cards and details without replacing carousel art', async f => {
+    const current=f.app.state.products.find(p=>p.category_id===category);
+    f.app.state.products=[current];
+    f.app.state.banners=[{id:'custom',image:'Assets/editing.png',title:'Custom'}];
+    f.app.render();
+    const home=f.element('#main').innerHTML;
+    assert.ok(home.includes(`class="product-placeholder" data-symbol="${category}"`));
+    assert.match(home,/class="banner-visual"><img [^>]*src="Assets\/editing\.png"/);
+    f.location.hash='#product/'+current.id;
+    f.app.render();
+    assert.ok(f.element('#main').innerHTML.includes(`data-symbol="${category}"`));
+    current.image='https://images.test/product.png';
+    f.app.render();
+    assert.ok(f.element('#main').innerHTML.includes('data-remote="https://images.test/product.png"'));
+  }, {guest:true});
+}
 
 await test('home keeps the details CTA and rotates after rerender without a stale hover', async f => {
   const markup=f.element('#main').innerHTML;

@@ -15,13 +15,19 @@ import Foundation
         let continuation: CheckedContinuation<[String: Any], Error>
     }
     static var calls: [Call] = []
-    static func request(base: String, token: String, timeout: Double, path: String, body: [String: Any]? = nil, key: String? = nil, method: String? = nil) async throws -> [String: Any] {
+    static func request(
+        base: String,
+        token: String,
+        timeout: Double,
+        path: String,
+        body: [String: Any]? = nil,
+        key: String? = nil,
+        method: String? = nil,
+        session: URLSession
+    ) async throws -> [String: Any] {
         return try await withCheckedThrowingContinuation { continuation in
             calls.append(Call(path: path, key: key, timeout: timeout, continuation: continuation))
         }
-    }
-    static func decode<T: Decodable>(_ type: T.Type, from value: Any?) throws -> T {
-        return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: value!))
     }
     static func wait(_ count: Int) async {
         for _ in 0..<10000 {
@@ -211,8 +217,19 @@ import Foundation
         precondition(StoreFixtureAPI.calls[emailIndex + 1].timeout == 500)
         StoreFixtureAPI.succeed(emailIndex + 1, ["registration_email_verification_required": false, "debug_mode": true])
         let debugPolicy = await configRequest.value
-        precondition(!debugPolicy.emailVerificationRequired && debugPolicy.passwordMinimum == 4)
+        precondition(debugPolicy.passwordMinimum == 4)
+        do {
+            try await store.completeAccount(["username": "unverified",
+                                             "email": "unverified@example.test",
+                                             "password": "abcd",
+                                             "confirm_password": "abcd"],
+                                            reset: false)
+            fatalError("Legacy policy disabled registration verification")
+        } catch let failure as APIError {
+            precondition(failure.status == 422)
+            precondition(StoreFixtureAPI.calls.count == emailIndex + 2)
+        }
         precondition(debugPolicy.acceptsPassword("字😊ab") && !debugPolicy.acceptsPassword("😊ab"))
-        print("PASS 13 Swift scenarios: 8 write/read guards, old login success/401 exclusion, cancelled authentication, SMTP timeout/error passthrough, debug password policy")
+        print("PASS 14 Swift scenarios: 8 write/read guards, old login success/401 exclusion, cancelled authentication, SMTP timeout/error passthrough, mandatory verification, debug password policy")
     }
 }

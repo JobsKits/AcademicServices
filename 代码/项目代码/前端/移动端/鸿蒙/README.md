@@ -1,5 +1,7 @@
 # 知序｜鸿蒙端
 
+![Platform HarmonyOS](https://img.shields.io/badge/platform-HarmonyOS-2563eb)
+
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
 [toc]

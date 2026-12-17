@@ -1118,6 +1118,9 @@ void main() {
       await repo.login('admin', '1234', asAdmin: true);
       await tester.pumpWidget(ShopApp(adminMode: true, repository: repo));
       await tester.pumpAndSettle();
+      expect(find.text('首页轮播'), findsNothing);
+      await tester.tap(find.byIcon(Icons.settings_outlined).last);
+      await tester.pumpAndSettle();
       await tester.tap(find.text('首页轮播'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('新增轮播'));
@@ -1412,6 +1415,33 @@ void main() {
       repo.dispose();
     },
   );
+  testWidgets('deployment prefill waits for manual admin login even in demo', (
+    tester,
+  ) async {
+    final repo = offline();
+    final credentials = Completer<({String account, String password})?>();
+    await tester.pumpWidget(
+      ShopApp(
+        adminMode: true,
+        repository: repo,
+        adminPrefill: credentials.future,
+      ),
+    );
+    await tester.pump();
+    expect(repo.admin, isFalse);
+    credentials.complete((account: 'admin', password: '1234'));
+    await tester.pumpAndSettle();
+    final fields = tester.widgetList<EditableText>(find.byType(EditableText));
+    expect(fields.map((field) => field.controller.text), ['admin', '1234']);
+    expect(fields.last.obscureText, isTrue);
+    expect(find.byType(DemoLoginCredentials), findsNothing);
+    expect(repo.admin, isFalse);
+    await tester.tap(find.text('登录').last);
+    await tester.pumpAndSettle();
+    expect(repo.admin, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    repo.dispose();
+  });
   testWidgets(
     'admin opens product editor with all required inventory controls',
     (tester) async {

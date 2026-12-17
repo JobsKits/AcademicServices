@@ -110,12 +110,26 @@ private final class FixtureTrust: NSObject, URLSessionDelegate, @unchecked Senda
         let email = "native-" + identity + "@example.test"
         let username = "native_" + identity
         let policy = await store.authenticationPolicy()
-        precondition(policy.emailVerificationRequired)
         precondition(policy.passwordMinimum == 8 && !policy.acceptsPassword("abcd"))
-        let usernameOnly = "native_noemail_" + identity
-        try await store.completeAccount(["username": usernameOnly, "password": "FixturePassword1!", "confirm_password": "FixturePassword1!"], reset: false)
-        try await store.login(["account": usernameOnly, "password": "FixturePassword1!"])
-        precondition(store.user?.username == usernameOnly && (store.user?.email ?? "").isEmpty)
+        precondition(ShopStore.AuthenticationPolicy.acceptsEmail(" buyer+label@example.test "))
+        for address in ["", "name@host", "name@host..test", "a..b@host.test", "name@-host.test"] {
+            precondition(!ShopStore.AuthenticationPolicy.acceptsEmail(address))
+        }
+        func rejectUnverifiedSignup() async throws {
+            for email in ["", "buyer@example.test"] {
+                do {
+                    try await store.completeAccount(["username": "unverified_user",
+                                                     "email": email,
+                                                     "password": "FixturePassword1!",
+                                                     "confirm_password": "FixturePassword1!"],
+                                                    reset: false)
+                    fatalError("Signup without a verified email succeeded")
+                } catch let error as APIError {
+                    precondition(error.status == 422)
+                }
+            }
+        }
+        try await rejectUnverifiedSignup()
         let code = try await store.authEmailCode(email: email, purpose: "register")
         try await store.completeAccount(["email": email, "code": code["demo_code"] as! String, "username": username, "password": "FixturePassword1!", "confirm_password": "FixturePassword1!"], reset: false)
         try await store.login(["account": email, "password": "FixturePassword1!"])
@@ -144,11 +158,7 @@ private final class FixtureTrust: NSObject, URLSessionDelegate, @unchecked Senda
         try await store.login(["account": "customer", "password": "demo-customer"])
         precondition(store.user?.id == offlineUID && store.user?.avatar_url == gif && store.user?.mood == freeMood)
         precondition(store.user?.email == freeEmail && store.user?.phone == freePhone)
-        for username in ["local_noemail_one", "local_noemail_two"] {
-            try await store.completeAccount(["username": username, "password": "LocalPassword1!", "confirm_password": "LocalPassword1!"], reset: false)
-            try await store.login(["account": username, "password": "LocalPassword1!"])
-            precondition(store.user?.username == username && store.user?.email == nil)
-        }
+        try await rejectUnverifiedSignup()
         let offlineCode = try await store.authEmailCode(email: "local-fixture@example.test", purpose: "register")
         try await store.completeAccount(["email": "local-fixture@example.test", "code": offlineCode["demo_code"] as! String, "username": "local_fixture", "password": "LocalPassword1!", "confirm_password": "LocalPassword1!"], reset: false)
         try await store.login(["account": "local_fixture", "password": "LocalPassword1!"])
@@ -166,6 +176,6 @@ private final class FixtureTrust: NSObject, URLSessionDelegate, @unchecked Senda
         } catch {
             precondition(store.user == nil)
         }
-        print("PASS Swift native store: live buy/pay/deliver/accept/review; raw profile email/phone/mood, immutable UID, GIF bytes, partial update and relogin; isolated offline profiles; live/offline username-only and verified-email registrations, reset/login; 401 rejection and remote demo gate")
+        print("PASS Swift native store: live buy/pay/deliver/accept/review; raw profile email/phone/mood, immutable UID, GIF bytes, partial update and relogin; isolated offline profiles; live/offline unverified email rejection and verified-email registrations, reset/login; 401 rejection and remote demo gate")
     }
 }

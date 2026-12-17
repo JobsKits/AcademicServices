@@ -30,6 +30,9 @@ type JobsIMBridge struct {
 }
 
 type jobsIMChatInput struct {
+	TeacherID      string `json:"teacher_id,omitempty"`
+	CallID         string `json:"call_id,omitempty"`
+	SDP            string `json:"sdp,omitempty"`
 	Action         string `json:"action"`
 	OrderID        string `json:"order_id,omitempty"`
 	ConversationID string `json:"conversation_id,omitempty"`
@@ -41,10 +44,24 @@ type jobsIMChatInput struct {
 	Filename       string `json:"filename,omitempty"`
 }
 
+type jobsIMChatMessage struct {
+	ID         string `json:"id"`
+	Own        bool   `json:"own"`
+	SenderName string `json:"senderName"`
+	Text       string `json:"text,omitempty"`
+	Image      bool   `json:"image,omitempty"`
+	CreatedAt  string `json:"createdAt,omitempty"`
+}
+
 type jobsIMChatRequest struct {
 	jobsIMChatInput
-	ActorID string `json:"actor_id"`
-	PeerID  string `json:"peer_id"`
+	Username     string `json:"username,omitempty"`
+	Password     string `json:"password,omitempty"`
+	AssignedPair bool   `json:"assigned_pair,omitempty"`
+	VoiceScope   string `json:"voice_scope,omitempty"`
+	VoiceSeconds int    `json:"voice_seconds,omitempty"`
+	ActorID      string `json:"actor_id"`
+	PeerID       string `json:"peer_id"`
 }
 
 func validateJobsIMConfig(environment, baseURL, token string) error {
@@ -204,14 +221,29 @@ func writeJobsIMWidget(w http.ResponseWriter, payload []byte) {
 	_, _ = w.Write(payload)
 }
 
-func (e *Engine) jobsIMPeer(ctx context.Context, user User, orderID string) (string, error) {
-	if orderID == "" {
-		if user.Role != "customer" || user.ID == "" {
-			return "", denied()
-		}
-		return e.shopDefaultCoordinator(), nil
+type shopChatParticipants struct {
+	PeerID       string
+	CustomerName string
+	TeacherName  string
+	VoiceScope   string
+	VoiceSeconds int
+}
+
+func (e *Engine) jobsIMPeer(ctx context.Context, user User, input jobsIMChatInput) (shopChatParticipants, error) {
+	orderID := input.OrderID
+	if input.TeacherID != "" {
+		return e.teacherPeer(ctx, user, input)
 	}
-	var peerID string
+	if orderID == "" {
+		if user.Role == "admin" && input.Action != "open" {
+			return e.shopInboxPeer(ctx, user, input.ConversationID)
+		}
+		if user.Role != "customer" || user.ID == "" {
+			return shopChatParticipants{}, denied()
+		}
+		return shopChatParticipants{PeerID: e.shopDefaultCoordinator(), CustomerName: shopChatCustomerName(user)}, nil
+	}
+	var participants shopChatParticipants
 	err := e.Store.View(ctx, func(state *State) error {
 		order := state.ShopOrders[orderID]
 		if order == nil || !e.shopCanSee(user, order) {
@@ -223,15 +255,15 @@ func (e *Engine) jobsIMPeer(ctx context.Context, user User, orderID string) (str
 		}
 		switch shopParticipantRole(user, order, coordinator) {
 		case "payer":
-			peerID = coordinator
+			participants = shopChatParticipants{PeerID: coordinator, CustomerName: shopChatCustomerName(user)}
 		case "coordinator":
-			peerID = order.OwnerID
+			participants = shopChatParticipants{PeerID: order.OwnerID, CustomerName: shopChatCustomerNameByID(state, order.OwnerID)}
 		default:
 			return denied()
 		}
 		return nil
 	})
-	return peerID, err
+	return participants, err
 }
 
 func (a *API) jobsIMChat(w http.ResponseWriter, r *http.Request, ctx context.Context, user User) error {
@@ -240,22 +272,36 @@ func (a *API) jobsIMChat(w http.ResponseWriter, r *http.Request, ctx context.Con
 		return err
 	}
 	switch input.Action {
+	case "inbox":
+		rows, err := a.engine.shopInbox(ctx, user)
+		if err != nil {
+			return err
+		}
+		respond(w, http.StatusOK, map[string]any{"conversations": rows})
+		return nil
 	case "open":
-	case "messages", "send_text", "send_image", "image":
+	case "messages", "send_text", "send_image", "image", "voice_poll", "voice_offer", "voice_accept", "voice_answer", "voice_end":
 		if !validShopIMID(input.ConversationID) {
-			return invalid("请先打开当前订单的对话")
+			return invalid("请先打开对话")
 		}
 	default:
 		return invalid("未知会话操作")
 	}
-	peerID, err := a.engine.jobsIMPeer(ctx, user, input.OrderID)
+	participants, err := a.engine.jobsIMPeer(ctx, user, input)
 	if err != nil {
 		return err
 	}
+	peerID := participants.PeerID
+	voice := strings.HasPrefix(input.Action, "voice_")
+	if voice && participants.VoiceSeconds <= 0 {
+		return denied()
+	}
+	teacherID := input.TeacherID
+	pair := teacherID != "" && input.OrderID != ""
 	if a.engine.JobsIM == nil {
 		return jobsIMUnavailable()
 	}
-	if input.Action == "send_image" {
+	if input.Action == "send_image" && !pair {
 		messageID, err := a.engine.reserveShopImageSend(ctx, user, peerID, input)
 		if err != nil {
 			return err
@@ -265,8 +311,13 @@ func (a *API) jobsIMChat(w http.ResponseWriter, r *http.Request, ctx context.Con
 			return nil
 		}
 	}
-	input.OrderID = ""
-	response, err := a.engine.JobsIM.request(ctx, jobsIMChatRequest{jobsIMChatInput: input, ActorID: user.ID, PeerID: peerID})
+	orderID := input.OrderID
+	input.OrderID, input.TeacherID = "", ""
+	outbound := jobsIMChatRequest{jobsIMChatInput: input, ActorID: user.ID, PeerID: peerID, AssignedPair: pair && input.Action == "open"}
+	if voice {
+		outbound.VoiceScope, outbound.VoiceSeconds = participants.VoiceScope, participants.VoiceSeconds
+	}
+	response, err := a.engine.JobsIM.request(ctx, outbound)
 	if err != nil {
 		return err
 	}
@@ -291,15 +342,32 @@ func (a *API) jobsIMChat(w http.ResponseWriter, r *http.Request, ctx context.Con
 	if err != nil || len(body) > jsonLimit {
 		return jobsIMUnavailable()
 	}
+	if voice {
+		if !json.Valid(body) {
+			return jobsIMUnavailable()
+		}
+		respond(w, http.StatusOK, json.RawMessage(body))
+		return nil
+	}
 	if input.Action == "messages" {
 		var list struct {
-			Items []json.RawMessage `json:"items"`
+			Items []jobsIMChatMessage `json:"items"`
 		}
 		if json.Unmarshal(body, &list) != nil {
 			return jobsIMUnavailable()
 		}
 		if list.Items == nil {
-			list.Items = []json.RawMessage{}
+			list.Items = []jobsIMChatMessage{}
+		}
+		// 宿主的专用账号仅用于路由，展示名始终取自已授权的商城参与者。
+		for i, message := range list.Items {
+			if pair && message.Own == (user.ID == teacherID) {
+				list.Items[i].SenderName = participants.TeacherName
+			} else if pair || message.Own == (user.Role == "customer") {
+				list.Items[i].SenderName = participants.CustomerName
+			} else {
+				list.Items[i].SenderName = "客服"
+			}
 		}
 		respond(w, http.StatusOK, map[string]any{"messages": list.Items})
 		return nil
@@ -312,8 +380,23 @@ func (a *API) jobsIMChat(w http.ResponseWriter, r *http.Request, ctx context.Con
 	if json.Unmarshal(body, &result) != nil || !validShopIMID(result[field]) {
 		return jobsIMUnavailable()
 	}
+	if pair {
+		// 师生会话不能进入客服收件箱或成为支付凭证。
+		respond(w, http.StatusOK, map[string]string{field: result[field]})
+		return nil
+	}
 	if input.Action == "send_image" {
 		if err := a.engine.finishShopImageSend(ctx, user, input.ClientID, result[field]); err != nil {
+			return err
+		}
+	} else {
+		conversationID, messageID := input.ConversationID, result[field]
+		if input.Action == "open" {
+			conversationID, messageID = result[field], ""
+		}
+		if err := a.engine.Store.Update(ctx, func(state *State) error {
+			return a.engine.rememberShopChat(state, user, peerID, orderID, conversationID, messageID)
+		}); err != nil {
 			return err
 		}
 	}

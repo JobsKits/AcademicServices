@@ -141,7 +141,18 @@ func run() error {
 		return err
 	}
 	defer store.Close()
-	api := platform.NewAPI(platform.NewEngine(store), c)
+	engine := platform.NewEngine(store)
+	api := platform.NewAPI(engine, c)
+	maintenance, stopMaintenance := context.WithCancel(context.Background())
+	maintenanceDone := make(chan struct{})
+	go func() {
+		defer close(maintenanceDone)
+		engine.RunShopMaintenance(maintenance)
+	}()
+	defer func() {
+		stopMaintenance()
+		<-maintenanceDone
+	}()
 	server := &http.Server{Addr: c.Listen, Handler: api, TLSConfig: tlsConfig, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)

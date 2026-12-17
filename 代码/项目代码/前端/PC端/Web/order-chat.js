@@ -39,6 +39,8 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
   let panel;
   let page = '';
   let orderId = '';
+  let teacherId = '';
+  let voiceEnabled = false;
   let revision = 0;
   let actionsView;
   let mountPending;
@@ -49,14 +51,30 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
     return state.orders.find(item => item.id === orderId);
   }
 
+  function chatLabels() {
+    return {title:targetName(), image:t('chatImage'), retryImage:t('retryChatImage')};
+  }
+
+  function targetName() {
+    if (!teacherId) return t('contactCoordinator');
+    const item = order();
+    return teacherId === state.user?.id ? item?.owner_name || t('buyerRole') : item?.course?.teacher || t('teacher');
+  }
+
   function options() {
     return {
-      label: t('contactCoordinator'),
+      label: targetName(),
       openingMode,
+      labels: chatLabels(),
+      beforeOpen() {
+        if (state.live) return true;
+        onLogin();
+        return false;
+      },
       resolveTarget,
       onNavigate() { location.hash = 'contact'; },
       onImageSent({conversationId, messageId}) {
-        if (actionsView?.conversationId === conversationId && order()) {
+        if (!teacherId && actionsView?.conversationId === conversationId && order()) {
           proofs.set(orderId, {conversation_id:conversationId, message_id:messageId});
           refreshActions();
         }
@@ -71,17 +89,31 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
       throw new Error(t('signInFirst'));
     }
     const activeOrder = orderId;
+    const assignedTeacher = teacherId;
+    const canCall = voiceEnabled;
     const send = (action, data, options) => request('/jobsim/chat', {
-      method:'POST', body:{action, ...(activeOrder?{order_id:activeOrder}:{}), ...data}, ...options,
+      method:'POST', body:{action, ...(activeOrder?{order_id:activeOrder}:{}),
+        ...(assignedTeacher?{teacher_id:assignedTeacher}:{}), ...data}, ...options,
     });
     const answer = await send('open', {}, {signal,timeoutMs:Math.max(state.timeout,15000)});
     const conversationId = answer.conversation_id;
-    if (typeof conversationId !== 'string' || activeOrder !== orderId) throw new Error(t('reselect'));
+    if (typeof conversationId !== 'string' || activeOrder !== orderId || assignedTeacher !== teacherId || signal?.aborted) throw new Error(t('reselect'));
     const chat = (action, data, options) => send(action, {conversation_id:conversationId, ...data}, options);
     return {
       kind: 'direct',
       conversationId,
-      title: t('contactCoordinator'),
+      get title() { return targetName(); },
+      voiceCall: assignedTeacher && canCall ? {
+        signal: ({action,client_id,call_id,sdp,signal}) =>
+          chat(action, {client_id,call_id,sdp}, {signal,timeoutMs:15000}),
+      } : undefined,
+      senderLabel(message) {
+        if (assignedTeacher) return message.own ? state.user?.name : targetName();
+        const staff = state.user?.role === 'admin' || state.user?.role === 'coordinator';
+        if (!!message.own === staff) return t('supportAgent');
+        const name = message.own ? state.user?.username || state.user?.name : message.senderName;
+        return name && !/^debug_/i.test(name) ? name : t('buyerRole');
+      },
       async listMessages({signal}) {
         const result = await chat('messages', {}, {signal});
         return result.messages;
@@ -89,10 +121,10 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
       async sendText({text,clientId,signal}) {
         return chat('send_text', {text,client_id:clientId}, {signal});
       },
-      async sendImage({file,clientId,signal}) {
+      async sendImage({file,text,clientId,signal}) {
         const data_base64 = await readImage(file);
         if (signal?.aborted) throw new DOMException('Image send cancelled', 'AbortError');
-        return chat('send_image', {data_base64,content_type:file.type,filename:file.name,client_id:clientId}, {signal,timeoutMs:30000});
+        return chat('send_image', {text,data_base64,content_type:file.type,filename:file.name,client_id:clientId}, {signal,timeoutMs:30000});
       },
       loadImage({messageId,signal}) {
         return chat('image', {message_id:messageId}, {blob:true,signal});
@@ -202,6 +234,7 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
   }
 
   function renderActions(container, {conversationId}) {
+    if (!orderId || teacherId) return null;
     const view = {container, conversationId, lifetime:new AbortController()};
     actionsView = view;
     refreshActions();
@@ -228,7 +261,11 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
     return mountPending;
   }
 
-  async function open(id = '') {
+  function mayCall(course) {
+    return course?.stage === 'trial' && course.voice_enabled === true;
+  }
+
+  async function open(id = '', teacher = '') {
     if (!state.jobsimEnabled) {
       notify(t('chatUnavailable'));
       return;
@@ -237,16 +274,33 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
       onLogin();
       return;
     }
-    if (orderId !== id) {
-      widget?.close();
+    if (orderId !== id || teacherId !== teacher) {
+      // 会话目标变化时卸载旧面板，防止付款凭证和试讲语音沿用上个会话。
+      widget?.dispose();
+      widget = null;
       orderId = id;
+      teacherId = teacher;
+      voiceEnabled = !!teacher && mayCall(order()?.course);
     }
     root.hidden = false;
+    const opening = revision;
     await mount();
-    widget?.open();
+    if (opening === revision && orderId === id && teacherId === teacher) widget?.open();
   }
 
   function update(nextPage) {
+    if (teacherId) {
+      const item = order();
+      if (item?.course?.teacher_id !== teacherId || voiceEnabled !== mayCall(item.course) ||
+          ['awaiting_replacement','expired','declined'].includes(item.course.stage) ||
+          ['completed','cancelled'].includes(item.status) || nextPage !== page && nextPage !== 'contact') {
+        reset();
+        if (nextPage === 'contact') {
+          location.hash = 'orders';
+          return;
+        }
+      }
+    }
     if (page === 'contact' && nextPage !== page) {
       panel?.dispose();
       panel = null;
@@ -257,9 +311,16 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
     }
     page = nextPage;
     root.hidden = page !== 'home' && orderId === '';
-    if (mountLanguage && mountLanguage !== state.lang) {
-      widget?.dispose();
-      widget = null;
+    if (widget && mountLanguage !== state.lang) {
+      if (widget.setLabel) {
+        widget.setLabel(targetName());
+        widget.setLabels?.(chatLabels());
+        panel?.setLabels?.(chatLabels());
+        mountLanguage = state.lang;
+      } else {
+        widget.dispose();
+        widget = null;
+      }
     }
     if (page === 'home') mount();
     refreshActions();
@@ -289,6 +350,8 @@ export function createOrderChat({root, state, request, escape, t, notify, orderA
     mountLanguage = null;
     actionsView = null;
     orderId = '';
+    teacherId = '';
+    voiceEnabled = false;
     proofs.clear();
   }
 

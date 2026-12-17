@@ -32,6 +32,7 @@ type Engine struct {
 	ShopCoordinatorID string
 	JobsIM            *JobsIMBridge
 	shopIsolatedDemo  bool
+	shopDebugTeachers bool
 }
 
 func NewEngine(store Store) *Engine { return &Engine{Store: store, Now: time.Now, PaymentMode: "mock"} }

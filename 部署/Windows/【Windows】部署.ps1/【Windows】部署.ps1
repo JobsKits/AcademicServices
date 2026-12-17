@@ -469,7 +469,9 @@ function Request-AcademicSessionHandoff([string]$Root = $ServerRoot) {
             }
         }
         Write-Host '等待同项目旧会话确认退出并封存本轮状态。'
-        if (-not $old.WaitForExit(120000)) { throw '旧会话未按请求退出，保留旧实例和原点。' }
+        $line = New-DeploymentStatusLine '等待旧会话退出' ([Diagnostics.Stopwatch]::StartNew())
+        try { if (-not $old.WaitForExit(120000)) { throw '旧会话未按请求退出，保留旧实例和原点。' } }
+        finally { if ($line) { $line.Dispose() } }
         Write-Host '本项目原运行会话已退出。'
     } finally { $old.Dispose() }
 }
@@ -532,31 +534,97 @@ function Stop-LegacyAcademicBackend([string]$Root) {
         }
         if ($wrapper) {
             Write-Host '正在等待旧部署封存状态并释放操作锁。'
-            if (-not $wrapper.WaitForExit(120000)) { throw '旧部署尚未退出，未进入归零。' }
+            $line = New-DeploymentStatusLine '等待旧部署封存' ([Diagnostics.Stopwatch]::StartNew())
+            try { if (-not $wrapper.WaitForExit(120000)) { throw '旧部署尚未退出，未进入归零。' } }
+            finally { if ($line) { $line.Dispose() } }
         }
     } finally {
         if ($wrapper) { $wrapper.Dispose() }
     }
 }
 
-# 单独计时每个预检阶段。
-function Start-OriginProgress([string]$Title) {
-    Write-Host "${Title}｜开始"
-    return @{ title = $Title; timer = [System.Diagnostics.Stopwatch]::StartNew(); nextUpdate = 5 }
-}
-
-# 每隔至少五秒显示实际已处理项，避免逐项刷屏。
-function Update-OriginProgress($Progress,[int]$Count,[string]$Activity) {
-    $elapsed = $Progress.timer.Elapsed.TotalSeconds
-    if ($elapsed -ge $Progress.nextUpdate) {
-        Write-Host ('{0}｜进行中，已用 {1}s（{2} {3} 项）' -f $Progress.title,[Math]::Floor($elapsed),$Activity,$Count)
-        $Progress.nextUpdate = $elapsed + 5
+# 状态行只写交互控制台。耗时操作阻塞时仍刷新，日志只收录独立的阶段消息。
+function New-DeploymentStatusLine([string]$Title,[Diagnostics.Stopwatch]$Clock,[int]$Countdown = 0) {
+    if (-not (Test-JobsDisplayColor) -or [Console]::IsErrorRedirected) { return }
+    try {
+        if ([Console]::WindowWidth -lt 4) { return }
+        if (-not ('Jobs.AcademicStatusLine' -as [type])) {
+            Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Threading;
+namespace Jobs {
+    public sealed class AcademicStatusLine : IDisposable {
+        readonly object gate = new object();
+        readonly string title;
+        readonly Stopwatch clock;
+        readonly int countdown;
+        readonly Timer timer;
+        bool closed;
+        int frame, previous;
+        public volatile string Detail = "";
+        public AcademicStatusLine(string title, Stopwatch clock, int countdown) {
+            this.title = title;
+            this.clock = clock;
+            this.countdown = countdown;
+            timer = new Timer(Draw, null, 150, 200);
+        }
+        // 标题均为中英文固定文本，按双宽保守估计汉字，预留最后一列防止折行。
+        static int Cells(string text) {
+            int width = 0;
+            foreach (char c in text) width += c < 128 ? 1 : 2;
+            return width;
+        }
+        void Draw(object unused) {
+            lock (gate) {
+                if (closed) return;
+                try {
+                    int width = Math.Max(0, Console.WindowWidth - 1);
+                    if (width < 3) return;
+                    long seconds = clock.ElapsedMilliseconds / 1000;
+                    string time = countdown > 0 ? "剩余 " + Math.Max(0L, countdown - seconds) + " 秒" : "已用 " + seconds + "s";
+                    string status = time + Detail;
+                    string text = title + (countdown > 0 ? "｜" : "｜进行中，") + status;
+                    if (Cells(text) + 2 > width) text = status;
+                    if (Cells(text) + 2 > width) text = time;
+                    if (Cells(text) + 2 > width) text = "";
+                    string line = text + " " + "|/-\\"[frame++ % 4];
+                    int cells = Cells(line);
+                    int padding = Math.Max(0, Math.Min(previous, width) - cells);
+                    Console.Write("\r" + line + new string(' ', padding));
+                    previous = cells;
+                } catch (Exception) { /* 终端可能已关闭。 */ }
+            }
+        }
+        public void Dispose() {
+            lock (gate) {
+                if (closed) return;
+                closed = true;
+                timer.Dispose();
+                if (previous == 0) return;
+                try {
+                    int width = Math.Max(0, Console.WindowWidth - 1);
+                    Console.Write("\r" + new string(' ', Math.Min(previous, width)) + "\r");
+                } catch (Exception) { /* 终端可能已关闭。 */ }
+            }
+        }
     }
 }
+'@
+        }
+        return [Jobs.AcademicStatusLine]::new($Title,$Clock,$Countdown)
+    } catch [System.Management.Automation.PipelineStoppedException] { throw }
+    catch { return }
+}
 
-# 该阶段校验成功后报告总耗时。
-function Complete-OriginProgress($Progress) {
-    Write-DeploymentSuccess ('{0}｜完成，用时 {1}s' -f $Progress.title,[Math]::Floor($Progress.timer.Elapsed.TotalSeconds))
+# 完成、异常或中断都先停止绘制，再由调用方报告结果或发起交互。
+function Invoke-OriginProgress([string]$Title,[scriptblock]$Action) {
+    Write-Host "$Title｜开始"
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $line = New-DeploymentStatusLine $Title $clock
+    try { & $Action $line }
+    finally { if ($line) { $line.Dispose() } }
+    Write-DeploymentSuccess ('{0}｜完成，用时 {1}s' -f $Title,[Math]::Floor($clock.Elapsed.TotalSeconds))
 }
 
 function Get-ArtifactInventory([string]$Root,[string[]]$Parts = @('.runtime','.tools'),$Progress) {
@@ -576,7 +644,7 @@ function Get-ArtifactInventory([string]$Root,[string[]]$Parts = @('.runtime','.t
             $sddl = ''
             if ($env:OS -eq 'Windows_NT') { $sddl = (Get-Acl -LiteralPath $item.FullName).Sddl }
             $rows += [pscustomobject]@{ path=$relative; hash=$hash; acl=$sddl }
-            if ($Progress) { Update-OriginProgress $Progress $rows.Count '已核对' }
+            if ($Progress) { $Progress.Detail = "（已核对 $($rows.Count) 项）" }
         }
     }
     return @($rows | Sort-Object path)
@@ -636,7 +704,7 @@ function Copy-OriginFiles([string]$Root,$Rows,[string]$Destination,$Progress) {
             if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne $row.hash -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $row.hash) { throw '原点复制时文件变化，未开始部署。' }
         }
         $copied++
-        if ($Progress) { Update-OriginProgress $Progress $copied '已备份' }
+        if ($Progress) { $Progress.Detail = "（已备份 $copied 项）" }
     }
 }
 
@@ -686,14 +754,14 @@ function Start-Origin([string]$Root, [scriptblock]$BeforeChanges, [switch]$Allow
     $receipt = Read-Origin $Root
     if ($receipt -and $receipt.status -ne 'complete') {
         if ($receipt.status -ne 'deployed') { throw '上轮部署或反部署未完成，请先按原点核对恢复；禁止覆盖依据。' }
-        $progress = Start-OriginProgress '部署预检｜核对上次部署资源'
-        $current = Get-ArtifactInventory $Root -Progress $progress
-        $operatorConfig = $null
-        if ((Get-InventoryDigest $current -IncludeAcl) -cne (Get-InventoryDigest $receipt.after -IncludeAcl)) {
-            if (-not $AllowOperatorConfig) { throw '上轮产物已被后续修改，请先核对反部署原点，不覆盖后续内容。' }
-            $operatorConfig = Save-OperatorDeploymentConfig $Root $current $receipt.after
+        $operatorConfig = Invoke-OriginProgress '部署预检｜核对上次部署资源' {
+            param($progress)
+            $current = Get-ArtifactInventory $Root -Progress $progress
+            if ((Get-InventoryDigest $current -IncludeAcl) -cne (Get-InventoryDigest $receipt.after -IncludeAcl)) {
+                if (-not $AllowOperatorConfig) { throw '上轮产物已被后续修改，请先核对反部署原点，不覆盖后续内容。' }
+                Save-OperatorDeploymentConfig $Root $current $receipt.after
+            }
         }
-        Complete-OriginProgress $progress
         if ($BeforeChanges) { & $BeforeChanges }
         if ($operatorConfig) {
             $verified = @(Get-ArtifactInventory $Root @('.runtime/config.env'))
@@ -713,16 +781,18 @@ function Start-Origin([string]$Root, [scriptblock]$BeforeChanges, [switch]$Allow
         throw '此原点已完成反部署。重新部署前请把整个 .deployment-state 私密归档到项目外，保留审计；不自动覆盖或复用旧原点。'
     } elseif (Test-Path -LiteralPath $directory) { throw '原点目录无有效收据，保留以供人工核查。' }
     if ($BeforeChanges) { & $BeforeChanges }
-    $progress = Start-OriginProgress '部署预检｜扫描首次部署原点'
-    $before = @(Get-ArtifactInventory $Root -Progress $progress)
-    Complete-OriginProgress $progress
+    $before = @(Invoke-OriginProgress '部署预检｜扫描首次部署原点' {
+        param($progress)
+        Get-ArtifactInventory $Root -Progress $progress
+    })
     $null = New-Item -ItemType Directory -Path $directory
     Protect-Origin $directory
     $receipt = [pscustomobject]@{ schema=1; id=[guid]::NewGuid().ToString('N'); root=$Root; status='preparing'; before=$before; after=@(); dataExisted=(Test-Path -LiteralPath (Join-Path $Root 'data')); database='file'; processes=@(); undo=$null }
     Save-Origin $Root $receipt
-    $progress = Start-OriginProgress '部署预检｜备份首次部署原点'
-    Copy-OriginFiles $Root $before (Join-Path $directory 'original') -Progress $progress
-    Complete-OriginProgress $progress
+    Invoke-OriginProgress '部署预检｜备份首次部署原点' {
+        param($progress)
+        Copy-OriginFiles $Root $before (Join-Path $directory 'original') -Progress $progress
+    }
     $receipt.status = 'deploying'
     Save-Origin $Root $receipt
 }
@@ -731,13 +801,14 @@ function Complete-Origin([string]$Root,[string]$DatabaseURL,[string]$ProgressTit
     Set-StrictMode -Version 2
     $receipt = Read-Origin $Root
     if (-not $receipt -or $receipt.status -ne 'deploying') { throw '部署原点未开始，禁止伪造完成记录。' }
-    $progress = Start-OriginProgress $ProgressTitle
-    $receipt.after = @(Get-ArtifactInventory $Root -Progress $progress)
-    $receipt.database = $(if ($DatabaseURL) { 'postgresql-external' } else { 'file' })
-    $receipt | Add-Member -MemberType NoteProperty -Name stoppedMarker -Value (Get-OwnedStoppedMarker $Root $receipt) -Force
-    $receipt.status = 'deployed'
-    Save-Origin $Root $receipt
-    Complete-OriginProgress $progress
+    Invoke-OriginProgress $ProgressTitle {
+        param($progress)
+        $receipt.after = @(Get-ArtifactInventory $Root -Progress $progress)
+        $receipt.database = $(if ($DatabaseURL) { 'postgresql-external' } else { 'file' })
+        $receipt | Add-Member -MemberType NoteProperty -Name stoppedMarker -Value (Get-OwnedStoppedMarker $Root $receipt) -Force
+        $receipt.status = 'deployed'
+        Save-Origin $Root $receipt
+    }
 }
 
 # Windows强制结束子进程可能留下O_EXCL标记；仅封存同一收据进程所写且已死亡的标记。
@@ -840,23 +911,25 @@ function New-UndoBackup([string]$Root,$Receipt) {
 
 function Assert-UndoSnapshot([string]$Root,$Receipt) {
     Set-StrictMode -Version 2
-    $progress = Start-OriginProgress '反部署预检｜核对上次部署资源'
-    if ((Get-InventoryDigest (Get-ArtifactInventory $Root -Progress $progress) -IncludeAcl) -cne (Get-InventoryDigest $Receipt.after -IncludeAcl)) { throw '产物清单含后续变化或未知对象，保留全部业务数据与产物。' }
-    Complete-OriginProgress $progress
-    $progress = Start-OriginProgress '反部署预检｜复核将恢复的资源'
-    $checked = 0
-    foreach ($row in @($Receipt.after)) {
-        Update-OriginProgress $progress $checked '已核对'
-        $checked++
-        $before = @($Receipt.before | Where-Object { $_.path -ceq $row.path })
-        if ($before.Count -eq 1 -and $before[0].hash -ceq $row.hash -and $before[0].acl -ceq $row.acl) { continue }
-        $path = Join-Path $Root $row.path
-        Assert-PlainPath $path
-        if ($env:OS -eq 'Windows_NT' -and (Test-Path -LiteralPath $path) -and (Get-Acl -LiteralPath $path).Sddl -cne $row.acl) { throw ('产物权限发生后续变化，已保留：' + $row.path) }
-        if ($row.hash -eq 'directory') { continue }
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $row.hash) { throw "产物已改变或缺失，保留并停止：$($row.path)" }
+    Invoke-OriginProgress '反部署预检｜核对上次部署资源' {
+        param($progress)
+        if ((Get-InventoryDigest (Get-ArtifactInventory $Root -Progress $progress) -IncludeAcl) -cne (Get-InventoryDigest $Receipt.after -IncludeAcl)) { throw '产物清单含后续变化或未知对象，保留全部业务数据与产物。' }
     }
-    Complete-OriginProgress $progress
+    Invoke-OriginProgress '反部署预检｜复核将恢复的资源' {
+        param($progress)
+        $checked = 0
+        foreach ($row in @($Receipt.after)) {
+            if ($progress) { $progress.Detail = "（已核对 $checked 项）" }
+            $checked++
+            $before = @($Receipt.before | Where-Object { $_.path -ceq $row.path })
+            if ($before.Count -eq 1 -and $before[0].hash -ceq $row.hash -and $before[0].acl -ceq $row.acl) { continue }
+            $path = Join-Path $Root $row.path
+            Assert-PlainPath $path
+            if ($env:OS -eq 'Windows_NT' -and (Test-Path -LiteralPath $path) -and (Get-Acl -LiteralPath $path).Sddl -cne $row.acl) { throw ('产物权限发生后续变化，已保留：' + $row.path) }
+            if ($row.hash -eq 'directory') { continue }
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $row.hash) { throw "产物已改变或缺失，保留并停止：$($row.path)" }
+        }
+    }
 }
 
 function Move-UndoData([string]$Root,$Receipt,[string]$Policy) {
@@ -968,8 +1041,18 @@ function Restore-OriginArtifacts([string]$Root,$Receipt) {
     if ($Receipt.PSObject.Properties['operatorConfig']) {
         Write-Host '人工编辑的 .runtime/config.env 及其目录保留。'
     }
+    Invoke-OriginProgress '反部署｜恢复原点资源' {
+        param($progress)
+        Restore-OriginEntries $Root $Receipt $progress
+    }
+}
+
+function Restore-OriginEntries([string]$Root,$Receipt,$Progress) {
     $all = @(@($Receipt.before | ForEach-Object { $_.path }) + @($Receipt.after | ForEach-Object { $_.path }) | Sort-Object -Unique | Sort-Object Length -Descending)
+    $checked = 0
     foreach ($relative in $all) {
+        if ($Progress) { $Progress.Detail = "（已处理 $checked/$($all.Count) 项）" }
+        $checked++
         if ($Receipt.PSObject.Properties['operatorConfig'] -and $relative -cin @('.runtime/config.env','.runtime')) { continue }
         if (@($Receipt.undo.done) -contains $relative) { continue }
         $old = @($Receipt.before | Where-Object { $_.path -ceq $relative })
@@ -1000,9 +1083,13 @@ function Restore-OriginArtifacts([string]$Root,$Receipt) {
 # 保留人工配置时应明确报告恢复范围。
 function Assert-OriginRestored([string]$Root,$Receipt) {
     Set-StrictMode -Version 2
-    if ((Get-InventoryDigest (Get-ArtifactInventory $Root) -IncludeAcl) -ceq (Get-InventoryDigest $Receipt.before -IncludeAcl)) { return }
-    if ($Receipt.PSObject.Properties['operatorConfig']) { throw '部分恢复：已保留人工部署配置及目录，首次部署原点与备份继续保留。' }
-    throw '仍有未知或变更产物，部分恢复；原点保留。'
+    Invoke-OriginProgress '反部署｜核对恢复结果' {
+        param($progress)
+        $actual = Get-InventoryDigest (Get-ArtifactInventory $Root -Progress $progress) -IncludeAcl
+        if ($actual -ceq (Get-InventoryDigest $Receipt.before -IncludeAcl)) { return }
+        if ($Receipt.PSObject.Properties['operatorConfig']) { throw '部分恢复：已保留人工部署配置及目录，首次部署原点与备份继续保留。' }
+        throw '仍有未知或变更产物，部分恢复；原点保留。'
+    }
 }
 
 function Invoke-OriginUndo([string]$Root,[ValidateSet('backup','clear')][string]$Policy) {
@@ -1083,10 +1170,11 @@ function Show-Intro {
         Write-Host '联合调试默认使用局域网 IP，可另加临时 HTTPS 域名。部署自动启动本轮私有 JobsIM 并核验就绪。'
         Write-Host '线上先核验既有 JobsIM HTTPS 和接入令牌。原单项目模式通过 -Standalone 进入。'
     }
-    Write-Host '记录部署原点和专属缓存归属后编译，在当前窗口运行。Ctrl+C 停止，业务数据保留。'
+    Write-Host '穿透成功只显示已核验的公网入口。失败后须明确选择退回，取消则停止本轮服务。'
+    Write-Host '记录部署原点和专属缓存归属后编译。进度在支持的终端单行刷新，Ctrl+C 停止，业务数据保留。'
     Write-Host '模式确认后核验官方稳定 Go／fzf；Go 模块可由 GOPROXY 覆盖，仅作用于本次进程。'
-    Write-Host '邮箱可选。可在后端 .runtime/config.env 或启动环境配置 SMTP 发验证码。联合调试发信需另行启用独立 SMTP。'
-    Write-Host '页面就绪后可用 fzf 打开前端用户页或后端管理页；默认不打开。'
+    Write-Host '注册须验证并绑定邮箱，找回密码使用已绑定邮箱。请在后端 .runtime/config.env 或启动环境配置 SMTP 发码。联合调试发信需另行启用独立 SMTP。'
+    Write-Host '部署结果按用户端、管理端分组。可用 fzf 打开页面，默认不打开。调试时本机用户端预填付款人，管理端预填协调人员，仍需点击登录。'
     Write-Host "源码：$ServerRoot"
     Write-Host "日志：$LogFile"
     if ($Check -or $Plan) { return }
@@ -1144,7 +1232,7 @@ function Ensure-Go {
     $previousTls = [Net.ServicePointManager]::SecurityProtocol
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Receive-Dependency $uri $destination
+        Receive-Dependency $uri $destination -Sha256 $sha
     } finally { [Net.ServicePointManager]::SecurityProtocol = $previousTls }
     if ((Get-FileHash $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) { throw '下载摘要不匹配，未解压。' }
     $target = Join-Path $DependencyCacheRoot ".tools/go/windows-$arch/$version"
@@ -1236,7 +1324,13 @@ function Configure-Server {
     Initialize-ServerBuildEnvironment
 }
 function Initialize-ServerBuildEnvironment {
-    if (-not $env:GOPROXY) { $env:GOPROXY = 'https://goproxy.cn|https://proxy.golang.org|direct' }
+    if (!(Test-Path Env:GOPROXY) -and $GoExe -and !$Check -and !$Plan) {
+        $values = @(& $GoExe env GOPROXY GOENV 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $values.Count -eq 2 -and $values[0] -ceq 'https://proxy.golang.org,direct') {
+            $custom = $values[1] -ne 'off' -and (Test-Path -LiteralPath $values[1] -PathType Leaf) -and (Select-String -LiteralPath $values[1] -Pattern '^GOPROXY=' -Quiet)
+            if (!$custom) { $env:GOPROXY = Get-JobsDefaultGoProxy }
+        }
+    }
     $env:GOTELEMETRY = 'off'
     $env:GOMODCACHE = Join-Path $DependencyCacheRoot '.tools/gomodcache'
     $env:GOCACHE = Join-Path $DependencyCacheRoot '.tools/gobuildcache'
@@ -1268,38 +1362,106 @@ function Build-AccessQr {
         $script:QrReady = $true
     } catch { Write-Host '警告：二维码辅助工具构建失败；继续部署并保留URL。' -ForegroundColor Yellow }
 }
+# 二维码工具只接收公开地址。读取 Go 的 UTF-8 输出后恢复当前控制台编码。
+function Invoke-AccessQrTool([string[]]$Arguments) {
+    $saved = @{}
+    $savedOutput = [Console]::OutputEncoding
+    try {
+        foreach ($key in @('ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD','DATABASE_URL','ACADEMIC_DEBUG_DATABASE_URL',
+            'JOBS_IM_HOST_CHAT_TOKEN','JOBS_IM_HOST_CHAT_CONFIG','SHOP_PAYMENT_QR','SMTP_USERNAME','SMTP_PASSWORD','GOPROXY')) {
+            $saved[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+            [Environment]::SetEnvironmentVariable($key,$null,'Process')
+        }
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        & $QrBinary @Arguments
+        if ($LASTEXITCODE -ne 0) { throw '二维码工具执行失败。' }
+    } finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key,$saved[$key],'Process') }
+        [Console]::OutputEncoding = $savedOutput
+    }
+}
 # 将页面标记失效，已另存图片无法撤销。
 function Expire-AccessQr {
     if ($script:QrReady) {
         try {
-            & $QrBinary --expire --output-dir $QrOutput
-            if ($LASTEXITCODE -ne 0) { throw '标记失败。' }
+            $null = Invoke-AccessQrTool @('--expire','--output-dir',$QrOutput)
         } catch { Write-Host '警告：请丢弃本轮旧二维码。' -ForegroundColor Yellow }
     }
 }
-# 仅编码访问URL；纯文本终端使用离线HTML/SVG/PNG兜底。
-function Show-AccessQr([string]$BaseUrl,[string]$Title,[string]$UserLabel = '用户端（复制下方整行）') {
+# 只生成一次本地页面。PowerShell 5.1 读取 Go 输出时也要保留中文路径。
+function New-AccessQrPage([string]$BaseUrl,[string]$Title,[bool]$AdminReady,[switch]$LanBrowser) {
+    if (-not $script:QrReady) { return }
+    try {
+        $qrArgs = @('--output-dir',$QrOutput,'--title',$Title,'--terminal-width','0','--terminal-parts',
+                    '--entry',"用户端|$BaseUrl/client/")
+        if ($LanBrowser) { $qrArgs += '--lan-browser' }
+        if ($AdminReady) { $qrArgs += @('--entry',"管理端|$BaseUrl/admin/") }
+        $page = Join-Path $QrOutput 'index.html'
+        if (Test-Path -LiteralPath $page) { Expire-AccessQr }
+        $result = @(Invoke-AccessQrTool $qrArgs)
+        if ($result.Count -ne 1 -or $result[0] -cnotmatch '^file://[^\s#?]+/index\.html$' -or
+            -not (Test-Path -LiteralPath $page -PathType Leaf)) { throw '二维码页面未生成。' }
+        return $result[0]
+    } catch {
+        Expire-AccessQr
+        Write-Host '警告：二维码未生成，服务继续运行。' -ForegroundColor Yellow
+    }
+}
+# 调试凭据仅写交互控制台，避开 Transcript、重定向与二维码参数。
+function Write-DebugAccount([string]$Route) {
+    if ([Console]::IsOutputRedirected) { return }
+    if ($DeployMode -eq 'lan') {
+        $customer = $script:LanCustomerPassword
+        $admin = $script:LanAdminPassword
+    } elseif (Test-JointDebugMode) {
+        $customer = $env:DEMO_CUSTOMER_PASSWORD
+        $admin = $env:ADMIN_PASSWORD
+    } else { return }
+    if ($Route -eq 'client' -and $customer) {
+        [Console]::WriteLine('【付款人】')
+        [Console]::WriteLine('账户：customer')
+        [Console]::WriteLine("密码：$customer")
+    } elseif ($Route -eq 'admin' -and $admin) {
+        [Console]::WriteLine('【协调人员】')
+        [Console]::WriteLine('账户：admin')
+        [Console]::WriteLine("密码：$admin")
+    }
+}
+# 电脑链接、手机扫码和联合调试信息按端展示。局域网原点只用于手机和 Flutter。
+function Show-DeploymentAccess([string]$BaseUrl,[string]$Title = '',[switch]$LanBrowser,[string]$LoopbackUrl = '') {
     $origin = $null
     if (-not [uri]::TryCreate($BaseUrl,[UriKind]::Absolute,[ref]$origin) -or $origin.Scheme -cne 'https' -or -not $origin.Host) { return }
     $base = $BaseUrl.TrimEnd('/')
-    Write-AccessUrl $UserLabel "$base/client/"
-    $adminReady = Write-AdminAccessUrl '管理端（复制下方整行）' "$base/admin/"
-    if (-not $script:QrReady -or ([uri]$base).IsLoopback -or ([uri]$base).Host -eq '0.0.0.0') { return }
-    try {
-        $qrArgs = @('--output-dir',$QrOutput,'--title',$Title,'--entry',"用户端|$base/client/",'--terminal-width','0')
-        if ($adminReady) { $qrArgs += @('--entry',"管理端|$base/admin/") }
-        if (Test-Path -LiteralPath (Join-Path $QrOutput 'index.html')) { Expire-AccessQr }
-        & $QrBinary @qrArgs
-        if ($LASTEXITCODE -ne 0) { throw '二维码参数或写入失败。' }
-    } catch { Expire-AccessQr; Write-Host '警告：二维码未生成；原URL仍可复制，服务继续运行。' -ForegroundColor Yellow }
-}
-function Write-AdminAccessUrl([string]$Label,[string]$Url) {
-    if ($env:ADMIN_STATIC_DIR -and (Test-Path -LiteralPath (Join-Path $env:ADMIN_STATIC_DIR 'index.html') -PathType Leaf)) {
-        Write-AccessUrl $Label $Url
-        return $true
+    $browser = if ($LanBrowser) { $LoopbackUrl } else { $base }
+    $adminReady = (Get-TunnelBrowserRoutes) -contains '/admin/'
+    $qrPage = if ($Title -and $browser -and -not $origin.IsLoopback -and $origin.Host -ne '0.0.0.0') {
+        New-AccessQrPage $base $Title $adminReady -LanBrowser:$LanBrowser
     }
-    Write-Host '管理端页面尚未构建，请按部署说明提供 Flutter Web 成品。'
-    return $false
+    $joint = Test-JointDebugMode
+    if ($joint) {
+        $flutter = Join-Path $CodeRoot '前端/移动端/Flutter'
+        Write-Host "Flutter 工程｜$flutter"
+    }
+    $entries = @(
+        @{ Label='用户端'; Route='client'; Anchor='entry-1'; Target='lib/main.dart' }
+        @{ Label='管理端'; Route='admin'; Anchor='entry-2'; Target='lib/main_coordinator.dart' }
+    )
+    foreach ($entry in $entries) {
+        Write-Host ''
+        Write-DeploymentUrls $entry.Label -Style '1;33'
+        $route = $entry.Route
+        if ($route -eq 'admin' -and -not $adminReady) {
+            Write-Host '管理端页面尚未构建，请按部署说明提供 Flutter Web 成品。'
+        } else {
+            if ($browser) { Write-AccessUrl '电脑浏览器' "$browser/$route/" }
+            if ($qrPage) { Write-AccessUrl '手机扫码｜打开本地二维码页面' "$qrPage#$($entry.Anchor)" }
+            elseif ($LanBrowser) { Write-Host "手机专用（HTTPS）｜$($origin.Authority)/$route/" }
+        }
+        Write-DebugAccount $route
+        if ($joint -and (Test-Path -LiteralPath (Join-Path $flutter $entry.Target) -PathType Leaf)) {
+            Write-DeploymentUrls "flutter run -d DEVICE_ID -t $($entry.Target) --dart-define=API_BASE_URL=$base/api/v1"
+        }
+    }
 }
 # 只为交互终端着色，PowerShell Transcript 保留纯文本。
 function Write-DeploymentUrls([string]$Text,[string]$Style = '') {
@@ -1311,6 +1473,7 @@ function Write-DeploymentUrls([string]$Text,[string]$Style = '') {
     switch ($Style) {
         '32' { $hostStyle.ForegroundColor = 'DarkGreen' }
         '36' { $hostStyle.ForegroundColor = 'DarkCyan' }
+        '1;33' { $hostStyle.ForegroundColor = 'Yellow' }
         '1;31' { $hostStyle.ForegroundColor = 'Red' }
     }
     $capability = $Host.UI.PSObject.Properties['SupportsVirtualTerminal']
@@ -1404,7 +1567,7 @@ function Read-DeploymentBrowserChoice([string[]]$Choices,[string]$TunnelFallback
         $result = [IO.Path]::GetTempFileName()
         [IO.File]::WriteAllLines($items,$Choices,(New-Object Text.UTF8Encoding($false)))
         if ($TunnelFallback) {
-            $parameters = Get-DeploymentSelectorArguments '临时公网 HTTPS 未就绪' "↑/↓ 选择、回车确认，Esc $TunnelFallback，Ctrl+C 停止本轮服务"
+            $parameters = Get-DeploymentSelectorArguments '临时公网 HTTPS 未就绪' "↑/↓ 选择、回车确认，Esc／←／Ctrl+C 停止本轮服务"
             $parameters += '--bind=up:up,down:down,esc:abort,left:abort,ctrl-c:print(__academic_interrupt)+accept'
         } else {
             $parameters = Get-DeploymentSelectorArguments '浏览器访问' '↑/↓ 选择、回车确认；Esc 跳过，服务继续运行'
@@ -1445,7 +1608,16 @@ function Read-DeploymentBrowserChoice([string[]]$Choices,[string]$TunnelFallback
     }
 }
 
-# 只在可交互的桌面打开已发布的同源网页；证书只交给系统证书界面。
+# 联合调试只在明确选择本机预填时打开回环地址，不切换已发布的域名。
+function Open-DeploymentPages([string]$BaseUrl,[ValidateSet('client','admin','both')][string]$Route,[switch]$LocalPrefill) {
+    if ($LocalPrefill -and $DeployMode -eq 'integration-tunnel') {
+        $BaseUrl = Get-VerifiedLoopbackUrl
+        if (-not $BaseUrl) { return }
+    }
+    if ($Route -in @('client','both')) { Start-Process -FilePath "$BaseUrl/client/" }
+    if ($Route -in @('admin','both')) { Start-Process -FilePath "$BaseUrl/admin/" }
+}
+# 只在可交互的桌面打开已发布的网页。证书只交给系统证书界面。
 function Show-DeploymentBrowserChoice([string]$BaseUrl,[string]$PublicCertificate = '') {
     if (-not [Environment]::UserInteractive -or $Host.Name -cne 'ConsoleHost' -or
         [Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or
@@ -1478,14 +1650,19 @@ function Show-DeploymentBrowserChoice([string]$BaseUrl,[string]$PublicCertificat
             Write-Host '系统尚未验证本地 HTTPS 证书。首次访问可先打开公开 CA 并核对指纹；已在浏览器单独设置信任时，可直接选择页面。'
         }
     }
+    $localPrefill = -not $PublicCertificate -and $DeployMode -eq 'integration-tunnel'
+    $note = if ($localPrefill) { '（本机 HTTPS 预填，隧道保持运行）' } else { '' }
     $choices = @("skip`t不打开浏览器（默认）")
-    if ($env:CLIENT_STATIC_DIR -and (Test-Path -LiteralPath (Join-Path $env:CLIENT_STATIC_DIR 'index.html') -PathType Leaf)) {
-        $choices += "client`t打开前端用户页"
+    $hasClient = $env:CLIENT_STATIC_DIR -and (Test-Path -LiteralPath (Join-Path $env:CLIENT_STATIC_DIR 'index.html') -PathType Leaf)
+    $hasAdmin = $env:ADMIN_STATIC_DIR -and (Test-Path -LiteralPath (Join-Path $env:ADMIN_STATIC_DIR 'index.html') -PathType Leaf)
+    if ($hasClient) { $choices += "client`t打开前端用户页$note" }
+    if ($hasAdmin) { $choices += "admin`t打开后端管理页$note" }
+    if ($hasClient -and $hasAdmin) { $choices += "both`t打开前端用户页和后端管理页$note" }
+    if ($localPrefill) {
+        if ($hasClient) { $choices += "public-client`t打开公网用户页（手动登录）" }
+        if ($hasAdmin) { $choices += "public-admin`t打开公网管理页（手动登录）" }
+        $PublicCertificate = Join-Path $DebugTlsDirectory 'root-ca.cer'
     }
-    if ($env:ADMIN_STATIC_DIR -and (Test-Path -LiteralPath (Join-Path $env:ADMIN_STATIC_DIR 'index.html') -PathType Leaf)) {
-        $choices += "admin`t打开后端管理页"
-    }
-    if ($choices.Count -eq 3) { $choices += "both`t打开前端用户页和后端管理页" }
     if ($PublicCertificate -and (Test-Path -LiteralPath $PublicCertificate -PathType Leaf)) {
         try {
             Assert-PlainPath $PublicCertificate
@@ -1510,12 +1687,13 @@ function Show-DeploymentBrowserChoice([string]$BaseUrl,[string]$PublicCertificat
             try {
                 if ($selected -ceq 'certificate') {
                     Assert-PlainPath $PublicCertificate
+                    if ($localPrefill) { Show-LocalDebugTrust }
                     Write-Host '请核对 SHA-256 指纹，在证书界面确认信任后回到本菜单。'
                     Start-Process -FilePath $PublicCertificate
                     continue
                 }
-                if ($selected -cne 'admin') { Start-Process -FilePath "$base/client/" }
-                if ($selected -cne 'client') { Start-Process -FilePath "$base/admin/" }
+                $route = $selected -creplace '^public-', ''
+                Open-DeploymentPages $base $route -LocalPrefill:($localPrefill -and $selected -ceq $route)
             } catch { Write-Warning '未能打开所选内容，请复制已显示的访问地址或证书路径。' }
             return
         }
@@ -1549,7 +1727,7 @@ function Start-Server {
     Write-Host "反向代理 HTTPS 回源｜$LocalUrl"
     Write-Host ('反向代理信任的公开 CA｜' + (Join-Path $DebugCaDirectory 'root-ca.pem'))
     if (Test-PublicServerHttps) {
-        Show-AccessQr $env:PUBLIC_BASE_URL '知序｜服务器 HTTPS 访问'
+        Show-DeploymentAccess $env:PUBLIC_BASE_URL '知序｜服务器 HTTPS 访问'
         Show-DeploymentBrowserChoice $env:PUBLIC_BASE_URL
     } else { Write-Host '公网 HTTPS 尚未通过证书与健康检查；本机 HTTPS 源站已就绪，请核对反向代理的地址与 CA。' }
     while (-not $OwnServer.WaitForExit(1000)) { if (Test-AcademicSessionStop) { return } }
@@ -1623,7 +1801,7 @@ function Ensure-LocalTool([string]$Name) {
     $previousTls = [Net.ServicePointManager]::SecurityProtocol
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Receive-Dependency $record.url $archive
+        Receive-Dependency $record.url $archive -Sha256 $record.sha256
     } finally { [Net.ServicePointManager]::SecurityProtocol = $previousTls }
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $record.sha256) { throw '工具SHA256不匹配；未解压或执行。' }
     if ($record.kind -eq 'zip') { Expand-Archive -LiteralPath $archive -DestinationPath $stage }
@@ -1707,13 +1885,12 @@ function Confirm-LanAccess([string]$Fzf) {
         if ($portText -notmatch '^\d{1,5}$' -or -not [int]::TryParse($portText,[ref]$port) -or $port -lt 1 -or $port -gt 65535) { throw '局域网调试端口必须为1至65535。' }
         $script:LanPort = $port
         if ($DeployMode -ceq 'integration-tunnel') {
-            Write-Host "本轮使用私网地址 ${LanAddress}:$LanPort 作为 HTTPS 源站，本机浏览器另用同端口的 127.0.0.1。公网访问需在下一页确认。"
+            Write-Host "本轮使用私网地址 ${LanAddress}:$LanPort 作为 HTTPS 源站。公网访问需在下一页确认。"
             $prompt = '确认本次局域网地址，直接回车继续；其它输入取消'
         } else {
             Write-Host "本轮在私网地址 ${LanAddress}:$LanPort 和同端口的 127.0.0.1 提供 HTTPS 调试入口；请使用可信网络和合成资料。"
             $prompt = '确认本次仅局域网访问，直接回车继续；其它输入取消'
         }
-        Write-TerminalLifetimeNotice
         $reply = Read-AcademicConfigChoice $prompt
         if ($reply.Back) {
             if ($addresses.Count -gt 1) { continue }
@@ -2248,18 +2425,21 @@ function Start-JointJobsIMDebug {
     $script:OwnJobsIM = Start-JointJobsIMProcess 'host-run' $prefix
     $ready = Join-Path $JointJobsIMState 'host-chat-ready.json'
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    while ($timer.Elapsed.TotalSeconds -lt 900) {
-        if (Test-AcademicSessionStop) { throw [OperationCanceledException]::new('已取消等待 JobsIM 调试服务。') }
-        $OwnJobsIM.Refresh()
-        if ($OwnJobsIM.HasExited) { throw "JobsIM 调试进程退出（退出码 $($OwnJobsIM.ExitCode)），请查看 $prefix.stderr.log" }
-        if (Test-Path -LiteralPath $ready -PathType Leaf) {
-            Assert-JointJobsIMChildIdentity
-            $script:JointDebugReady = $ready
-            return
+    $line = New-DeploymentStatusLine '正在等待 JobsIM 就绪' $timer
+    try {
+        while ($timer.Elapsed.TotalSeconds -lt 900) {
+            if (Test-AcademicSessionStop) { throw [OperationCanceledException]::new('已取消等待 JobsIM 调试服务。') }
+            $OwnJobsIM.Refresh()
+            if ($OwnJobsIM.HasExited) { throw "JobsIM 调试进程退出（退出码 $($OwnJobsIM.ExitCode)），请查看 $prefix.stderr.log" }
+            if (Test-Path -LiteralPath $ready -PathType Leaf) {
+                Assert-JointJobsIMChildIdentity
+                $script:JointDebugReady = $ready
+                return
+            }
+            Start-Sleep -Milliseconds 500
         }
-        Start-Sleep -Milliseconds 500
-    }
-    throw "等待 JobsIM 调试服务就绪超时，请查看 $prefix.stderr.log"
+        throw "等待 JobsIM 调试服务就绪超时，请查看 $prefix.stderr.log"
+    } finally { if ($line) { $line.Dispose() } }
 }
 
 function Connect-JointJobsIM {
@@ -2268,14 +2448,8 @@ function Connect-JointJobsIM {
     $env:JOBS_IM_BASE_URL = $connection.origin
     $env:JOBS_IM_HOST_CHAT_TOKEN = $connection.token
     $env:JOBS_IM_CA_FILE = $connection.ca
-    Write-DeploymentSuccess ('连接独立 JobsIM 调试实例｜' + $connection.origin)
-}
-
-function Show-JointFlutterTargets([string]$ApiOrigin = $LocalUrl) {
-    $flutter = Join-Path $CodeRoot '前端/移动端/Flutter'
-    Write-Host "Flutter 工程｜$flutter"
-    if (Test-Path -LiteralPath (Join-Path $flutter 'lib/main.dart') -PathType Leaf) { Write-DeploymentUrls "付款人｜flutter run -d DEVICE_ID -t lib/main.dart --dart-define=API_BASE_URL=$ApiOrigin/api/v1" }
-    if (Test-Path -LiteralPath (Join-Path $flutter 'lib/main_coordinator.dart') -PathType Leaf) { Write-DeploymentUrls "协调人员｜flutter run -d DEVICE_ID -t lib/main_coordinator.dart --dart-define=API_BASE_URL=$ApiOrigin/api/v1" }
+    if ($DeployMode -ceq 'integration-tunnel') { Write-DeploymentSuccess '已连接独立 JobsIM 调试实例。' }
+    else { Write-DeploymentSuccess ('连接独立 JobsIM 调试实例｜' + $connection.origin) }
 }
 
 function Register-AcademicSession {
@@ -2377,7 +2551,6 @@ function Select-DeploymentMode([string]$Fzf) {
                         Write-Host '本轮公网 Demo 使用独立合成数据，登录页可复制演示账号，支付为模拟成功。'
                         Write-Host '本次将创建可公网访问的临时 HTTPS 入口。浏览器可直接访问，Demo 只使用本轮临时账号与合成数据。' -ForegroundColor Yellow
                         Write-Host '不改系统代理、防火墙、电源、自启。Ctrl+C撤回本次入口，保留数据；网址重建会变化。'
-                        Write-TerminalLifetimeNotice
                         $answer = Read-JobsEnterChoiceHost '确认发布本次临时入口，直接回车继续；其它输入取消'
                         if ($null -eq $answer -or $answer.Length -ne 0) { throw [OperationCanceledException]::new('已取消公网发布。') }
                         $script:DeployMode = 'local'
@@ -2445,7 +2618,6 @@ function Prepare-SelectedMode {
         if (@(Get-PrivateLanAddresses) -cnotcontains $LanAddress) { throw '所选私网地址在确认后变化，请重新运行。' }
         $env:LISTEN_ADDR = "${LanAddress}:$LanPort"; $env:LAN_DEBUG_HTTPS = '1'
         $script:LocalUrl = "https://$env:LISTEN_ADDR"
-        Write-TerminalLifetimeNotice
         if ($DeployMode -ceq 'integration-tunnel') { Prepare-TunnelDependency }
         return
     }
@@ -2477,7 +2649,7 @@ function Prepare-SelectedMode {
     if (-not [int]::TryParse($portText,[ref]$portNumber) -or $portNumber -lt 1 -or $portNumber -gt 65535) { throw '本地监听端口必须为1至65535。' }
     $env:APP_ENV = 'production'; $env:LISTEN_ADDR = "127.0.0.1:$portNumber"; $env:CORS_ORIGINS = ''
     $script:LocalUrl = "https://$env:LISTEN_ADDR"
-    if ($DeployMode -eq 'private') { Write-TerminalLifetimeNotice; return }
+    if ($DeployMode -eq 'private') { return }
     foreach ($name in @('DATABASE_URL','SHOP_PAYMENT_QR','SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','SMTP_FROM','SMTP_TLS_MODE','JOBS_IM_BASE_URL','JOBS_IM_HOST_CHAT_TOKEN','JOBS_IM_CA_FILE')) {
         [Environment]::SetEnvironmentVariable($name,$null,'Process')
     }
@@ -2593,26 +2765,52 @@ function Test-LocalHttps([string]$Path,[int]$TimeoutMs,[string]$BaseUrl = $Local
         return $LASTEXITCODE -eq 0 -and $code -eq '200'
     } catch { return $false }
 }
+# 预填只交给本次调试后端。单项目同网调试不把持久密码带入任一登录表单。
+function Start-AcademicBackend([string]$Prefix) {
+    $original = $env:ADMIN_PASSWORD
+    $originalCustomer = $env:DEMO_CUSTOMER_PASSWORD
+    try {
+        if ($DeployMode -eq 'lan') {
+            do { $script:LanAdminPassword = New-JointDebugPassword 16 }
+            while ($script:LanAdminPassword -in @($original,$originalCustomer))
+            do { $script:LanCustomerPassword = New-JointDebugPassword 16 }
+            while ($script:LanCustomerPassword -in @($original,$originalCustomer,$script:LanAdminPassword))
+            $env:ADMIN_PASSWORD = $script:LanAdminPassword
+            $env:DEMO_CUSTOMER_PASSWORD = $script:LanCustomerPassword
+        }
+        if ($DeployMode -in @('integration-lan','integration-tunnel','private','local','lan')) {
+            $env:ACADEMIC_DEPLOYMENT_ADMIN_PREFILL = '1'
+        }
+        return Start-OwnedProcess (Join-Path $ServerRoot '.runtime/bin/server.exe') @() $Prefix
+    } finally {
+        [Environment]::SetEnvironmentVariable('ADMIN_PASSWORD',$original,'Process')
+        [Environment]::SetEnvironmentVariable('DEMO_CUSTOMER_PASSWORD',$originalCustomer,'Process')
+        [Environment]::SetEnvironmentVariable('ACADEMIC_DEPLOYMENT_ADMIN_PREFILL',$null,'Process')
+    }
+}
 # 验证本轮后端及监听，才显示访问地址或启动可选穿透。
 function Start-HealthyLocalServer([switch]$Tunnel) {
     if (Test-LocalPort) { throw '本地端口已被占用；未复用、停止或公开该服务。' }
     $serverPrefix = "$LogFile.server"
-    $script:OwnServer = Start-OwnedProcess (Join-Path $ServerRoot '.runtime/bin/server.exe') @() $serverPrefix
+    $script:OwnServer = Start-AcademicBackend $serverPrefix
     $healthy = $false
-    for ($attempt=0; $attempt -lt 30; $attempt++) {
-        $OwnServer.Refresh()
-        if ($OwnServer.HasExited) { throw "本次后端已退出；见 $serverPrefix.stderr.log" }
-        $healthy = Test-LocalHttps '/healthz' 1000
-        if ($healthy) {
+    $line = New-DeploymentStatusLine '等待后端 HTTPS 就绪' ([Diagnostics.Stopwatch]::StartNew())
+    try {
+        for ($attempt=0; $attempt -lt 30; $attempt++) {
             $OwnServer.Refresh()
-            if ($OwnServer.HasExited) { throw '健康响应时本次后端已退出。' }
-            break
+            if ($OwnServer.HasExited) { throw "本次后端已退出；见 $serverPrefix.stderr.log" }
+            $healthy = Test-LocalHttps '/healthz' 1000
+            if ($healthy) {
+                $OwnServer.Refresh()
+                if ($OwnServer.HasExited) { throw '健康响应时本次后端已退出。' }
+                break
+            }
+            Start-Sleep -Seconds 1
         }
-        Start-Sleep -Seconds 1
-    }
+    } finally { if ($line) { $line.Dispose() } }
     if (-not $healthy) { throw "后端健康检查超时；见 $serverPrefix.stderr.log" }
     Remove-Item -LiteralPath $env:LOCAL_TLS_KEY -Force
-    Write-DeploymentSuccess "后端健康 | $LocalUrl | 本次PID $($OwnServer.Id)"
+    Write-DeploymentSuccess "后端健康 | 本次 PID $($OwnServer.Id)"
     if (-not $Tunnel) { Show-LocalDebugTrust }
 }
 function Show-LocalDebugTrust {
@@ -2621,21 +2819,21 @@ function Show-LocalDebugTrust {
     Write-Host ('根证书 SHA-256｜' + (Get-FileHash -LiteralPath $publicCa -Algorithm SHA256).Hash)
 }
 # 浏览器优先使用回环证书。手机扫码和 Flutter 真机仍使用同网 IP。
-function Show-LoopbackAccess {
+function Get-VerifiedLoopbackUrl {
     $certificate = Join-Path $DebugTlsDirectory 'loopback.pem'
     Assert-PlainPath $certificate
-    if (-not (Test-Path -LiteralPath $certificate -PathType Leaf)) { return $LocalUrl }
+    if (-not (Test-Path -LiteralPath $certificate -PathType Leaf)) {
+        Write-Warning '本机回环证书不可用，已跳过电脑浏览器菜单。'
+        return
+    }
     $loopback = 'https://127.0.0.1:' + ([uri]$LocalUrl).Port
     foreach ($route in Get-TunnelBrowserRoutes) {
         if (-not (Test-LocalHttps $route 4000 $loopback)) {
-            Write-Warning "本机 HTTPS $route 未通过本轮 CA 校验，保留已验证的访问入口。"
-            return $LocalUrl
+            Write-Warning "本机 HTTPS $route 未通过本轮 CA 校验，已跳过电脑浏览器菜单。"
+            return
         }
     }
     if ($OwnServer.HasExited) { throw '本轮后端已停止，未公布浏览器入口。' }
-    Write-AccessUrl '本机浏览器｜用户端' "$loopback/client/"
-    [void](Write-AdminAccessUrl '本机浏览器｜管理端' "$loopback/admin/")
-    Write-Host '电脑请打开上方回环链接。手机使用同网 IP 前，须在手机上核对并信任调试 CA。'
     return $loopback
 }
 function Start-LocalDebug([switch]$ExistingServer) {
@@ -2644,21 +2842,15 @@ function Start-LocalDebug([switch]$ExistingServer) {
     $browserUrl = $LocalUrl
     if ($DeployMode -eq 'lan' -or (Test-JointDebugMode)) {
         if (-not (Test-LocalHttps '/client/' 4000)) { throw '用户端页面无法访问，未公布手机调试地址。' }
-        $browserUrl = Show-LoopbackAccess
-        Write-Host '同一 Wi-Fi 真机调试｜手机和部署主机连接同一网络，使用本轮实际地址。'
-        Show-AccessQr $LocalUrl '知序｜同一 Wi-Fi 真机调试' '手机浏览器｜用户端（复制下方整行）'
+        $browserUrl = Get-VerifiedLoopbackUrl
+        Write-Host '同一 Wi-Fi 真机调试｜手机扫码前，请在同网手机上核对并信任本轮调试 CA。'
+        Show-DeploymentAccess $LocalUrl '知序｜同一 Wi-Fi 真机调试' -LanBrowser -LoopbackUrl $browserUrl
         Write-AccessUrl 'Flutter 真机｜API_BASE_URL（复制下方整行）' "$LocalUrl/api/v1"
     } else {
-        Write-AccessUrl '仅本机／模拟器｜用户端（复制下方整行）' "$LocalUrl/client/"
-        [void](Write-AdminAccessUrl '仅本机／模拟器｜管理端' "$LocalUrl/admin/")
+        Show-DeploymentAccess $LocalUrl
         Write-AccessUrl '仅本机／模拟器｜API_BASE_URL（复制下方整行）' "$LocalUrl/api/v1"
     }
-    if (Test-JointDebugMode) {
-        [Console]::WriteLine("本轮学术调试账号（仅当前终端）`n付款人 customer：$env:DEMO_CUSTOMER_PASSWORD`n协调人员 admin：$env:ADMIN_PASSWORD")
-        Show-JointFlutterTargets
-    }
-    Write-TerminalLifetimeNotice
-    Show-DeploymentBrowserChoice $browserUrl (Join-Path $DebugTlsDirectory 'root-ca.cer')
+    if ($browserUrl) { Show-DeploymentBrowserChoice $browserUrl (Join-Path $DebugTlsDirectory 'root-ca.cer') }
     while (-not $OwnServer.WaitForExit(1000)) {
         if (Test-AcademicSessionStop) { return }
         if ($OwnJobsIM -and $OwnJobsIM.HasExited) { throw '本轮 JobsIM 调试进程提前退出。' }
@@ -2676,7 +2868,6 @@ function Update-TunnelCountdown([hashtable]$Round) {
     $remaining = [Math]::Max(0, $Round.Limit - [int][Math]::Floor($Round.Clock.Elapsed.TotalSeconds))
     if ($remaining -eq $Round.Remaining) { return }
     $Round.Remaining = $remaining
-    if ($Round.Display) { [Console]::Write(("`rCloudflare Tunnel｜剩余 {0,3} 秒" -f $remaining)) }
 }
 # 等待 curl 时仍然刷新倒计时。只清除探测子进程的 CA 覆盖，不改变父进程信任配置。
 function Test-TunnelBrowserRoutes([string]$BaseUrl,[hashtable]$Round) {
@@ -2698,6 +2889,7 @@ function Test-TunnelBrowserRoutes([string]$BaseUrl,[hashtable]$Round) {
                     $OwnTunnel.HasExited -or $OwnServer.HasExited -or ($OwnJobsIM -and $OwnJobsIM.HasExited) -or
                     (Test-AcademicSessionStop)) { return $false }
             }
+            if ($Round -and -not $Round.Final -and $Round.Clock.Elapsed.TotalSeconds -ge $Round.Limit) { return $false }
             $code = $request.StandardOutput.ReadToEnd().Trim()
             if ($request.ExitCode -ne 0 -or $code -cne '200') {
                 if ($Round) { $Round.Failure = "$path 返回 HTTP $code（curl $($request.ExitCode)）" }
@@ -2732,18 +2924,20 @@ function Test-TunnelHostRunning {
 function Wait-TunnelReady([string]$Prefix,[int]$Limit) {
     Write-Host "Cloudflare Tunnel｜等待临时域名和公网 HTTPS，倒计时 $Limit 秒。"
     $round = @{ Clock=[Diagnostics.Stopwatch]::StartNew(); Limit=$Limit; Remaining=-1; Final=$false
-        Display=($Host.Name -ceq 'ConsoleHost' -and -not [Console]::IsOutputRedirected -and $env:TERM -ine 'dumb' -and $env:IS_SOURCETREE_RUNTIME -ne '1')
         Failure='尚未收到临时域名' }
+    $line = New-DeploymentStatusLine 'Cloudflare Tunnel' $round.Clock $Limit
     try {
         while ((Test-TunnelHostRunning) -and -not $OwnTunnel.HasExited) {
             Update-TunnelCountdown $round
             if ($round.Remaining -eq 0) {
                 $round.Final = $true
-                if ($round.Display) { [Console]::WriteLine() }
+                if ($line) { $line.Dispose(); $line = $null }
                 Write-Host '倒计时结束，重试当前 Tunnel 的域名与 HTTPS 校验。'
             }
             $latest = Get-TunnelCandidate $Prefix
-            if ($latest -and (Test-TunnelBrowserRoutes $latest $round)) { return $latest }
+            if ($latest -and (Test-TunnelBrowserRoutes $latest $round)) {
+                if ($round.Final -or $round.Clock.Elapsed.TotalSeconds -lt $Limit) { return $latest }
+            }
             if ($round.Final) {
                 Write-Warning "Tunnel 公网 HTTPS 健康检查超时。最后一次检查显示 $($round.Failure)。"
                 return
@@ -2755,7 +2949,7 @@ function Wait-TunnelReady([string]$Prefix,[int]$Limit) {
             }
         }
     } finally {
-        if ($round.Display -and -not $round.Final) { [Console]::WriteLine() }
+        if ($line) { $line.Dispose() }
     }
 }
 function Test-TunnelRecoveryConsole {
@@ -2763,23 +2957,23 @@ function Test-TunnelRecoveryConsole {
         -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and -not [Console]::IsErrorRedirected -and
         $env:TERM -ine 'dumb' -and $env:IS_SOURCETREE_RUNTIME -ne '1'
 }
-# 只有存活的进程允许续等。非交互、Esc 和选择器故障均撤回公网。
+# 回退必须由用户在本轮菜单明确选择。退出、异常和无交互统一取消本轮。
 function Select-TunnelRecovery {
-    if (-not (Test-TunnelRecoveryConsole)) { return 'fallback' }
+    if (-not (Test-TunnelRecoveryConsole)) { throw [OperationCanceledException]::new('无法交互确认穿透处理方式，已取消本轮部署。') }
     $fallback = if (Test-JointDebugMode) { '退回局域网部署' } else { '退回本机部署' }
     $retry = "retry`t重新 Tunnel 穿透（申请新域名）"
     do {
         $live = $OwnTunnel -and -not $OwnTunnel.HasExited
         if ($live) { Write-Host '当前隧道仍在运行，外部可能已可访问。重建或回退会停止当前隧道。' }
         $options = if ($live) { @("wait`t继续等待当前 Tunnel",$retry,"fallback`t$fallback") }
-                   else { @("fallback`t$fallback",$retry) }
+                   else { @($retry,"fallback`t$fallback") }
         try { $action = Read-DeploymentBrowserChoice $options $fallback }
         catch [OperationCanceledException] { throw }
         catch [System.Management.Automation.PipelineStoppedException] { throw }
-        catch { Write-Warning '穿透菜单暂不可用，保留本轮 HTTPS 源站。'; return 'fallback' }
+        catch { throw [OperationCanceledException]::new('穿透菜单不可用，已取消本轮部署。') }
     } while ($live -and $OwnTunnel.HasExited -and $action -in @('exited','wait'))
-    if ($action -ceq 'retry' -or ($live -and $action -ceq 'wait')) { return $action }
-    return 'fallback'
+    if ($action -is [string] -and ($action -cin @('retry','fallback') -or ($live -and $action -ceq 'wait'))) { return $action }
+    throw [OperationCanceledException]::new('未选择退回，已取消本轮部署。')
 }
 function Stop-QuickConnector {
     if (-not $OwnTunnel) { return }
@@ -2801,20 +2995,8 @@ function Start-QuickConnector([string]$Config,[string]$Prefix) {
     finally { foreach ($key in $tunnelEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key,$tunnelEnvironment[$key],'Process') } }
 }
 function Show-TunnelAccess([string]$Url) {
-    Write-DeploymentSuccess 'Tunnel 体检通过｜浏览器可直接访问，无需导入本机 CA。'
-    Show-AccessQr $url '知序｜公网临时访问入口'
-    if (Test-JointDebugMode) {
-        if (Test-LocalHttps '/client/' 4000) {
-            Show-LocalDebugTrust
-            [void](Show-LoopbackAccess)
-            Write-AccessUrl '局域网 IP｜用户端（复制下方整行）' "$LocalUrl/client/"
-            [void](Write-AdminAccessUrl '局域网 IP｜管理端' "$LocalUrl/admin/")
-            Write-AccessUrl '局域网 IP｜API_BASE_URL（复制下方整行）' "$LocalUrl/api/v1"
-        }
-        [Console]::WriteLine("本轮学术调试账号（仅当前终端）`n付款人 customer：$env:DEMO_CUSTOMER_PASSWORD`n协调人员 admin：$env:ADMIN_PASSWORD")
-        Show-JointFlutterTargets $url
-    }
-    Write-TerminalLifetimeNotice
+    Write-DeploymentSuccess 'Tunnel 体检通过｜公网地址可直接访问，无需导入本机 CA。'
+    Show-DeploymentAccess $url '知序｜公网临时访问入口'
     Show-DeploymentBrowserChoice $url
 }
 # 经确认与源站 HTTPS 体检通过后，建立本轮 Tunnel。
@@ -2823,7 +3005,6 @@ function Start-LocalTunnel {
     if ($env:TUNNEL_START_TIMEOUT) {
         if (-not [int]::TryParse($env:TUNNEL_START_TIMEOUT,[ref]$deadline) -or $deadline -lt 1 -or $deadline -gt 300) { throw 'TUNNEL_START_TIMEOUT须为1至300秒。' }
     }
-    if (-not $CloudflaredExe) { Start-LocalDebug; return }
     Start-HealthyLocalServer -Tunnel
     if (Test-AcademicSessionStop) { return }
     $quickConfig = Join-Path $ServerRoot ('.runtime/logs/quick-config-' + [guid]::NewGuid().ToString('N') + '.yml')
@@ -2831,7 +3012,7 @@ function Start-LocalTunnel {
     try { $emptyMap = [Text.Encoding]::UTF8.GetBytes("{}`n"); $quickStream.Write($emptyMap,0,$emptyMap.Length) } finally { $quickStream.Dispose() }
     $attempt = 0
     while (Test-TunnelHostRunning) {
-        if (-not $OwnTunnel) {
+        if (-not $OwnTunnel -and $CloudflaredExe) {
             $attempt++
             $tunnelPrefix = if ($attempt -eq 1) { "$LogFile.tunnel" } else { "$LogFile.tunnel-$attempt" }
             Write-Host "Tunnel 体检｜HTTPS 源站已健康，正在验证公网证书、健康接口及页面；日志 $tunnelPrefix.stderr.log"
@@ -2859,8 +3040,12 @@ function Start-LocalTunnel {
         if (-not (Test-TunnelHostRunning)) { return }
         if ($action -ceq 'wait') { continue }
         Stop-QuickConnector
-        if ($action -ceq 'retry') { continue }
-        Write-Warning "已退出穿透，保留本轮 HTTPS 源站。日志 $tunnelPrefix.stderr.log"
+        if ($action -ceq 'retry') {
+            if (-not $CloudflaredExe) { Prepare-TunnelDependency }
+            continue
+        }
+        if ($action -cne 'fallback') { throw [OperationCanceledException]::new('穿透选择无效，已取消本轮部署。') }
+        Write-Host '已按选择退出穿透，保留本轮 HTTPS 源站。'
         Show-LocalDebugTrust
         Start-LocalDebug -ExistingServer
         return
@@ -2901,16 +3086,110 @@ function Test-BootstrapGo([string]$Candidate) {
     catch { return $false }
 }
 # 单次请求有界，临时网络失败持续退避，不把404/校验错误视为网络重试。
-function Receive-Dependency([string]$Uri,[string]$Destination,[switch]$Tunnel) {
+# 仅保留出口地区，不输出公网 IP。沿用当前进程已有代理。
+function Get-JobsPublicRegion([string]$Curl) {
+    if ($env:JOBS_DOWNLOAD_REGION) {
+        $requested = $env:JOBS_DOWNLOAD_REGION.ToUpperInvariant()
+        if ($requested -in @('CN','OVERSEAS')) { return $requested }
+        return 'unknown'
+    }
+    if (!$Curl) { return 'unknown' }
+    try {
+        $lines = @(& $Curl -q -sf --proto '=https' --connect-timeout 2 --max-time 3 --max-filesize 4096 'https://www.cloudflare.com/cdn-cgi/trace' 2>$null | Where-Object { $_ -clike 'loc=*' })
+        if ($LASTEXITCODE -eq 0 -and $lines.Count -eq 1 -and $lines[0] -cmatch '^loc=([A-Z]{2})$' -and $Matches[1] -cne 'XX') { return $Matches[1] }
+    } catch [Management.Automation.PipelineStoppedException] { throw }
+      catch [OperationCanceledException] { throw }
+      catch {}
+    return 'unknown'
+}
+
+# 仅明确大陆可自动使用大陆镜像。镜像持续低速时按实际传输速率选路。
+function Get-JobsPublicOrder([string]$Region, [string]$Official, [string]$Mirror, [long]$DirectRate, [long]$MirrorRate) {
+    if ($Region -cne 'CN' -or $MirrorRate -le 0) { return $Official }
+    if ($MirrorRate -ge 131072 -or $MirrorRate -gt $DirectRate) { return $Mirror, $Official }
+    return $Official, $Mirror
+}
+
+# 上轮下载失败后，不能把旧出口选出的大陆地址带到新网络。
+function Test-JobsMainlandRetry {
+    if (![Environment]::SystemDirectory) { return $false }
+    $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
+    return [IO.File]::Exists($curl) -and (Get-JobsPublicRegion $curl) -ceq 'CN'
+}
+
+# 只认可目标文件开头 64 KiB 的 HTTPS 206 响应。拒绝登录页、HTML 拦截、忽略 Range 的大文件。
+function Measure-JobsArchiveRate([string]$Curl, [string]$Url) {
+    $file = [IO.Path]::GetTempFileName()
+    try {
+        $stats = & $Curl -q -sfL --proto '=https' --proto-redir '=https' --connect-timeout 2 --max-time 4 --range 0-65535 --max-filesize 65536 --output $file --write-out '%{http_code} %{speed_download}' $Url 2>$null
+        if ($LASTEXITCODE -ne 0 -or $stats -notmatch '^206 ([0-9]+)(?:\.[0-9]+)?$') { return 0 }
+        $rate = [long]$Matches[1]
+        $body = [IO.File]::ReadAllBytes($file)
+        if ($body.Length -ne 65536) { return 0 }
+        if ($Url.EndsWith('.exe')) {
+            if ($body[0] -ne 77 -or $body[1] -ne 90) { return 0 }
+        } elseif ([BitConverter]::ToUInt32($body,0) -ne 0x04034b50) { return 0 }
+        return $rate
+    } catch [Management.Automation.PipelineStoppedException] { throw }
+      catch [OperationCanceledException] { throw }
+      catch { return 0 }
+    finally { [IO.File]::Delete($file) }
+}
+
+# 只重排已锁定版本和摘要的公开归档。私有地址、非标准参数和其他发布站保持原样。
+function Get-JobsArchiveRoutes([string]$Url, [string]$Sha256) {
+    if ($Sha256 -notmatch '^[A-Fa-f0-9]{64}$') { return $Url }
+    if ($Url -cmatch '^https://go\.dev/dl/(go[0-9]+\.[0-9]+\.[0-9]+\.windows-(?:amd64|arm64)\.zip)$') {
+        $other = 'https://mirrors.aliyun.com/golang/' + $Matches[1]
+    } elseif ($Url -cmatch '^https://nodejs\.org/dist/(v[0-9]+\.[0-9]+\.[0-9]+/(?:win-(?:x64|arm64)/node\.exe|node-v[0-9]+\.[0-9]+\.[0-9]+-win-(?:x64|arm64)\.zip))$') {
+        $other = 'https://cdn.npmmirror.com/binaries/node/' + $Matches[1]
+    } else { return $Url }
+    if (![Environment]::SystemDirectory) { return $Url }
+    $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
+    if (![IO.File]::Exists($curl)) { return $Url }
+    $region = Get-JobsPublicRegion $curl
+    $directRate = Measure-JobsArchiveRate $curl $Url
+    if ($region -cne 'CN') { return $Url }
+    $mirrorRate = Measure-JobsArchiveRate $curl $other
+    if (!$mirrorRate) { return $Url }
+    return Get-JobsPublicOrder $region $Url $other $directRate $mirrorRate
+}
+
+# 只测固定公共模块。Go 自己按竖线顺序回退，继续使用原项目 go.sum 和校验数据库。
+function Get-JobsDefaultGoProxy {
+    $official = 'https://proxy.golang.org'
+    $mirror = 'https://goproxy.cn'
+    $fallback = "$official|direct"
+    if (![Environment]::SystemDirectory) { return $fallback }
+    $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
+    if (![IO.File]::Exists($curl)) { return $fallback }
+    $region = Get-JobsPublicRegion $curl
+    $sample = '/golang.org/x/text/@v/v0.20.0.zip'
+    $directRate = Measure-JobsArchiveRate $curl ($official+$sample)
+    if ($region -cne 'CN') { return $fallback }
+    $mirrorRate = Measure-JobsArchiveRate $curl ($mirror+$sample)
+    $order = @(Get-JobsPublicOrder $region $official $mirror $directRate $mirrorRate)
+    return ($order -join '|') + '|direct'
+}
+
+function Receive-Dependency([string]$Uri,[string]$Destination,[switch]$Tunnel,[string]$Sha256 = '') {
+    $original = $Uri
+    $routes = @(Get-JobsArchiveRoutes $original $Sha256)
+    $attempt = 0
     $timeout = if ($Tunnel) { 45 } else { 1200 }
     $delay = 1
     while ($true) {
+        if ($attempt -gt 0 -and $routes.Count -gt 1 -and !(Test-JobsMainlandRetry)) { $routes = @($original) }
+        $Uri = $routes[$attempt % $routes.Count]
+        $canFallback = $attempt + 1 -lt $routes.Count
+        if ($routes.Count -gt 1) { Write-DeploymentUrls ('归档下载｜' + $Uri) }
         $pending = $null
         $download = [PowerShell]::Create()
         try {
             Write-Host '依赖下载｜正在传输，按 Ctrl+C 可取消。'
             $null = $download.AddScript({
                 param($DownloadUri,$DownloadDestination,$DownloadTimeout)
+                $ProgressPreference = 'SilentlyContinue'
                 try {
                     Invoke-WebRequest -Uri $DownloadUri -OutFile $DownloadDestination -UseBasicParsing -TimeoutSec $DownloadTimeout -ErrorAction Stop
                     [pscustomobject]@{ success=$true; status=0; failure='' }
@@ -2921,16 +3200,28 @@ function Receive-Dependency([string]$Uri,[string]$Destination,[switch]$Tunnel) {
                 }
             }).AddArgument($Uri).AddArgument($Destination).AddArgument($timeout)
             $started = [Diagnostics.Stopwatch]::StartNew()
+            $transferStart = [DateTime]::UtcNow
+            $window = [Diagnostics.Stopwatch]::StartNew()
+            $previous = 0L
             $pending = $download.BeginInvoke()
-            $nextNotice = 5
-            while (-not $pending.IsCompleted) {
-                Start-Sleep -Milliseconds 200
-                $elapsed = [int][Math]::Floor($started.Elapsed.TotalSeconds)
-                if ($elapsed -ge $nextNotice -and -not $pending.IsCompleted) {
-                    Write-Host "依赖下载｜命令仍在运行，已用 ${elapsed}s"
-                    $nextNotice = $elapsed + 5
+            $line = New-DeploymentStatusLine '依赖下载' $started
+            try {
+                while (-not $pending.IsCompleted) {
+                    Start-Sleep -Milliseconds 200
+                    if ($canFallback -and $window.Elapsed.TotalSeconds -ge 20) {
+                        $file = Get-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+                        if (!$file -or $file.LastWriteTimeUtc -lt $transferStart -or ($file.Length - $previous) / $window.Elapsed.TotalSeconds -lt 131072) {
+                            throw [TimeoutException]::new('当前归档线路持续低速，停止后换源。')
+                        }
+                        $previous = $file.Length
+                        $window.Restart()
+                    }
+                    if ($line) {
+                        $file = Get-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+                        if ($file -and $file.LastWriteTimeUtc -ge $transferStart) { $line.Detail = "（已写入 $($file.Length) 字节）" }
+                    }
                 }
-            }
+            } finally { if ($line) { $line.Dispose() } }
             $result = $download.EndInvoke($pending)
             if ($result.Count -ne 1 -or $download.HadErrors) { throw '依赖下载执行状态不可核验。' }
             if ($result[0].success) {
@@ -2938,16 +3229,22 @@ function Receive-Dependency([string]$Uri,[string]$Destination,[switch]$Tunnel) {
                 return
             }
             $status = [int]$result[0].status
-            if ($status -ne 0 -and $status -ne 429 -and $status -lt 500) {
+            if ($status -ne 0 -and $status -ne 429 -and $status -lt 500 -and !($canFallback -and $status -in @(403,404))) {
                 throw "依赖下载失败（HTTP $status）。"
             }
+        } catch [TimeoutException] {
+            if (!$canFallback) { throw }
+            $status = 408
         } finally {
             try { if ($pending -and -not $pending.IsCompleted) { $download.Stop() } }
             finally { $download.Dispose() }
         }
+        $attempt++
         if ($Tunnel -and $delay -ge 2) { throw 'Cloudflare 工具下载暂不可用。' }
         Write-Host "依赖下载暂未完成（HTTP $status），$delay 秒后重试；Ctrl+C取消。"
-        Start-Sleep -Seconds $delay
+        $line = New-DeploymentStatusLine '重试下载' ([Diagnostics.Stopwatch]::StartNew()) $delay
+        try { Start-Sleep -Seconds $delay }
+        finally { if ($line) { $line.Dispose() } }
         $delay = [Math]::Min(20,$delay+1)
     }
 }
@@ -2978,7 +3275,10 @@ function Resolve-LatestDependency([string]$Name) {
         if ($code -ne 75) { throw "官方 $Name 元数据或校验信息无效；未采用旧锁冒充最新。" }
         if ($Name -eq 'cloudflared' -and $delay -ge 2) { throw 'Cloudflare 官方版本查询暂不可达。' }
         Write-Host "官方 $Name 元数据暂不可达，$delay 秒后重试；Ctrl+C取消。"
-        Start-Sleep -Seconds $delay; $delay=[Math]::Min(20,$delay+1)
+        $line = New-DeploymentStatusLine "重试查询 $Name 版本" ([Diagnostics.Stopwatch]::StartNew()) $delay
+        try { Start-Sleep -Seconds $delay }
+        finally { if ($line) { $line.Dispose() } }
+        $delay=[Math]::Min(20,$delay+1)
     }
     if (@($row).Count -ne 1) { throw '版本查询结果不是单条记录。' }
     $fields = ([string]$row).Split("`t")
@@ -3027,7 +3327,7 @@ function Ensure-LatestDependency([string]$Name) {
     New-Item -ItemType Directory -Path $stage | Out-Null
     $archive = Join-Path $stage $record.filename
     Write-DeploymentUrls "来源 | $Name $($record.version) | $($record.url) -> $target | 校验后切换"
-    Receive-Dependency $record.url $archive -Tunnel:($Name -eq 'cloudflared')
+    Receive-Dependency $record.url $archive -Tunnel:($Name -eq 'cloudflared') -Sha256 $record.sha256
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.sha256) { throw '依赖摘要不匹配，原件保留且不执行。' }
     if ($record.kind -eq 'zip') { Expand-Archive -LiteralPath $archive -DestinationPath $stage }
     elseif ($record.kind -eq 'binary') { Copy-Item -LiteralPath $archive -Destination (Join-Path $stage "$Name.exe") }
@@ -3041,13 +3341,13 @@ function Ensure-LatestDependency([string]$Name) {
     if (-not (Test-LatestDependency $Name $candidate $record.version)) { throw '依赖发布后复检失败。' }
     return $candidate
 }
-# Tunnel 更新失败时复检原有工具；无合格候选时只运行本机 HTTPS。
+# Tunnel 更新失败时复检原有工具，缺少连接器由恢复菜单决定后续操作。
 function Prepare-TunnelDependency {
     try {
         $script:CloudflaredExe = Ensure-LatestDependency 'cloudflared'
         return
     } catch {
-        if ($_.Exception -is [System.Management.Automation.PipelineStoppedException]) { throw }
+        if ($_.Exception -is [System.Management.Automation.PipelineStoppedException] -or $_.Exception -is [OperationCanceledException]) { throw }
         Write-Warning "Tunnel 更新未完成：$($_.Exception.Message)"
     }
     $script:CloudflaredExe = ''
@@ -3067,7 +3367,7 @@ function Prepare-TunnelDependency {
             return
         }
     }
-    Write-Warning 'Tunnel 工具准备失败；继续本机 HTTPS。'
+    Write-Warning 'Tunnel 工具准备失败。源站就绪后可选择重新穿透或明确退回。'
 }
 # 先检查通用依赖；Tunnel 工具在确认公网发布后检查。
 function Prepare-LatestDependencies {
@@ -3086,14 +3386,9 @@ function Invoke-TimedGoBuild([string]$Stage,[string]$Source,[string[]]$BuildArgu
     try {
         Write-Host "编译阶段｜$Stage｜开始"
         $process = Start-Process -FilePath $GoExe -ArgumentList $quoted -WorkingDirectory $Source -NoNewWindow -PassThru -RedirectStandardOutput "$logs.stdout.log" -RedirectStandardError "$logs.stderr.log"
-        $next = 5
-        while (-not $process.WaitForExit(250)) {
-            $elapsed = [math]::Floor($clock.Elapsed.TotalSeconds)
-            if (-not [Console]::IsOutputRedirected -and $elapsed -ge $next) {
-                Write-Host "编译阶段｜$Stage｜进行中，已用 ${elapsed}s"
-                $next = $elapsed + 5
-            }
-        }
+        $line = New-DeploymentStatusLine "编译阶段｜$Stage" $clock
+        try { while (-not $process.WaitForExit(250)) { } }
+        finally { if ($line) { $line.Dispose() } }
         $elapsed = [math]::Floor($clock.Elapsed.TotalSeconds)
         $code = $process.ExitCode
         if ($code -ne 0) {
@@ -3236,6 +3531,7 @@ function Main {
         $originStarted = $true
         Initialize-Runtime # 确认后建立工具目录和日志。
         if ($Standalone -and -not $existingStandalone) { Select-DeploymentMode }
+        Write-TerminalLifetimeNotice
         $parts = @('.runtime/bin')
         if (-not (Test-JointDebugMode)) { $parts += 'data' }
         foreach ($part in $parts) { New-Item -ItemType Directory -Force -Path (Join-Path $ServerRoot $part) | Out-Null }
@@ -3289,9 +3585,24 @@ function Main {
         }
     }
 }
+# 在任何菜单或子进程启动前屏蔽继承的预填授权，退出时恢复调用者环境。
+function Invoke-DeploymentSession {
+    $saved = @{}
+    try {
+        foreach ($name in @('ACADEMIC_DEPLOYMENT_ADMIN_PREFILL','ACADEMIC_DEBUG_ADMIN_PREFILL_KEY')) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
+            [Environment]::SetEnvironmentVariable($name,$null,'Process')
+        }
+        Main
+    } finally {
+        $script:LanAdminPassword = $null
+        $script:LanCustomerPassword = $null
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name,$saved[$name],'Process') }
+    }
+}
 try {
     if ($DatabaseReset) { exit (Invoke-IndependentDatabaseReset) }
-    Main
+    Invoke-DeploymentSession
 } catch [OperationCanceledException] { Write-Host $_.Exception.Message; exit 130 } catch {
     Write-Host $_.Exception.Message -ForegroundColor Red
     if ($_.Exception.Data.Contains('NativeBuildExitCode')) { exit [int]$_.Exception.Data['NativeBuildExitCode'] }

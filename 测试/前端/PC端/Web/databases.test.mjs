@@ -6,9 +6,12 @@ const read = path => readFile(new URL('../../../../代码/项目代码/' + path,
 const web = '前端/PC端/Web/';
 const report = await read(web + 'databases.html');
 
-test('商城页脚在新标签页打开公开报告，关闭脚本仍可阅读各端信息', async () => {
+test('商城静态页脚不含调试链接，调试报告在新标签页打开并可离线阅读', async () => {
   const shop = await read(web + 'index.html');
-  const link = shop.match(/<footer>[\s\S]*?(<a [^>]*href="\.\/databases\.html"[^>]*>)/)?.[1];
+  assert.doesNotMatch(shop, /databases\.html/);
+  assert.match(shop, /<footer>[\s\S]*?<span id="debug-report" hidden><\/span>/);
+  const scriptSource = await read(web + 'shop.js');
+  const link = scriptSource.match(/<a [^>]*href="\.\/databases\.html"[^>]*>/)?.[0];
   assert.ok(link?.includes('target="_blank"') && link.includes('rel="noopener"'));
   for (const platform of ['Web / H5', 'HarmonyOS', 'iOS', 'Android', 'Flutter Web', '微信小程序', 'MacOS', 'Windows', 'Python']) {
     assert.ok(report.includes(platform), platform);

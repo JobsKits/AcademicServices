@@ -63,6 +63,61 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot '部署/Windows/DeploymentState.psm1'))) '交付仍依赖旧生命周期模块'
     . ([scriptblock]::Create($undeploymentBlock))
 
+    # 无色或被重定向的输出不应创建动画。校验数据仍走成功流，进度结束时先清行。
+    & {
+        $saved = [Environment]::GetEnvironmentVariable('NO_COLOR','Process')
+        try {
+            $env:NO_COLOR = '1'
+            $plain = New-DeploymentStatusLine '静态输出' ([Diagnostics.Stopwatch]::StartNew())
+            Assert-True ($null -eq $plain) '禁色模式启动了动画'
+            $captured = (Invoke-OriginProgress '进度验证' { 'fixture-data' } 6>&1 | Out-String)
+            Assert-True ($captured.Contains('fixture-data') -and $captured.Contains('完成') -and
+                $captured -notmatch '进行中|\x1b|\r(?!\n)') '静态输出含光标控制、动画帧或缺少结果'
+        } finally { [Environment]::SetEnvironmentVariable('NO_COLOR',$saved,'Process') }
+        $state = @{ disposed=0 }
+        function New-DeploymentStatusLine {
+            $line = [pscustomobject]@{ Detail='' }
+            $line | Add-Member ScriptMethod Dispose { $state.disposed++ }
+            return $line
+        }
+        Assert-True ((Invoke-OriginProgress '验证成功' { 'payload' }) -ceq 'payload') '进度污染业务值'
+        Expect-Failure { Invoke-OriginProgress '验证失败' { throw 'expected' } } '进度吞掉失败'
+        try { Invoke-OriginProgress '验证中断' { throw [OperationCanceledException]::new('expected') } }
+        catch [OperationCanceledException] { $script:Count++ }
+        Assert-True ($state.disposed -eq 3) '正常、失败或取消未清理动画'
+    }
+
+    & {
+        # 只运行编译等待逻辑，独立夹具模拟 Go 进程、输出与取消。
+        . (Join-Path $ProjectRoot '部署/Windows/database-reset.ps1')
+        $state = @{ disposed=0; released=0; status=0 }
+        function New-DeploymentStatusLine {
+            $line = [pscustomobject]@{}
+            $line | Add-Member ScriptMethod Dispose { $state.disposed++ }
+            return $line
+        }
+        function Start-Process([switch]$NoNewWindow,[switch]$PassThru,$WorkingDirectory,$FilePath,$ArgumentList,$RedirectStandardOutput,$RedirectStandardError) {
+            Write-Fixture $RedirectStandardOutput '编译器输出'
+            Write-Fixture $RedirectStandardError '编译器诊断'
+            $process = [pscustomobject]@{ HasExited=$true; ExitCode=$state.status }
+            $process | Add-Member ScriptMethod WaitForExit {
+                if ($state.status -eq 130) { throw [OperationCanceledException]::new('模拟取消') }
+                return $true
+            }
+            $process | Add-Member ScriptMethod Dispose { $state.released++ }
+            return $process
+        }
+        $binary = Join-Path $Fixture '模拟构建/server.exe'
+        foreach ($status in @(0,7)) {
+            $state.status = $status
+            $result = @(Invoke-ResetBuild 'fixture' $Fixture 'fixture.mod' $binary 6>&1)
+            Assert-True ($result[-1] -eq $status -and ($result -join '|').Contains('编译器输出|编译器诊断')) '归零编译输出或退出码丢失'
+        }
+        $state.status = 130
+        Expect-Failure { Invoke-ResetBuild 'fixture' $Fixture 'fixture.mod' $binary } '归零编译中断未传播'
+        Assert-True ($state.disposed -eq 3 -and $state.released -eq 3) '归零编译结束时未清理进度或释放进程'
+    }
+
     $root = New-Fixture '备份与恢复 空格'
     Invoke-OriginUndo $root backup
     $receipt = Read-Origin $root
@@ -696,7 +751,7 @@ SMTP_PASSWORD=fixture=password
             return 'local'
         }
         function Read-JobsEnterChoiceHost { $events.Add('publish'); return $publishResult }
-        function Write-TerminalLifetimeNotice { }
+        function Write-TerminalLifetimeNotice { $events.Add('notice') }
         function Request-AcademicSessionHandoff { $events.Add('handoff') }
         function Enter-OriginLock { $events.Add('lock') }
         function Start-Origin { $events.Add('origin') }
@@ -725,20 +780,86 @@ SMTP_PASSWORD=fixture=password
         Assert-True (($events -join ',') -ceq 'mode,scope,publish') '公网确认在交接旧部署之后'
         $publishResult = ''; $events.Clear()
         Expect-Failure { Main } '夹具未到达已确认部署的构建阶段'
-        Assert-True (($events -join ',') -ceq 'mode,scope,publish,preference,handoff,lock,origin,runtime,go') '确认后未保持原交接流程或重复询问部署模式'
+        Assert-True (($events -join ',') -ceq 'mode,scope,publish,preference,handoff,lock,origin,runtime,notice,go') '确认后未保持原交接流程或重复询问部署模式'
 
         $ServerRoot = Join-Path $Fixture 'mode-cancel-first'; $events.Clear()
         Expect-Failure { Main } '夹具未到达首次部署的构建阶段'
-        Assert-True (($events -join ',') -ceq 'preference,handoff,lock,origin,runtime,bootstrap,mode,scope,publish,go') '首次部署的 fzf 准备顺序变化'
+        Assert-True (($events -join ',') -ceq 'preference,handoff,lock,origin,runtime,bootstrap,mode,scope,publish,notice,go') '首次部署的 fzf 准备顺序变化'
         Assert-True ((New-JointDebugPassword) -cmatch '^[a-f0-9]{24}$') '联合调试密码长度变化'
         Assert-True ((New-JointDebugPassword 18) -cmatch '^[a-f0-9]{36}$') '临时公网 Demo 密码长度或格式不正确'
+    }
+
+    $notices = @($entryAst.FindAll({param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Write-TerminalLifetimeNotice'},$true))
+    Assert-True ($notices.Count -eq 1) '关窗提醒应当只有一处调用'
+
+    # 从入口运行到本机后端创建点，不启动真实服务、不读取部署数据。
+    & {
+        foreach ($name in @('Invoke-DeploymentSession','Start-AcademicBackend','New-JointDebugPassword','Test-JointDebugMode')) {
+            $definition = $entryAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name },$true)
+            . ([scriptblock]::Create($definition.Extent.Text))
+        }
+        # 仅在夹具副本模拟未重定向终端，将展示输出留在进程内存中。
+        $display = $entryAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Write-DebugAccount' },$true)
+        $fixtureCode = $display.Extent.Text.Replace('[Console]::IsOutputRedirected','$false').Replace('[Console]::WriteLine','$rendered.Add')
+        . ([scriptblock]::Create($fixtureCode))
+        $rendered = New-Object Collections.Generic.List[string]
+        $ServerRoot = Join-Path $Fixture '预填隔离'
+        $keys = @('ACADEMIC_DEPLOYMENT_ADMIN_PREFILL','ACADEMIC_DEBUG_ADMIN_PREFILL_KEY','ADMIN_PASSWORD','DEMO_CUSTOMER_PASSWORD')
+        $before = @{}
+        foreach ($key in $keys) { $before[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
+        $state = @{ Fail=$false; Seen=@() }
+        function Main {
+            Assert-True (-not $env:ACADEMIC_DEPLOYMENT_ADMIN_PREFILL -and -not $env:ACADEMIC_DEBUG_ADMIN_PREFILL_KEY) '预填授权进入选择器或 JobsIM 的启动环境'
+            Start-AcademicBackend 'fixture'
+            Assert-True (-not $env:ACADEMIC_DEPLOYMENT_ADMIN_PREFILL -and $env:ADMIN_PASSWORD -ceq 'fixture-admin' -and
+                $env:DEMO_CUSTOMER_PASSWORD -ceq 'fixture-customer') '启动后未收回本轮预填授权或临时密码'
+            $rendered.Clear()
+            Write-DebugAccount 'client'
+            Write-DebugAccount 'admin'
+            if ($DeployMode -eq 'lan' -or (Test-JointDebugMode)) {
+                $buyer = if ($DeployMode -eq 'lan') { $script:LanCustomerPassword } else { $env:DEMO_CUSTOMER_PASSWORD }
+                $admin = if ($DeployMode -eq 'lan') { $script:LanAdminPassword } else { $env:ADMIN_PASSWORD }
+                Assert-True (($rendered -join '|') -ceq "【付款人】|账户：customer|密码：$buyer|【协调人员】|账户：admin|密码：$admin") '调试角色、账户和密码未按端分行显示'
+            } else { Assert-True ($rendered.Count -eq 0) '非调试模式显示了角色凭据' }
+        }
+        function Start-OwnedProcess($File,$Arguments,$Prefix) {
+            $enabled = $DeployMode -in @('integration-lan','integration-tunnel','lan','local','private')
+            Assert-True (($env:ACADEMIC_DEPLOYMENT_ADMIN_PREFILL -ceq '1') -eq $enabled -and -not $env:ACADEMIC_DEBUG_ADMIN_PREFILL_KEY) '预填开关越界或沿用外部密钥'
+            if ($DeployMode -eq 'lan') {
+                Assert-True ($env:ADMIN_PASSWORD -cmatch '^[a-f0-9]{32}$' -and $env:ADMIN_PASSWORD -ceq $script:LanAdminPassword -and
+                    $env:ADMIN_PASSWORD -cne $env:DEMO_CUSTOMER_PASSWORD -and $state.Seen -notcontains $env:ADMIN_PASSWORD) '单项目局域网管理员密码未独立随机生成'
+                Assert-True ($env:DEMO_CUSTOMER_PASSWORD -cmatch '^[a-f0-9]{32}$' -and $env:DEMO_CUSTOMER_PASSWORD -ceq $script:LanCustomerPassword -and
+                    $state.Seen -notcontains $env:DEMO_CUSTOMER_PASSWORD) '单项目局域网付款人密码未独立随机生成'
+                $state.Seen += @($env:ADMIN_PASSWORD,$env:DEMO_CUSTOMER_PASSWORD)
+            } else { Assert-True ($env:ADMIN_PASSWORD -ceq 'fixture-admin') '非单项目局域网模式更改了管理员密码' }
+            if ($state.Fail) { throw 'fixture failure' }
+        }
+        try {
+            $env:ADMIN_PASSWORD = 'fixture-admin'
+            $env:DEMO_CUSTOMER_PASSWORD = 'fixture-customer'
+            $env:ACADEMIC_DEPLOYMENT_ADMIN_PREFILL = '1'
+            $env:ACADEMIC_DEBUG_ADMIN_PREFILL_KEY = ('b' * 64)
+            foreach ($DeployMode in @('integration-lan','integration-tunnel','private','local','lan','lan','server','online')) {
+                Invoke-DeploymentSession
+                Assert-True (-not $script:LanAdminPassword -and -not $script:LanCustomerPassword -and $env:ACADEMIC_DEPLOYMENT_ADMIN_PREFILL -ceq '1' -and
+                    $env:ACADEMIC_DEBUG_ADMIN_PREFILL_KEY -ceq ('b' * 64)) '正常结束未恢复原环境'
+            }
+            $DeployMode = 'lan'
+            $state.Fail = $true
+            Expect-Failure { Invoke-DeploymentSession } '夹具应模拟后端启动失败'
+            Assert-True (-not $script:LanAdminPassword -and -not $script:LanCustomerPassword -and $env:ADMIN_PASSWORD -ceq 'fixture-admin' -and
+                $env:DEMO_CUSTOMER_PASSWORD -ceq 'fixture-customer' -and $env:ACADEMIC_DEBUG_ADMIN_PREFILL_KEY -ceq ('b' * 64) -and $env:ACADEMIC_DEPLOYMENT_ADMIN_PREFILL -ceq '1') '后端启动失败未恢复原环境'
+        } finally {
+            foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key,$before[$key],'Process') }
+        }
     }
 
     # 仅替换连接器、外部 HTTPS 和菜单输入，运行真实倒计时、重建与回环选择。
     & {
         foreach ($name in @('Start-LocalTunnel','Start-QuickConnector','Stop-QuickConnector','Select-TunnelRecovery',
             'Wait-TunnelReady','Update-TunnelCountdown','Get-TunnelCandidate','Test-TunnelHostRunning',
-            'Get-TunnelBrowserRoutes','Show-LoopbackAccess','Start-LocalDebug')) {
+            'Get-TunnelBrowserRoutes','Get-VerifiedLoopbackUrl','Show-DeploymentAccess','New-AccessQrPage',
+            'Invoke-AccessQrTool','Write-DeploymentUrls','Open-DeploymentPages','Start-LocalDebug')) {
             $definition = $entryAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name },$true)
             if (-not $definition) { throw "找不到部署函数：$name" }
             . ([scriptblock]::Create($definition.Extent.Text))
@@ -792,6 +913,7 @@ SMTP_PASSWORD=fixture=password
             $state.Menus++
             $state.Options = $Choices -join '|'
             if ($state.Action -eq 'interrupt') { throw [OperationCanceledException]::new('中断') }
+            if ($state.Action -eq 'error') { throw 'fzf 失败' }
             if ($state.Menus -eq 2) { return 'retry' }
             return $state.Action
         }
@@ -801,13 +923,17 @@ SMTP_PASSWORD=fixture=password
             $events.Add("check:$BaseUrl$Route")
             return ($Route -ne $state.FailRoute)
         }
-        function Write-AccessUrl($Label,$Url) { $events.Add("link:$Url") }
-        function Write-AdminAccessUrl($Label,$Url) { $events.Add("link:$Url"); return $true }
-        function Show-AccessQr($Url) { $events.Add("qr:$Url") }
+        function Write-AccessUrl($Label,$Url) { $events.Add("link:$Url"); Write-Host $Label; Write-Host $Url }
+        function Write-DebugAccount($Route) { }
+        function Show-LocalDebugTrust { $events.Add('ca') }
+        function Start-Process($FilePath) { $events.Add("open:$FilePath") }
+        function Prepare-TunnelDependency { $events.Add('prepare') }
         function Write-TerminalLifetimeNotice { }
         function Show-DeploymentBrowserChoice($Url) { $events.Add("menu:$Url") }
         $savedTimeout = $env:TUNNEL_START_TIMEOUT
         $savedAdmin = $env:ADMIN_STATIC_DIR
+        $savedAdminPassword = $env:ADMIN_PASSWORD
+        $savedCustomerPassword = $env:DEMO_CUSTOMER_PASSWORD
         try {
             $env:TUNNEL_START_TIMEOUT = '1'
             Write-Fixture $LogFile ''
@@ -818,32 +944,138 @@ SMTP_PASSWORD=fixture=password
             Assert-True ($state.Options -match '^wait\t.*\|retry\t.*\|fallback\t退回局域网部署$' -and $env:TUNNEL_START_TIMEOUT -eq '1') '存活进程选择项或环境恢复有误'
             $state.Action = 'interrupt'
             try { Select-TunnelRecovery; throw 'Ctrl+C 没有中断部署' } catch [OperationCanceledException] { $script:Count++ }
-            $state.Action = 'skip'
-            Assert-True ((Select-TunnelRecovery) -ceq 'fallback') 'Esc 未回退'
+            foreach ($action in @('skip','','error','unexpected')) {
+                $state.Action = $action
+                try { Select-TunnelRecovery; throw '取消、空结果或错误未中止' } catch [OperationCanceledException] { $script:Count++ }
+            }
             $OwnTunnel.HasExited = $true
             $state.Action = 'wait'
             $DeployMode = 'local'
-            Assert-True ((Select-TunnelRecovery) -ceq 'fallback' -and $state.Options -match '^fallback\t退回本机部署\|retry\t[^|]+$') '已退出进程仍允许续等或单项目回退错误'
+            try { Select-TunnelRecovery; throw '已退出进程仍允许续等' } catch [OperationCanceledException] { $script:Count++ }
+            $state.Action = 'fallback'
+            Assert-True ((Select-TunnelRecovery) -ceq 'fallback' -and $state.Options -match '^retry\t[^|]+\|fallback\t退回本机部署$') '连接器已退出时，默认应重建，退回须明确选择'
             $state.Interactive = $false
-            $state.Action = 'retry'
-            Assert-True ((Select-TunnelRecovery) -ceq 'fallback') '非交互环境尝试重新穿透'
+            try { Select-TunnelRecovery; throw '无交互默认退回本机' } catch [OperationCanceledException] { $script:Count++ }
             Stop-QuickConnector
             $state.Stop = $false
+            $events.Clear()
+            $CloudflaredExe = ''
+            $base = 'https://127.0.0.1:8180'
+            $LocalUrl = $base
+            try { Start-LocalTunnel; throw '连接器缺失且无交互时继续了部署' } catch [OperationCanceledException] { $script:Count++ }
+            Assert-True ($events.Count -eq 0) '连接器缺失且无交互时发布了本地地址'
+            $state.Interactive = $true
+            Start-LocalTunnel
+            Assert-True ($events.Contains('ca') -and $events.Contains("menu:$LocalUrl")) '未执行明确选择的本机回退'
             $DeployMode = 'lan'
+            $LocalUrl = 'https://192.168.77.42:8180'
             $env:ADMIN_STATIC_DIR = Join-Path $ServerRoot 'admin'
             Write-Fixture (Join-Path $env:ADMIN_STATIC_DIR 'index.html') 'admin'
             Write-Fixture (Join-Path $DebugTlsDirectory 'loopback.pem') 'fixture'
             $events.Clear()
-            Start-LocalDebug -ExistingServer
-            $base = 'https://127.0.0.1:8180'
-            Assert-True (($events -join '|').Contains("check:$base/healthz|check:$base/client/|check:$base/admin/|link:$base/client/|link:$base/admin/")) '回环入口未先验证健康、用户页及管理页'
-            Assert-True (($events -join '|').Contains("qr:$LocalUrl|link:$LocalUrl/api/v1|menu:$base")) '真机二维码、API 或本机菜单的地址不正确'
+            $script:QrReady = $true
+            $QrOutput = Join-Path $ServerRoot '扫码 入口'
+            $QrBinary = 'Invoke-QrFixture'
+            $env:ADMIN_PASSWORD = 'fixture-admin'
+            $env:DEMO_CUSTOMER_PASSWORD = 'fixture-customer'
+            $fixturePage = 'file:///C:/扫码%20入口/index.html'
+            function Invoke-QrFixture {
+                Assert-True (-not $env:ADMIN_PASSWORD -and -not $env:DEMO_CUSTOMER_PASSWORD) '二维码工具继承了调试密码'
+                $state.QrArgs = $args
+                $events.Add('qr')
+                $script:LASTEXITCODE = 0
+                if ($state.QrFailure) { $script:LASTEXITCODE = 1; return }
+                Write-Fixture (Join-Path $QrOutput 'index.html') 'fixture page'
+                return $fixturePage
+            }
+            $savedEncoding = [Console]::OutputEncoding.CodePage
+            $lan = (Start-LocalDebug -ExistingServer 6>&1 | Out-String)
+            Assert-True (($events -join '|').Contains("check:$base/healthz|check:$base/client/|check:$base/admin/|qr")) '回环入口未先验证健康、用户页及管理页'
+            Assert-True (($events -join '|').Contains("link:$base/client/|link:$fixturePage#entry-1|link:$base/admin/|link:$fixturePage#entry-2|link:$LocalUrl/api/v1|menu:$base")) '局域网电脑、手机入口或菜单未按端分组'
+            Assert-True ($state.QrArgs -contains '--terminal-parts' -and $state.QrArgs -contains '--lan-browser' -and
+                $state.QrArgs -contains "用户端|$LocalUrl/client/" -and $state.QrArgs -contains "管理端|$LocalUrl/admin/") '二维码没有保留两端的手机地址或指定电脑入口'
+            Assert-True ([Console]::OutputEncoding.CodePage -eq $savedEncoding -and -not $lan.Contains("$LocalUrl/admin/")) '二维码页改变了控制台编码或重复显示可点击的手机地址'
+            Assert-True ($env:ADMIN_PASSWORD -ceq 'fixture-admin' -and $env:DEMO_CUSTOMER_PASSWORD -ceq 'fixture-customer' -and
+                $lan -notmatch 'fixture-(admin|customer)') '生成二维码后未恢复凭据或在日志中输出了密码'
             $events.Clear()
             $state.FailRoute = '/admin/'
-            Assert-True ((Show-LoopbackAccess 3>$null) -ceq $LocalUrl -and -not ($events -match '^link:')) '回环管理页校验失败仍发布本机地址'
+            $phoneOnly = (Start-LocalDebug -ExistingServer 3>$null 6>&1 | Out-String)
+            Assert-True (-not ($events -match '^menu:|^qr|^link:https://127') -and $phoneOnly.Contains('192.168.77.42:8180/client/') -and
+                -not $phoneOnly.Contains("$LocalUrl/client/")) '回环校验失败时应保留手机地址，跳过电脑链接和二维码页'
+            $state.FailRoute = $null
+
+            & {
+                # 保留真实展示流程，只用可辨识的占位行代替控制台专属凭据。
+                $definition = $entryAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Show-TunnelAccess' },$true)
+                . ([scriptblock]::Create($definition.Extent.Text))
+                function Write-DebugAccount($Route) { Write-Host "account:$Route" }
+                $flutter = Join-Path $CodeRoot '前端/移动端/Flutter/lib'
+                Write-Fixture (Join-Path $flutter 'main.dart') ''
+                Write-Fixture (Join-Path $flutter 'main_coordinator.dart') ''
+                $events.Clear()
+                $DeployMode = 'integration-tunnel'
+                $state.Action = 'skip'
+                try { Start-LocalTunnel; throw '联合调试取消后继续部署' } catch [OperationCanceledException] { $script:Count++ }
+                Assert-True ($events.Count -eq 0) '联合调试取消时发布了本地入口'
+                $state.Action = 'fallback'
+                $joint = (Start-LocalTunnel 6>&1 | Out-String)
+                Assert-True ($events.Contains('ca') -and $events.Contains('qr') -and $events.Contains("menu:$base")) '明确回退后手机和电脑入口错误'
+                $order = '(?s)用户端.*?/client/.*?#entry-1.*?account:client.*?lib/main\.dart.*?管理端.*?/admin/.*?#entry-2.*?account:admin.*?lib/main_coordinator\.dart'
+                Assert-True ($joint -match $order -and ([regex]::Matches($joint,'Flutter 工程')).Count -eq 1) '联合调试回退时两端入口、账号或 Flutter 命令错位'
+                $events.Clear()
+                $public = 'https://public-fixture.trycloudflare.com'
+                $published = (Show-TunnelAccess $public 6>&1 | Out-String)
+                Assert-True ($published -match $order -and -not $published.Contains($LocalUrl) -and -not $published.Contains($base) -and
+                    ($events -join '|').EndsWith("link:$public/client/|link:$fixturePage#entry-1|link:$public/admin/|link:$fixturePage#entry-2|menu:$public")) '穿透分组错位或仍展示了同网、回环地址'
+                Assert-True ($state.QrArgs -notcontains '--lan-browser' -and $state.QrArgs -contains "用户端|$public/client/" -and
+                    -not (($state.QrArgs -join ' ') -match 'account:|password|academic-(admin|customer)')) '公网二维码带有账号、票据或指定了电脑入口'
+                $events.Clear()
+                Open-DeploymentPages $public both -LocalPrefill
+                Assert-True (($events -join '|') -ceq "check:$base/healthz|check:$base/client/|check:$base/admin/|open:$base/client/|open:$base/admin/") '两端预填应共用已验证的本机入口'
+                $events.Clear()
+                Open-DeploymentPages $public client
+                Assert-True (($events -join '|') -ceq "open:$public/client/") '手动登录的公网用户页不应替换为回环入口'
+                $events.Clear()
+                Open-DeploymentPages $public admin -LocalPrefill
+                Assert-True (($events -join '|') -ceq "check:$base/healthz|check:$base/client/|check:$base/admin/|open:$base/admin/") '本轮预填未用经过校验的本机管理页'
+                $events.Clear()
+                Open-DeploymentPages $public admin
+                Assert-True (($events -join '|') -ceq "open:$public/admin/") '未选择预填时不应更换公网入口'
+                $events.Clear()
+                $state.FailRoute = '/admin/'
+                Open-DeploymentPages $public admin -LocalPrefill 3>$null
+                Assert-True (-not ($events -match '^open:')) '回环核验失败仍打开了管理页'
+                $state.FailRoute = $null
+                $events.Clear()
+                $DeployMode = 'local'
+                $LocalUrl = $base
+                Open-DeploymentPages $public admin
+                Assert-True (($events -join '|') -ceq "open:$public/admin/") '单项目隔离演示应使用已核验的公网管理页'
+                $events.Clear()
+                $DeployMode = 'online'
+                Open-DeploymentPages $public admin
+                Assert-True (($events -join '|') -ceq "open:$public/admin/") '线上管理端不应切换至回环'
+            }
+
+            $state.QrFailure = $true
+            $fallback = (Show-DeploymentAccess $LocalUrl '局域网' -LanBrowser -LoopbackUrl $base 6>&1 | Out-String)
+            Assert-True ($fallback.Contains('二维码未生成') -and -not $fallback.Contains('#entry-') -and
+                $fallback -match '(?s)用户端.*?127\.0\.0\.1:8180/client/.*?192\.168\.77\.42:8180/client/.*?管理端.*?127\.0\.0\.1:8180/admin/.*?192\.168\.77\.42:8180/admin/' -and
+                [Console]::OutputEncoding.CodePage -eq $savedEncoding) '二维码失败未保持两端分组、清理旧链接或恢复编码'
+            Assert-True ($env:ADMIN_PASSWORD -ceq 'fixture-admin' -and $env:DEMO_CUSTOMER_PASSWORD -ceq 'fixture-customer') '二维码失败未恢复本轮凭据'
+            $state.QrFailure = $false
+            $env:ADMIN_STATIC_DIR = ''
+            $clientOnly = (Show-DeploymentAccess $LocalUrl '局域网' -LanBrowser -LoopbackUrl $base 6>&1 | Out-String)
+            Assert-True ($clientOnly.Contains('#entry-1') -and -not $clientOnly.Contains('#entry-2') -and
+                $clientOnly.Contains('管理端页面尚未构建') -and -not ($state.QrArgs -match '/admin/')) '缺少管理端仍显示了管理端二维码'
+            $script:QrReady = $false
+            $noQr = (Show-DeploymentAccess $LocalUrl '局域网' -LanBrowser -LoopbackUrl $base 6>&1 | Out-String)
+            Assert-True ($noQr.Contains('192.168.77.42:8180/client/') -and -not $noQr.Contains($LocalUrl)) '无二维码时未提供手机专用地址'
         } finally {
             $env:TUNNEL_START_TIMEOUT = $savedTimeout
             $env:ADMIN_STATIC_DIR = $savedAdmin
+            $env:ADMIN_PASSWORD = $savedAdminPassword
+            $env:DEMO_CUSTOMER_PASSWORD = $savedCustomerPassword
             $script:OwnTunnel = $null
         }
     }

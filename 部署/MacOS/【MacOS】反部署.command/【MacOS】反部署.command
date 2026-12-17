@@ -605,6 +605,16 @@ jobs_prompt_format() {
         urlStarts[offset + at] = 1; urlEnds[offset + at + length(url) - 1] = 1
         offset += at + length(url) - 1; rest = substr(visible, offset + 1)
       }
+      for (key in exitStarts) delete exitStarts[key]
+      for (key in exitEnds) delete exitEnds[key]
+      rest = visible; offset = 0
+      while (match(rest, /(退出码|退出状态码|[Ee]xit [Cc]ode|命令返回)[[:space:]:=：为]*-?[0-9]+/)) {
+        at = RSTART; size = RLENGTH; token = substr(rest, at, size)
+        match(token, /-?[0-9]+$/); token = substr(token, RSTART)
+        offset += at + size - 1
+        exitStarts[offset - length(token) + 1] = (token + 0 == 0 ? "[1;32m" : "[1;31m")
+        exitEnds[offset] = 1; rest = substr(visible, offset + 1)
+      }
       output = ""; inURL = 0
       for (idx = 1; idx <= length(visible) + 1; idx++) {
         if (idx in urlStyles) {
@@ -613,7 +623,9 @@ jobs_prompt_format() {
         }
         if (idx > length(visible)) break
         if (idx in urlStarts) { output = output esc "[32;4m"; inURL = 1 }
+        if (!inURL && idx in exitStarts) output = output esc exitStarts[idx]
         output = output substr(visible, idx, 1)
+        if (!inURL && idx in exitEnds) output = output esc "[0m" urlActive
         if (idx in urlEnds) { output = output esc "[0m" urlActive; inURL = 0 }
       }
       return output
@@ -706,9 +718,12 @@ SCRIPT_ENTRY="$0"
 SERVER_ROOT=""
 DEPLOY_ROOT=""
 PLATFORM_ID="MacOS"
+lc_progress_pid=''
+lc_progress_file=''
 # BEGIN JOBS DEPLOYMENT LIFECYCLE
 # 输出当前结果；经确认后的反部署同时留下纯文本审计。
 lc_message() {
+  lc_progress_stop
   local lc_green=0
   if [ "${1:-}" = --success ]; then
     shift
@@ -732,14 +747,71 @@ lc_stage_message() {
     lc_message "$@"
   fi
 }
+# 动画只写交互终端，绝不进入清单、管道或日志。
+lc_progress_ready() {
+  [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && [ -n "${TERM:-}" ] && [ "$TERM" != dumb ] &&
+    [ -z "${NO_COLOR+x}" ] && [ "${PLAIN_OUTPUT:-0}" != 1 ] && [ "${IS_SOURCETREE_RUNTIME:-0}" != 1 ] || return 1
+  if command -v jobs_prompt_color_ready >/dev/null; then jobs_prompt_color_ready; fi
+}
+# 固定中文标签按双列预算，窄窗口依次保留时间、实际计数和旋转符。
+lc_progress_draw() {
+  local text="$1" short="$2" tiny="$3" size cols mark
+  case "$lc_frame" in 0) mark='|' ;; 1) mark='/' ;; 2) mark='-' ;; *) mark='\' ;; esac
+  lc_frame=$(( (lc_frame + 1) % 4 ))
+  size="$(stty size <&2 2>/dev/null)" || size=''
+  cols="${size##* }"
+  case "$cols" in ''|0|*[!0-9]*) cols=${COLUMNS:-80} ;; esac
+  case "$cols" in ''|0|*[!0-9]*) cols=80 ;; esac
+  if [ "$cols" -le "$(( ${#text} * 2 + 2 ))" ]; then text="$short"; fi
+  if [ "$cols" -le "$(( ${#text} + 2 ))" ]; then text="$tiny"; fi
+  if [ "$cols" -le "$(( ${#text} + 2 ))" ]; then text=''; fi
+  printf '\r\033[2K%s%s' "${text:+$text }" "$mark" >&2
+}
+# 计数由扫描子 Shell 更新。读盘、编译或下载暂时阻塞时，计时仍独立刷新。
+lc_progress_loop() {
+  local label="$1" started="$2" sample count='' elapsed now lc_frame=0
+  trap - EXIT
+  trap 'exit 0' INT HUP TERM
+  while [ -f "$lc_progress_file" ] && kill -0 "$$" 2>/dev/null; do
+    if IFS= read -r sample 2>/dev/null < "$lc_progress_file"; then
+      case "$sample" in ''|*[!0-9]*) ;; *) count="$sample" ;; esac
+    fi
+    now="$(command date +%s)" || break
+    elapsed=$((now - started))
+    lc_progress_draw "$label｜进行中，已用 ${elapsed}s${count:+（已核对 $count 项）}" \
+      "${elapsed}s${count:+  #$count}" "${elapsed}s" || break
+    sleep 0.2 || break
+  done
+  # 宿主遭强制终止时没有机会走正常的退出清理。
+  if ! kill -0 "$$" 2>/dev/null; then rm -f -- "$lc_progress_file"; fi
+}
+lc_progress_start() {
+  lc_progress_ready && [ -n "$2" ] || return 0
+  lc_progress_file="$(mktemp "${TMPDIR:-/tmp}/academic-progress.XXXXXXXX")" || return 0
+  lc_progress_loop "$1" "$2" &
+  lc_progress_pid=$!
+}
+lc_progress_stop() {
+  [ -n "${lc_progress_pid:-}" ] || return 0
+  # 通过移除本轮进度文件通知退出，不向可能被复用的 PID 发信号。
+  rm -f -- "$lc_progress_file"
+  wait "$lc_progress_pid" 2>/dev/null || :
+  lc_progress_pid=''
+  lc_progress_file=''
+  printf '\r\033[2K' >&2 || :
+}
 # 按阶段报告耗时，保留原操作的退出状态。
 lc_run_stage() {
+  lc_progress_stop
+  local lc_progress_pid='' lc_progress_file=''
   local lc_stage_group="$1" lc_preflight_stage="$2" lc_preflight_start lc_preflight_now lc_preflight_duration=''
   local lc_preflight_count=0 lc_preflight_next=5 lc_preflight_code=0
   shift 2
   lc_preflight_start="$(date +%s)" || lc_preflight_start=''
   lc_stage_message "${lc_stage_group}｜${lc_preflight_stage}｜开始" || :
+  lc_progress_start "${lc_stage_group}｜${lc_preflight_stage}" "$lc_preflight_start"
   "$@" || lc_preflight_code=$?
+  lc_progress_stop
   if [ -n "$lc_preflight_start" ] && lc_preflight_now="$(date +%s)"; then
     lc_preflight_duration="，用时 $((lc_preflight_now - lc_preflight_start))s"
   fi
@@ -755,12 +827,17 @@ lc_preflight_item_done() {
   [ -n "${lc_preflight_start:-}" ] || return 0
   lc_preflight_count=$((lc_preflight_count + 1))
   [ "$((lc_preflight_count % 16))" -eq 0 ] || return 0
+  if [ -n "${lc_progress_file:-}" ] && [ -f "$lc_progress_file" ] && [ ! -L "$lc_progress_file" ]; then
+    printf '%s\n' "$lc_preflight_count" > "$lc_progress_file" || :
+  fi
+  # 私有日志保留稀疏采样，终端只显示当前帧。
+  [ -n "${LOG_FILE:-}" ] && [ -f "$LOG_FILE" ] && [ ! -L "$LOG_FILE" ] || return 0
   local lc_preflight_now lc_preflight_elapsed
   lc_preflight_now="$(date +%s)" || return 0
   lc_preflight_elapsed=$((lc_preflight_now - lc_preflight_start))
   [ "$lc_preflight_elapsed" -ge "$lc_preflight_next" ] || return 0
   lc_preflight_next=$((lc_preflight_elapsed + 5))
-  lc_stage_message "${lc_stage_group}｜${lc_preflight_stage}｜进行中，已用 ${lc_preflight_elapsed}s（已核对 $lc_preflight_count 项）" || :
+  printf '%s\n' "${lc_stage_group}｜${lc_preflight_stage}｜进行中，已用 ${lc_preflight_elapsed}s（已核对 $lc_preflight_count 项）" >> "$LOG_FILE" || :
 }
 # 明确返回未完成，不把保留项当作恢复成功。
 lc_error() { lc_message "反部署未完成：$*"; return 1; }
@@ -837,6 +914,7 @@ lc_acquire_lock() {
 }
 # 只由持锁主Shell释放，命令替换子Shell不得解锁父进程。
 lc_release_lock() {
+  lc_progress_stop
   [ "${ZSH_SUBSHELL:-0}" = 0 ] || return 0
   [ "${BASHPID:-$$}" = "${LC_LOCK_SHELL_PID:-${BASHPID:-$$}}" ] || return 0
   [ "${LC_LOCK_HELD:-0}" = 1 ] || return 0

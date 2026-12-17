@@ -127,7 +127,14 @@ def command_plan(group: str, options: argparse.Namespace, overlay: Path, evidenc
     if group == "flutter":
         flutter = executable(options.flutter_bin, [], "flutter")
         env["CI"] = "true"
-        return [([flutter, "test", "--no-pub", str(TEST_ROOT / "前端/移动端/Flutter/repository_test.dart"), str(TEST_ROOT / "前端/移动端/Flutter/widget_test.dart"), str(TEST_ROOT / "前端/后台管理端/Flutter/admin_widget_test.dart"), str(TEST_ROOT / "前端/移动端/Flutter/shop_test.dart"), str(TEST_ROOT / "前端/移动端/Flutter/auth_repository_test.dart"), str(TEST_ROOT / "前端/移动端/Flutter/auth_experience_test.dart")], FLUTTER, env)]
+        tests = []
+        for target in ("移动端", "后台管理端"):
+            directory = TEST_ROOT / "前端" / target / "Flutter"
+            files = sorted(directory.glob("*_test.dart"))
+            if not files:
+                raise FileNotFoundError(f"缺少 Flutter 测试文件 {directory}")
+            tests.extend(str(file) for file in files)
+        return [([flutter, "test", "--no-pub", *tests], FLUTTER, env)]
     return [([sys.executable, str(TEST_ROOT / "前端/移动端/鸿蒙/test_prepare_harmony.py")], ROOT, env)]
 
 
