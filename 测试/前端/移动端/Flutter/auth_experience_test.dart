@@ -553,7 +553,7 @@ void main() {
     expect(service.repository.user, isNull);
   });
 
-  for (final location in ['/products', '/orders', '/banners']) {
+  for (final location in ['/workbench', '/products', '/orders', '/banners']) {
     testWidgets(
       'formal admin deep link $location stays behind the account gate',
       (tester) async {
@@ -588,7 +588,7 @@ void main() {
 
       expect(service.repository.admin, isTrue);
       expect(find.text(shopText('zh', 'adminSignIn')), findsNothing);
-      expect(find.text(shopText('zh', 'newProduct')), findsOneWidget);
+      expect(find.text(shopText('zh', 'wbShortcuts')), findsOneWidget);
       expect(loginEntry, findsNothing);
       final logins = service.requests
           .where((r) => r.url.path.endsWith('/auth/login'))
@@ -632,7 +632,7 @@ void main() {
       expect(service.repository.demoMode, isTrue);
       expect(service.repository.admin, isTrue);
       expect(find.text(shopText('zh', 'adminSignIn')), findsNothing);
-      expect(find.text(shopText('zh', 'newProduct')), findsOneWidget);
+      expect(find.text(shopText('zh', 'wbShortcuts')), findsOneWidget);
       expect(loginEntry, findsNothing);
       expect(
         service.requests.where((r) => r.url.path.endsWith('/auth/login')),

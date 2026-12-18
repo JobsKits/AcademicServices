@@ -25,6 +25,9 @@ class ShopLocation {
 
   factory ShopLocation.parse(Uri uri, {bool admin = false}) {
     final parts = uri.pathSegments;
+    if (admin && (parts.isEmpty || uri.path == '/workbench')) {
+      return const ShopLocation(page: 6);
+    }
     if (admin && parts.length == 1) {
       if (parts.first == 'teachers') return const ShopLocation(page: 5);
       if (parts.first == 'messages') return const ShopLocation(page: 3);
@@ -61,6 +64,7 @@ class ShopLocation {
   }
 
   Uri uri({bool admin = false}) {
+    if (page == 6) return Uri(path: '/workbench');
     if (page == 1) {
       return Uri(
         pathSegments: ['', 'orders', ?orderId],
@@ -77,7 +81,8 @@ class ShopLocation {
         queryParameters: {'category': category},
       );
     }
-    return Uri(path: category == 'graduation' ? '/' : '/category/$category');
+    if (category != 'graduation') return Uri(path: '/category/$category');
+    return Uri(path: admin ? '/products' : '/');
   }
 }
 
@@ -129,8 +134,8 @@ class ShopRouterDelegate extends RouterDelegate<ShopLocation>
       navigation.go(ShopLocation(page: 1, status: here.status));
       return true;
     }
-    if (here.page >= 3) {
-      navigation.go(const ShopLocation());
+    if (here.page >= 3 && here.page != 6) {
+      navigation.go(const ShopLocation(page: 6));
       return true;
     }
     return false;

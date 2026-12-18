@@ -1436,10 +1436,10 @@ EOF
 lc_show_intro() {
   local lc_color=0
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ] && [ "${PLAIN_OUTPUT:-0}" != 1 ]; then lc_color=1; fi
-  [ "$lc_color" = 0 ] || printf '\033[1;31m'
+  [ "$lc_color" = 0 ] || printf '\033[1;32m'
   printf '知序服务｜%s 反部署\n' "${PLATFORM_ID:-Unix}"
-  [ "$lc_color" = 0 ] || printf '\033[0;34m'
-  printf '%s\n' '1、按部署前后清单恢复程序、配置及本项目专属缓存；外部数据库和系统共享依赖不自动删除。' '2、反部署可先使用独立归零入口处理数据库；跳过时保留业务数据。Esc / Ctrl+C取消。' '3、危险确认前不写业务；确认后审计见后端 .deployment-state/posix/operations.log。' '4、恢复记录与数据库处理结果见 .deployment-state/posix/。' '当前仅有语法与隔离验证，目标系统原生验收分别记录。'
+  [ "$lc_color" = 0 ] || printf '\033[0;32m'
+  printf '%s\n' '1、按部署前后清单恢复程序、配置及本项目专属缓存；外部数据库和系统共享依赖不自动删除。' '2、反部署可先使用独立归零入口处理数据库；跳过时保留业务数据。Esc / Ctrl+C取消。' '3、危险确认前不写业务；确认后审计见后端 .deployment-state/posix/operations.log。' '4、恢复记录与数据库处理结果见 .deployment-state/posix/。'
   [ "$lc_color" = 0 ] || printf '\033[0m'
 }
 # 编排只读检查、双重确认、数据处理和资源恢复。
@@ -1460,9 +1460,11 @@ lc_undeploy_main() {
     choice_status=0
     case "$page" in
       introduction)
-        jobs_prompt_output printf '已了解范围，回车继续；其它输入取消：' >&2
-        IFS= read -r lc_intro || return 130
-        [ -z "$lc_intro" ] || return 130
+        while :; do
+          jobs_prompt_output jobs_prompt_render '按回车继续，Ctrl+C 取消。' >&2
+          IFS= read -r lc_intro || return 130
+          [ -z "$lc_intro" ] && break
+        done
         lc_validate_owner || return 1
         if [ -f "$LC_STATE/completed" ]; then lc_message '反部署已完成；审计与恢复副本仍保留，无重复删除。'; return 0; fi
         lc_find_fzf || return 1

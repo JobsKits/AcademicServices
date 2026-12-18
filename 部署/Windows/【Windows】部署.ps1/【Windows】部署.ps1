@@ -1157,29 +1157,26 @@ function Restore-DependencyCache([string]$Root) {
 # END JOBS DEPLOYMENT LIFECYCLE
 
 function Show-Intro {
-    Write-Host "知序服务 | Windows 部署" -ForegroundColor Red
+    $introStyle = @{}
+    if (-not [Console]::IsOutputRedirected -and -not (Test-Path Env:NO_COLOR) -and $env:TERM -ne 'dumb' -and $env:PLAIN_OUTPUT -ne '1') {
+        $introStyle.ForegroundColor = 'Green'
+    }
+    Write-Host @introStyle "知序服务 | Windows 部署"
     $intro = if ($Standalone) { '自述回车后选择单项目本地部署或服务器部署。' } else {
         '自述回车后输入或拖入 JobsIMKits 文件夹或其快捷方式，再选调试或线上接入独立 JobsIM。'
     }
-    if (Test-JobsDisplayColor) { Write-Host $intro -ForegroundColor Blue }
-    else { Write-Host $intro }
-    if ($Standalone) {
-        Write-Host '本地默认回环 HTTPS，另可选同 Wi-Fi 或需单独确认的临时公网穿透。'
-        Write-Host '服务器模式复用生产配置，只运行后端。'
-    } else {
-        Write-Host '联合调试默认使用局域网 IP，可另加临时 HTTPS 域名。部署自动启动本轮私有 JobsIM 并核验就绪。'
-        Write-Host '线上先核验既有 JobsIM HTTPS 和接入令牌。原单项目模式通过 -Standalone 进入。'
-    }
-    Write-Host '穿透成功只显示已核验的公网入口。失败后须明确选择退回，取消则停止本轮服务。'
-    Write-Host '记录部署原点和专属缓存归属后编译。进度在支持的终端单行刷新，Ctrl+C 停止，业务数据保留。'
-    Write-Host '模式确认后核验官方稳定 Go／fzf；Go 模块可由 GOPROXY 覆盖，仅作用于本次进程。'
-    Write-Host '注册须验证并绑定邮箱，找回密码使用已绑定邮箱。请在后端 .runtime/config.env 或启动环境配置 SMTP 发码。联合调试发信需另行启用独立 SMTP。'
-    Write-Host '部署结果按用户端、管理端分组。可用 fzf 打开页面，默认不打开。调试时本机用户端预填付款人，管理端预填协调人员，仍需点击登录。'
-    Write-Host "源码：$ServerRoot"
-    Write-Host "日志：$LogFile"
+    Write-Host @introStyle $intro
+    Write-Host @introStyle '调试默认同网，公网隧道单独确认。线上需已核验的 JobsIM HTTPS 和令牌。'
+    Write-Host @introStyle '准备 Go、fzf 和项目运行目录。发信需配置 SMTP。Ctrl+C 停止本轮服务并保留数据。'
+    Write-Host @introStyle "源码：$ServerRoot"
+    Write-Host @introStyle "日志：$LogFile"
     if ($Check -or $Plan) { return }
     if ([Console]::IsInputRedirected) { throw '请在交互终端运行。' }
-    if ((Read-JobsEnterChoiceHost '按回车继续；任意字符取消').Length -ne 0) { throw '已取消。' }
+    do {
+        [Console]::Write('按回车继续，Ctrl+C 取消。')
+        $answer = [Console]::ReadLine()
+        if ($null -eq $answer) { throw '输入已结束。' }
+    } until ($answer.Length -eq 0)
 }
 # 检查源码与Windows平台。
 function Test-Source {

@@ -1451,7 +1451,9 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final repo = offline();
       await repo.login('admin', '1234', asAdmin: true);
-      await tester.pumpWidget(ShopApp(adminMode: true, repository: repo));
+      await tester.pumpWidget(
+        ShopApp(adminMode: true, repository: repo, initialLocation: '/products'),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('新增商品'));
       await tester.pumpAndSettle();
@@ -1481,7 +1483,9 @@ void main() {
       {'title': '独立标题', 'body': '第一行\n第二行|正文内容'},
     ];
     repo.products = [p];
-    await tester.pumpWidget(ShopApp(adminMode: true, repository: repo));
+    await tester.pumpWidget(
+      ShopApp(adminMode: true, repository: repo, initialLocation: '/products'),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('查看详情'));
     await tester.pumpAndSettle();

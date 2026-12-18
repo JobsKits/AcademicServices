@@ -201,6 +201,10 @@ go run ./cmd/server
 <td>截图申报、核款、分配老师、试讲授权、课程动作、交付与评价。模拟付款仅适用于 mock 模式</td>
 </tr>
 <tr>
+<td><code>GET /admin/jobsim/monitor</code></td>
+<td>仅管理员可读。由学术服务端以宿主凭据查询 JobsIM 的十个服务角色，返回检查时间、状态、耗时及异常环节。未配置返回 unconfigured，超时、过期或异常响应返回 503。</td>
+</tr>
+<tr>
 <td><code>GET／POST /admin/teachers</code>、<code>PUT /admin/teachers/{id}</code></td>
 <td>客服以已注册用户名或 UID 绑定老师，号码由 JobsIM 提供。修改昵称和 2 MiB 以内的本地头像需要当前版本</td>
 </tr>

@@ -1460,10 +1460,10 @@ EOF
 lc_show_intro() {
   local lc_color=0
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ] && [ "${PLAIN_OUTPUT:-0}" != 1 ]; then lc_color=1; fi
-  [ "$lc_color" = 0 ] || printf '\033[1;31m'
+  [ "$lc_color" = 0 ] || printf '\033[1;32m'
   printf '知序服务｜%s 反部署\n' "${PLATFORM_ID:-Unix}"
-  [ "$lc_color" = 0 ] || printf '\033[0;34m'
-  printf '%s\n' '1、按部署前后清单恢复程序、配置及本项目专属缓存；外部数据库和系统共享依赖不自动删除。' '2、反部署可先使用独立归零入口处理数据库；跳过时保留业务数据。Esc / Ctrl+C取消。' '3、危险确认前不写业务；确认后审计见后端 .deployment-state/posix/operations.log。' '4、恢复记录与数据库处理结果见 .deployment-state/posix/。' '当前仅有语法与隔离验证，目标系统原生验收分别记录。'
+  [ "$lc_color" = 0 ] || printf '\033[0;32m'
+  printf '%s\n' '1、按部署前后清单恢复程序、配置及本项目专属缓存；外部数据库和系统共享依赖不自动删除。' '2、反部署可先使用独立归零入口处理数据库；跳过时保留业务数据。Esc / Ctrl+C取消。' '3、危险确认前不写业务；确认后审计见后端 .deployment-state/posix/operations.log。' '4、恢复记录与数据库处理结果见 .deployment-state/posix/。'
   [ "$lc_color" = 0 ] || printf '\033[0m'
 }
 # 编排只读检查、双重确认、数据处理和资源恢复。
@@ -1476,9 +1476,11 @@ lc_undeploy_main() {
     *) lc_error '只接受 --check / --plan 或无参数。'; return 2;;
   esac
   [ -t 0 ] || { lc_error '请在交互终端运行。'; return 1; }
-  jobs_prompt_output printf '已了解范围，回车继续；其它输入取消：' >&2
-  IFS= read -r lc_intro || return 130
-  [ -z "$lc_intro" ] || return 130
+  while :; do
+    jobs_prompt_output jobs_prompt_render '按回车继续，Ctrl+C 取消。' >&2
+    IFS= read -r lc_intro || return 130
+    [ -z "$lc_intro" ] && break
+  done
   lc_validate_owner || return 1
   if [ -f "$LC_STATE/completed" ]; then lc_message '反部署已完成；审计与恢复副本仍保留，无重复删除。'; return 0; fi
   lc_find_fzf || return 1
@@ -1618,13 +1620,13 @@ prepare_display_context() {
 # 输出自述；确认前不写入磁盘。
 show_script_intro_and_wait() {
   prepare_display_context
-  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[1;31m'; fi
+  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[1;32m'; fi
   printf '\n知序服务｜FreeBSD 部署\n'
-  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0;34m'; fi
-  printf '%s\n' '1、配置本工程账户和监听地址，必要时下载官方Go SDK并校验SHA256。' '2、回车后用fzf选择本地部署或服务器部署；本地可选 Cloudflare Tunnel、本机／模拟器或同一 Wi-Fi。' 'Cloudflare Tunnel 另行确认公开，生成浏览器信任的 HTTPS，使用独立演示数据。隧道默认倒计时 60 秒，重试后可续等、重新穿透或退回本机。回环、局域网和服务器不启动隧道。' '静态锁仅Bootstrap；选模式后查询官方最新Go/fzf，临时公网穿透另查cloudflared，验证后采用项目外版本缓存；不改全局PATH、系统服务或防火墙。' '3、后端 .deployment-state 保存原点清单与恢复副本；.tools、.runtime、data 保存本工程资源。' '4、Go模块默认使用goproxy.cn镜像，失败回退官方源；可用GOPROXY覆盖，仅当前进程生效。'
-  printf '%s\n' '注册须验证并绑定邮箱，找回密码使用已绑定邮箱。请在后端 .runtime/config.env 或启动环境配置 SMTP 发码。'
-  printf '%s\n' '部署结果按用户端和管理端分组。测试时在部署电脑打开本机登录页，用户端预填付款人，管理端预填协调人员。请手动登录。'
-  printf '%s\n' '页面就绪后可用 fzf 打开前端用户页或后端管理页；默认不打开。'
+  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0;32m'; fi
+  printf '%s\n' '选择本地或服务器部署。临时公网访问另行确认，演示使用独立数据。' \
+    '按需校验并准备 Go 和 fzf，写入项目运行目录和专属缓存。归零另行选择。' \
+    '发信需配置 SMTP。Ctrl+C 停止本次服务，保留业务数据。'
+  printf '%s\n' 'Go 模块优先使用 goproxy.cn，可通过 GOPROXY 更改，仅影响当前进程。'
   printf '源码：%s\n日志：%s\n' "$SERVER_ROOT" "$LOG_FILE"
   if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0m'; fi
   if [ "${1:-}" = --check ] && [ $# -eq 1 ]; then
@@ -1636,9 +1638,11 @@ show_script_intro_and_wait() {
   if [ "${1:-}" = --plan ] && [ $# -eq 1 ]; then show_plan; exit 0; fi
   [ $# -eq 0 ] || { printf '%s\n' '不支持的参数。仅可使用 --check 或 --plan。' >&2; exit 2; }
   [ -t 0 ] || { printf '%s\n' '请在交互终端运行，未执行部署。' >&2; exit 1; }
-  jobs_prompt_output printf '%s' '按回车继续；输入任意字符取消：'
-  IFS= read -r deploy_answer || exit 1
-  [ -z "$deploy_answer" ] || exit 1
+  while :; do
+    jobs_prompt_output jobs_prompt_render '按回车继续，Ctrl+C 取消。' >&2
+    IFS= read -r deploy_answer || exit 130
+    [ -z "$deploy_answer" ] && break
+  done
 }
 # 将进度写入本次日志。
 log() {

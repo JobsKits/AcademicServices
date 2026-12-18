@@ -772,6 +772,16 @@
     "response": "image/jpeg user-supplied WeChat payment code in production, or image/png test card in joint debug",
     "privacy": "Cache-Control: no-store. Disabled in mock/demo and reserved real mode."
   },
+  "jobsim_monitor": {
+    "method": "GET",
+    "path": "/admin/jobsim/monitor",
+    "auth": "Administrator session only. The server calls GET /api/host/monitor with its own host credential over HTTPS. No browser credentials are forwarded.",
+    "response": "200 {checkedAt, status, services: [{role, status, stage, latencyMs}]} or {status: unconfigured}. Service status is healthy, overloaded or failed.",
+    "rules": [
+      "Frontmost dashboard polls every five seconds. Responses use no-store. No chat or account data is exposed.",
+      "Anonymous callers receive 401, customers 403. A two-second timeout, an upstream error, snapshots older than 15 seconds, missing roles and malformed reports return 503."
+    ]
+  },
   "jobsim_widget": {
     "method": "GET",
     "path": "/jobsim/widget.js",

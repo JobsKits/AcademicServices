@@ -50,10 +50,18 @@ function Read-JobsEnterChoiceHost {
 }
 
 function Show-Intro {
-    Write-Host '知序 Windows 原生客户端：C# Windows Forms。本机构建 self-contained win-x64 EXE 到本工程 Dist；首次还原从官方 NuGet 获取 Windows SDK引用和运行时，不安装系统级软件。'
+    $introStyle = @{}
+    if (-not [Console]::IsOutputRedirected -and -not (Test-Path Env:NO_COLOR) -and $env:TERM -ne 'dumb' -and $env:PLAIN_OUTPUT -ne '1') {
+        $introStyle.ForegroundColor = 'Green'
+    }
+    Write-Host @introStyle '知序 Windows 原生客户端：C# Windows Forms。本机构建 self-contained win-x64 EXE 到本工程 Dist；首次还原从官方 NuGet 获取 Windows SDK引用和运行时，不安装系统级软件。'
     if (-not $Build) {
         if ([Console]::IsInputRedirected) { throw '非交互构建请加 -Build' }
-        if ((Read-JobsEnterChoiceHost '按回车构建，输入其它内容取消') -ne '') { throw '已取消' }
+        do {
+            [Console]::Write('按回车继续，Ctrl+C 取消。')
+            $answer = [Console]::ReadLine()
+            if ($null -eq $answer) { throw '输入已结束。' }
+        } until ($answer.Length -eq 0)
     }
 }
 # 检查整个固定输出链，包括产物路径上的目录联接和悬空链接。

@@ -915,10 +915,10 @@ printf unexpected"""
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 os.close(slave)
                 slave = None
-                os.write(master, b'cancel\n')
+                os.write(master, b'cancel\n \n\x04')
                 output, error = process.communicate(timeout=10)
                 self.assertNotEqual(process.returncode, 0, output + error)
-                self.assertIn('按回车继续', output.decode())
+                self.assertGreaterEqual((output + error).decode().count('按回车继续'), 3)
             finally:
                 if process is not None and process.poll() is None:
                     process.kill()

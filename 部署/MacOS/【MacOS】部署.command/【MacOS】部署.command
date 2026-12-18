@@ -1660,10 +1660,10 @@ EOF
 lc_show_intro() {
   local lc_color=0
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ] && [ "${PLAIN_OUTPUT:-0}" != 1 ]; then lc_color=1; fi
-  [ "$lc_color" = 0 ] || printf '\033[1;31m'
+  [ "$lc_color" = 0 ] || printf '\033[1;32m'
   printf '知序服务｜%s 反部署\n' "${PLATFORM_ID:-Unix}"
-  [ "$lc_color" = 0 ] || printf '\033[0;34m'
-  printf '%s\n' '1、按部署前后清单恢复程序、配置及本项目专属缓存；外部数据库和系统共享依赖不自动删除。' '2、反部署可先使用独立归零入口处理数据库；跳过时保留业务数据。Esc / Ctrl+C取消。' '3、危险确认前不写业务；确认后审计见后端 .deployment-state/posix/operations.log。' '4、恢复记录与数据库处理结果见 .deployment-state/posix/。' '当前仅有语法与隔离验证，目标系统原生验收分别记录。'
+  [ "$lc_color" = 0 ] || printf '\033[0;32m'
+  printf '%s\n' '1、按部署前后清单恢复程序、配置及本项目专属缓存；外部数据库和系统共享依赖不自动删除。' '2、反部署可先使用独立归零入口处理数据库；跳过时保留业务数据。Esc / Ctrl+C取消。' '3、危险确认前不写业务；确认后审计见后端 .deployment-state/posix/operations.log。' '4、恢复记录与数据库处理结果见 .deployment-state/posix/。'
   [ "$lc_color" = 0 ] || printf '\033[0m'
 }
 # 编排只读检查、双重确认、数据处理和资源恢复。
@@ -1676,9 +1676,11 @@ lc_undeploy_main() {
     *) lc_error '只接受 --check / --plan 或无参数。'; return 2;;
   esac
   [ -t 0 ] || { lc_error '请在交互终端运行。'; return 1; }
-  jobs_prompt_output printf '已了解范围，回车继续；其它输入取消：' >&2
-  IFS= read -r lc_intro || return 130
-  [ -z "$lc_intro" ] || return 130
+  while :; do
+    jobs_prompt_output jobs_prompt_render '按回车继续，Ctrl+C 取消。' >&2
+    IFS= read -r lc_intro || return 130
+    [ -z "$lc_intro" ] && break
+  done
   lc_validate_owner || return 1
   if [ -f "$LC_STATE/completed" ]; then lc_message '反部署已完成；审计与恢复副本仍保留，无重复删除。'; return 0; fi
   lc_find_fzf || return 1
@@ -1819,13 +1821,12 @@ prepare_display_context() {
 # 输出自述；确认前不写入磁盘。
 show_script_intro_and_wait() {
   prepare_display_context
-  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[1;31m'; fi
+  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[1;32m'; fi
   printf '\n知序服务｜MacOS 部署\n'
-  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0;34m'; fi
-  printf '%s\n' '1、确认后手输或拖入一次 JobsIMKits 组件目录或 Finder 替身，再选择调试模式或线上模式。' '2、调试默认使用同一 Wi-Fi 的局域网 IP，可另加 Cloudflare Tunnel 临时 HTTPS 域名。默认倒计时 60 秒，重试失败可继续等待、重新穿透或确认退回局域网。Esc 取消本轮。学术服务自动启动匹配的 JobsIM 宿主调试实例并等待 HTTPS 就绪，关窗回收本轮启动的服务。' '3、线上使用独立运行的 JobsIM HTTPS 服务，验证服务与接入令牌后启动学术服务平台。' '4、已有单项目本地／公网演示和服务器菜单通过 --standalone 保留。' '5、必要时准备并验证官方 Go／fzf，使用项目外缓存；不修改全局 PATH、系统服务或防火墙。' '6、后端 .runtime、.deployment-state 及项目外专属缓存会产生文件。部署和反部署可调用共用数据库归零入口；跳过时保留数据。'
-  printf '%s\n' '注册须验证并绑定邮箱，找回密码使用已绑定邮箱。请在后端 .runtime/config.env 或启动环境配置 SMTP 发码。 联合调试发信需另行启用独立 SMTP。'
-  printf '%s\n' '部署结果按用户端和管理端分组。测试时在部署电脑打开本机登录页，用户端预填付款人，管理端预填协调人员。请手动登录。'
-  printf '%s\n' '页面就绪后可用 fzf 打开用户端或管理端。按 Esc 返回部署结果，按回车可再打开运行菜单。'
+  if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0;32m'; fi
+  printf '%s\n' '默认接入 JobsIMKits，调试可选局域网或临时公网，线上需已有 JobsIM HTTPS 与令牌。单项目用 --standalone。' \
+    '按需校验并准备 Go 和 fzf，写入项目运行目录和专属缓存。归零另行选择。' \
+    '发信需配置 SMTP。Ctrl+C 停止本次服务，保留业务数据。'
   printf '源码：%s\n日志：%s\n' "$SERVER_ROOT" "$LOG_FILE"
   printf '%s\n' '选择部署方式后先停止本项目旧部署，等退出、解锁后再启动；关窗回收本轮服务与隧道，数据和配置保留。'
   if [ -t 1 ] && jobs_prompt_color_ready; then printf '\033[0m'; fi
@@ -1839,9 +1840,11 @@ show_script_intro_and_wait() {
   if [ "${1:-}" = --standalone ] && [ $# -eq 1 ]; then STANDALONE_COMPAT=1; shift; fi
   [ $# -eq 0 ] || { printf '%s\n' '不支持的参数。可使用 --check、--plan 或 --standalone。' >&2; exit 2; }
   [ -t 0 ] || { printf '%s\n' '请在交互终端运行，未执行部署。' >&2; exit 1; }
-  jobs_prompt_output printf '%s' '按回车继续；输入任意字符取消：'
-  IFS= read -r deploy_answer || exit 1
-  [ -z "$deploy_answer" ] || exit 1
+  while :; do
+    jobs_prompt_output jobs_prompt_render '按回车继续，Ctrl+C 取消。' >&2
+    IFS= read -r deploy_answer || exit 130
+    [ -z "$deploy_answer" ] && break
+  done
 }
 # 将进度写入本次日志。
 log() {

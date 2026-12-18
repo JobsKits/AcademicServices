@@ -1145,15 +1145,23 @@ function Restore-DependencyCache([string]$Root) {
 # END JOBS DEPLOYMENT LIFECYCLE
 
 function Show-UndoIntroduction {
-    Write-Host '知序服务 | Windows 反部署' -ForegroundColor Red
-    Write-Host '按部署原点核对 .runtime、.tools 及登记的项目外专属缓存。可先复用数据库归零流程；跳过时保留业务数据。' -ForegroundColor Blue
-    Write-Host '优先正常关闭部署窗口。确认后停止登记进程；资源按原点逐项恢复。'
-    Write-Host 'fzf方向键/Tab选择；Esc取消。最后确认默认取消，选中执行后还须按空格复核。'
-    Write-Host '反部署授权前取消不停止进程。归零子流程取消或失败时保留业务数据，停止后续资源恢复。原点和重试记录保留。'
-    Write-Host ('目标：' + $ServerRoot)
+    $introStyle = @{}
+    if (-not [Console]::IsOutputRedirected -and -not (Test-Path Env:NO_COLOR) -and $env:TERM -ne 'dumb' -and $env:PLAIN_OUTPUT -ne '1') {
+        $introStyle.ForegroundColor = 'Green'
+    }
+    Write-Host @introStyle '知序服务 | Windows 反部署'
+    Write-Host @introStyle '按部署原点核对 .runtime、.tools 及登记的项目外专属缓存。可先复用数据库归零流程；跳过时保留业务数据。'
+    Write-Host @introStyle '优先正常关闭部署窗口。确认后停止登记进程；资源按原点逐项恢复。'
+    Write-Host @introStyle 'fzf方向键/Tab选择；Esc取消。最后确认默认取消，选中执行后还须按空格复核。'
+    Write-Host @introStyle '反部署授权前取消不停止进程。归零子流程取消或失败时保留业务数据，停止后续资源恢复。原点和重试记录保留。'
+    Write-Host @introStyle ('目标：' + $ServerRoot)
     if ($Check -or $Plan) { return }
     if ([Console]::IsInputRedirected) { throw '请使用交互终端。' }
-    if ((Read-JobsEnterChoiceHost '按回车审阅；任意字符取消').Length) { throw '已取消。' }
+    do {
+        [Console]::Write('按回车继续，Ctrl+C 取消。')
+        $answer = [Console]::ReadLine()
+        if ($null -eq $answer) { throw '输入已结束。' }
+    } until ($answer.Length -eq 0)
 }
 
 function Find-UndoSelector {

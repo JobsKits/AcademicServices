@@ -1,6 +1,6 @@
 #!/bin/zsh
 # 脚本自述：准备知序工程私有运行环境并执行run；构建会清理本应用Dist旧包。
-# 仅写工程内目录，不改全局PATH；先自述回车，Ctrl+C或非空输入取消。
+# 仅写工程内目录，不改全局PATH；先自述回车，Ctrl+C 或输入结束取消。
 # >>> Jobs terminal style protection v1 >>>
 # 临时保护当前终端配色，业务进程自行管理原有退出清理。
 jobs_terminal_style_run() {
@@ -427,22 +427,25 @@ run="run"
 PYTHON=""
 LOG_FILE="${PROJECT}/.build/session.log"
 # 显示影响范围并等待本次操作确认。
+jobs_intro_text() {
+  if [[ -t 1 && -n "${TERM:-}" && "$TERM" != dumb && -z "${NO_COLOR+x}" &&
+        "${PLAIN_OUTPUT:-0}" != 1 && "${IS_SOURCETREE_RUNTIME:-0}" != 1 ]]; then
+    printf '\033[0;32m%s\033[0m\n' "$@"
+  else
+    printf '%s\n' "$@"
+  fi
+}
 show_script_intro_and_wait() {
-    if [[ -t 1 && -n "${TERM:-}" && "${TERM:-}" != dumb && -z "${NO_COLOR+x}" ]]; then
-        print -P '%B%F{red}知序桌面端 · MacOS%f%b'
-        print -P '%F{blue}运行模式：'"${run}"'。仅在工程内准备环境；不修改系统PATH。%f'
-    else
-        print -r -- "知序桌面端 · MacOS；模式：${run}"
-    fi
-    print -r -- "构建会清理本应用 Dist 内旧包，生成APP+DMG；成功后定位产物并启动本次软件。"
-    print -r -- "缺少兼容 Python 时，解析官方稳定 uv 并校验 SHA256，在工程 .tools 取得项目范围内的稳定 Python。"
-    print -r -- "uv 版本与 SHA-256 只取自 GitHub。仅大陆尝试高校镜像，境外及未知地区仅用官方线路。"
-    print -r -- "来源：https://github.com/astral-sh/uv/releases/latest；依赖：https://pypi.org/"
-    print -r -- "日志：${LOG_FILE}；Ctrl+C取消。"
-    local answer=""
+    jobs_intro_text '知序桌面端 · MacOS · 源码运行。'
+    jobs_intro_text '缺少兼容 Python 时校验官方 uv 并准备项目环境，不修改系统 PATH。'
+    jobs_intro_text "日志：$LOG_FILE"
     [[ -t 0 ]] || { print -u2 '没有交互输入，请双击入口或在终端中运行。'; exit 1; }
-    IFS= read -r "answer?$(jobs_prompt_render '已了解用途与影响，直接回车继续；任意字符取消：')" || exit 1
-    [[ -z "$answer" ]] || exit 1
+    local intro_input
+    while true; do
+      jobs_prompt_render '按回车继续，Ctrl+C 取消。' >&2
+      IFS= read -r intro_input || exit 130
+      [[ -z "$intro_input" ]] && break
+    done
 }
 # 确认后准备日志与严格失败传播。
 initialize_runtime() {

@@ -105,6 +105,7 @@ MacOS 再次启动遇到 `.server-lock` 时，只有记录的 `pid`、`started` 
 | `GET /shop-config` | 运行版本、支付模式、JobsIM 接入状态，以及仅 Demo 返回的 demo_credentials |
 | `GET /shop-payment-qr` | 人工付款模式下返回指定微信收款码 |
 | `GET /jobsim/widget.js`、`POST /jobsim/chat` | 获取 JobsIM 组件，按账号和订单授权消息、图片和试讲语音。付款凭证限付款人在对应订单与阶段发给客服的截图 |
+| `GET /admin/jobsim/monitor` | 仅管理员可读。由学术服务端以宿主凭据查询 JobsIM 的十个服务角色，返回检查时间、状态、耗时及异常环节。未配置返回 unconfigured，超时、过期或异常响应返回 503。 |
 | `GET／POST /admin/teachers`、`PUT /admin/teachers/{id}` | 客服按注册用户名或 UID 绑定老师，号码由 JobsIM 查回。支持昵称和 2 MiB 以内的本地头像，修改需带版本 |
 | `POST /admin/teachers/register` | 客服提交 `nickname` 代注册临时老师。仅首次成功响应含 `initial_password`，`account` 为 JobsIM 用户名。网络中断时用原键、原昵称重试 |
 | `GET /teacher-orders` | 老师用已绑定账号登录，查看获派工单并确认授课时长。付款截图和买方私密联系资料不对老师开放 |

@@ -317,6 +317,12 @@ class ShopRepository extends ChangeNotifier {
     ]);
   }
 
+  Future<Json> jobsIMMonitor() async {
+    if (!admin || token == null) throw ApiFailure('signInFirst');
+    if (demo) return {'status': 'unconfigured'};
+    return _request('GET', '/admin/jobsim/monitor');
+  }
+
   Future<void> reloadOrders() async {
     if (token == null) throw ApiFailure('signInFirst');
     final session = _generation, sequence = ++_orderSequence;

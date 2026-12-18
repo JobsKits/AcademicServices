@@ -62,6 +62,10 @@ func (a *API) publicShop(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 func (a *API) privateShop(w http.ResponseWriter, r *http.Request, ctx context.Context, u User) bool {
+	if r.URL.Path == "/api/v1/admin/jobsim/monitor" && r.Method == http.MethodGet {
+		a.adminJobsIMMonitor(w, ctx, u)
+		return true
+	}
 	if a.teacherRoutes(w, r, ctx, u) {
 		return true
 	}

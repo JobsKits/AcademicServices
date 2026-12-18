@@ -29,6 +29,7 @@ import 'admin_inbox.dart';
 import 'appearance.dart';
 import 'teacher_directory.dart';
 import 'order_board.dart';
+import 'admin_workbench.dart';
 
 export 'repository.dart' show parseShopPrice;
 
@@ -477,7 +478,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
   ShopLocation get location => widget.navigation.location;
   int get page => location.page;
   // 保持已发布的深链编号，旧轮播地址归入设置。
-  static const _adminPages = [0, 1, 5, 3, 4];
+  static const _adminPages = [6, 0, 1, 5, 3, 4];
   int get _adminDestination => page == 2 ? 4 : page;
   String get category => location.category;
   String get filter => location.status;
@@ -571,6 +572,8 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
         ? t('settings')
         : target.page == 5
         ? t('teachers')
+        : target.page == 6
+        ? t('workbench')
         : target.page == 1
         ? t(widget.adminMode ? 'orders' : 'myOrders')
         : target.page == 2
@@ -1155,6 +1158,12 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
                     widget.adminMode ? _adminPages[index] : index,
                   ),
                   destinations: [
+                    if (widget.adminMode)
+                      NavigationDestination(
+                        icon: const Icon(Icons.space_dashboard_outlined),
+                        selectedIcon: const Icon(Icons.space_dashboard),
+                        label: t('workbench'),
+                      ),
                     NavigationDestination(
                       icon: const Icon(Icons.storefront_outlined),
                       selectedIcon: const Icon(Icons.storefront),
@@ -1199,7 +1208,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     position: PopupMenuPosition.under,
     onSelected: (action) {
       repo.logout();
-      _selectDestination(0);
+      _selectDestination(6);
       if (action == 'switchAccount') unawaited(_login());
     },
     itemBuilder: (context) => [
@@ -1268,6 +1277,12 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
     ),
   );
   Widget _adminSection() => switch (page) {
+    6 => AdminWorkbench(
+      key: ValueKey(repo.chatSession),
+      repo: repo,
+      t: t,
+      navigate: _navigate,
+    ),
     3 => AdminInbox(
       key: ValueKey(repo.chatSession),
       repo: repo,
@@ -1299,6 +1314,7 @@ class _ShopWorkspaceState extends State<ShopWorkspace>
         Text(t('merchant'), style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 20),
         for (final entry in [
+          (6, 'workbench', Icons.space_dashboard_outlined),
           (0, 'products', Icons.inventory_2_outlined),
           (1, 'orders', Icons.receipt_long_outlined),
           (5, 'teachers', Icons.contacts_outlined),

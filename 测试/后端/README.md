@@ -18,6 +18,7 @@
 | `profile_avatar_test.go` | 本人头像历史、重选、去重、删除与默认图、容量限制、权限及持久化 |
 | `shop_debug_assets_test.go` | 调试报告与资源仅调试可读，含别名和转义路径 |
 | `banner_actions_test.go` | 轮播排序、版本冲突、权限、持久空列表与重试 |
+| `jobsim_monitor_test.go` | 管理员监控专用鉴权、凭据隔离、状态过滤、过期与故障恢复 |
 | `jobsim_inbox_test.go` | 客户和老师消息分组、图片、会话授权、回执重放与撤权 |
 | `jobsim_teacher_accounts_test.go` | 隔离的 HTTPS 服务核对代注册、初始密码仅返回一次、改密前拒绝、改密后登录、断线重试、重启与密码不落盘 |
 | `shop_mentoring_test.go` | 教师资料与越权拒绝、9.90 元试讲与普通收款分离、幂等和并发、跨周末截止、单次换师、独立收款与结算，使用隔离夹具 |

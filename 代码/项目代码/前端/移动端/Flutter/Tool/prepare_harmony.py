@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # JOBS_INPUT_CHOICE_STYLE_BEGIN
 # 只格式化输入提示，读取和取消仍由原 input 处理。
-def jobs_prompt_render(message: str) -> str:
+def jobs_prompt_render(message: str, *, intro: bool = False) -> str:
     import os
     import re
     import sys
@@ -24,7 +24,7 @@ def jobs_prompt_render(message: str) -> str:
             or environment.get("IS_SOURCETREE_RUNTIME") == "1"
             or any(key.upper().startswith(("SOURCETREE", "SOURCE_TREE")) for key in environment)):
         return plain
-    if environment.get("TERM") == "dumb":
+    if environment.get("TERM") == "dumb" or (not environment.get("TERM") and os.name != "nt"):
         return plain
     if os.name == "nt":
         import ctypes
@@ -40,7 +40,8 @@ def jobs_prompt_render(message: str) -> str:
             return plain
     elif not environment.get("TERM"):
         return plain
-    return f"\x1b[1;31m{plain}\x1b[0m" if plain else plain
+    color = "0;32" if intro else "1;31"
+    return f"\x1b[{color}m{plain}\x1b[0m" if plain else plain
 # JOBS_INPUT_CHOICE_STYLE_END
 
 def endpoint_config(value: str) -> tuple[str, str]:
@@ -79,16 +80,15 @@ def main():
     if not flutter:
         parser.error('Flutter is missing; install the current stable SDK first')
     destination = ROOT.parent / '鸿蒙/entry/src/main/ets/Config/Endpoint.ets'
-    print(f'Flutter: {flutter}\nAPI origin: {origin}\nHosted page: {page}\nConfig: {destination}')
+    print(jobs_prompt_render(f'Flutter: {flutter}\nAPI origin: {origin}\nHosted page: {page}\nConfig: {destination}', intro=True))
     if args.check:
         return
-    print('知序鸿蒙准备：构建并更新当前工程 Dist/Client 与 HTTPS 宿主配置。\n'
-          '不会安装 SDK、改变系统代理、签名或发布；Ctrl+C 取消。')
+    print(jobs_prompt_render('知序鸿蒙准备 · 构建 Dist/Client 并更新 HTTPS 宿主配置，不安装 SDK、签名或发布。', intro=True))
     if not sys.stdin.isatty():
         parser.error('No interactive input; run --check for a read-only check, or use a terminal to build')
     try:
-        if input(jobs_prompt_render('按回车开始；输入任意字符取消：')):
-            raise SystemExit('已取消，未构建或写入配置。')
+        while input(jobs_prompt_render('按回车继续，Ctrl+C 取消。')):
+            pass
     except EOFError:
         raise SystemExit('输入结束，未构建或写入配置。')
     subprocess.run([flutter, 'build', 'web', '--release', '--no-web-resources-cdn',

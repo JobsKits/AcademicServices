@@ -25,7 +25,9 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       final repo = _offline();
       await repo.login('admin', '1234', asAdmin: true);
-      await tester.pumpWidget(ShopApp(adminMode: true, repository: repo));
+      await tester.pumpWidget(
+        ShopApp(adminMode: true, repository: repo, initialLocation: '/products'),
+      );
       await tester.pumpAndSettle();
       Future<void> press(Finder item) async {
         await tester.tap(item);
@@ -101,7 +103,9 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final repo = _offline();
     await repo.login('admin', '1234', asAdmin: true);
-    await tester.pumpWidget(ShopApp(adminMode: true, repository: repo));
+    await tester.pumpWidget(
+      ShopApp(adminMode: true, repository: repo, initialLocation: '/products'),
+    );
     await tester.pumpAndSettle();
     final products = find.widgetWithText(ListTile, '商品');
     expect(

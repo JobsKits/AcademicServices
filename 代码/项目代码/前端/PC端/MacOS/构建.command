@@ -13,14 +13,24 @@ jobs_prompt_print() {
     fi
 }
 
+jobs_intro_text() {
+  if [[ -t 1 && -n "${TERM:-}" && "$TERM" != dumb && -z "${NO_COLOR+x}" &&
+        "${PLAIN_OUTPUT:-0}" != 1 && "${IS_SOURCETREE_RUNTIME:-0}" != 1 ]]; then
+    printf '\033[0;32m%s\033[0m\n' "$@"
+  else
+    printf '%s\n' "$@"
+  fi
+}
 show_intro() {
-  print '知序 MacOS 原生客户端构建：使用本机 Swift 编译，读取相邻 Web 素材与原有许可字体，写入本工程 Dist，不安装依赖、不改系统配置。'
+  jobs_intro_text '知序 MacOS 原生客户端构建：使用本机 Swift 编译，读取相邻 Web 素材与原有许可字体，写入本工程 Dist，不安装依赖、不改系统配置。'
   if [[ "${1:-}" != '--build' ]]; then
     [[ -t 0 ]] || { print -u2 '非交互构建请使用 --build'; return 1; }
-    local answer=''
-    jobs_prompt_print '按回车构建，输入其它内容取消：' >&2
-    read -r answer
-    [[ -z "$answer" ]] || return 1
+    local intro_input
+    while true; do
+      jobs_prompt_print '按回车继续，Ctrl+C 取消。' >&2
+      IFS= read -r intro_input || exit 130
+      [[ -z "$intro_input" ]] && break
+    done
   fi
 }
 build_app() {

@@ -20,7 +20,7 @@ WORK = PROJECT / ".build"
 
 # JOBS_INPUT_CHOICE_STYLE_BEGIN
 # 只格式化输入提示，读取和取消仍由原 input 处理。
-def jobs_prompt_render(message: str) -> str:
+def jobs_prompt_render(message: str, *, intro: bool = False) -> str:
     import os
     import re
     import sys
@@ -32,7 +32,7 @@ def jobs_prompt_render(message: str) -> str:
             or environment.get("IS_SOURCETREE_RUNTIME") == "1"
             or any(key.upper().startswith(("SOURCETREE", "SOURCE_TREE")) for key in environment)):
         return plain
-    if environment.get("TERM") == "dumb":
+    if environment.get("TERM") == "dumb" or (not environment.get("TERM") and os.name != "nt"):
         return plain
     if os.name == "nt":
         import ctypes
@@ -48,7 +48,8 @@ def jobs_prompt_render(message: str) -> str:
             return plain
     elif not environment.get("TERM"):
         return plain
-    return f"\x1b[1;31m{plain}\x1b[0m" if plain else plain
+    color = "0;32" if intro else "1;31"
+    return f"\x1b[{color}m{plain}\x1b[0m" if plain else plain
 # JOBS_INPUT_CHOICE_STYLE_END
 
 def confirm(message):
@@ -60,15 +61,20 @@ def confirm(message):
 
 
 def intro(mode, confirmed=False):
-    print("知序桌面端 · " + ("生成安装包" if mode == "build" else "源码运行"))
-    print("影响范围：本工程内 .build-venv / .build；仅缺少依赖时联网安装，不升级系统环境。")
-    print("按工程清单安装依赖，保留显式源。自动选源时，仅中国大陆出口会尝试清华镜像，其余情况使用 PyPI。")
+    if confirmed:
+        return
+    title = "生成安装包" if mode == "build" else "源码运行"
+    print(jobs_prompt_render(f"知序桌面端 · {title}", intro=True))
+    print(jobs_prompt_render("准备项目虚拟环境，缺少依赖时单独确认下载。日志在 .build/session.log。", intro=True))
     if mode == "build":
-        print("会删除本应用固定 Dist 内的旧产物；成功后定位产物并启动本次软件。")
-        print("输出：Dist/YYYY.MM.DD HH-mm-ss/；MacOS生成APP+DMG，Windows生成EXE目录+ZIP。")
-    print("日志：本工程 .build/session.log；按Ctrl+C或输入任意字符取消。")
-    if not confirmed:
-        confirm("已了解用途与范围，直接回车继续：")
+        print(jobs_prompt_render("清理旧 Dist，按时间建目录输出安装包。成功后打开目录并启动应用。", intro=True))
+    if not sys.stdin.isatty():
+        raise RuntimeError("请在交互终端运行。")
+    try:
+        while input(jobs_prompt_render("按回车继续，Ctrl+C 取消。")):
+            pass
+    except EOFError as error:
+        raise RuntimeError("输入结束，已停止。") from error
 
 
 def execute(args, **kwargs):

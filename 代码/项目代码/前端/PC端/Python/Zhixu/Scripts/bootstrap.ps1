@@ -320,14 +320,23 @@ function Confirm-Enter([string]$Text) {
     if ($Answer -ne '') { throw '已取消当前流程。' }
 }
 function Show-Intro {
-    Write-Host '知序桌面端 · Windows' -ForegroundColor Red
-    Write-Host "用途：$Mode；仅写本工程内的运行环境和构建文件，不改系统PATH。"
-    if($Mode -eq 'build'){Write-Host '生成EXE+ZIP，会清理本应用Dist旧包；成功后打开产物目录并启动本次软件。'}
-    Write-Host '缺少兼容 Python 时从 Astral 官方稳定发布解析 uv，校验 SHA256 后取得项目范围内的稳定 Python。'
-    Write-Host '来源：https://github.com/astral-sh/uv/releases/latest；Python依赖来自https://pypi.org/'
-    Write-Host '仅在中国大陆且取得官方 SHA-256 后尝试山东大学镜像，其他地区只用官方源。'
-    Write-Host '日志：Zhixu/.build/session.log；Ctrl+C取消。'
-    Confirm-Enter '已了解用途与影响，直接回车继续，任意字符取消'
+    $introStyle = @{}
+    if (-not [Console]::IsOutputRedirected -and -not (Test-Path Env:NO_COLOR) -and $env:TERM -ne 'dumb' -and $env:PLAIN_OUTPUT -ne '1') {
+        $introStyle.ForegroundColor = 'Green'
+    }
+    Write-Host @introStyle '知序桌面端 · Windows'
+    Write-Host @introStyle "用途：$Mode；仅写本工程内的运行环境和构建文件，不改系统PATH。"
+    if($Mode -eq 'build'){Write-Host @introStyle '生成EXE+ZIP，会清理本应用Dist旧包；成功后打开产物目录并启动本次软件。'}
+    Write-Host @introStyle '缺少兼容 Python 时从 Astral 官方稳定发布解析 uv，校验 SHA256 后取得项目范围内的稳定 Python。'
+    Write-Host @introStyle '来源：https://github.com/astral-sh/uv/releases/latest；Python依赖来自https://pypi.org/'
+    Write-Host @introStyle '仅在中国大陆且取得官方 SHA-256 后尝试山东大学镜像，其他地区只用官方源。'
+    Write-Host @introStyle '日志：Zhixu/.build/session.log；Ctrl+C取消。'
+    if ([Console]::IsInputRedirected) { throw '请在交互终端运行。' }
+    do {
+        [Console]::Write('按回车继续，Ctrl+C 取消。')
+        $answer = [Console]::ReadLine()
+        if ($null -eq $answer) { throw '输入已结束。' }
+    } until ($answer.Length -eq 0)
 }
 function Get-PythonRequirement {
     $manifest = Get-Content -LiteralPath (Join-Path $Project 'pyproject.toml') -Raw
