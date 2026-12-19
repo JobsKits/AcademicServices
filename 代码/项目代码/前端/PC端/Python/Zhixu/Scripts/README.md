@@ -2,7 +2,18 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、目录与用法](#jobs-toc-heading-2)
+  - [manage.py](#jobs-toc-heading-3)
+  - [bootstrap.ps1](#jobs-toc-heading-4)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 
@@ -12,9 +23,9 @@
 
 自动选源时只读取公网出口地区码。中国大陆优先尝试清华镜像，速度过低或请求失败后尝试 [**PyPI**](https://pypi.org/)。境外或地区未知时只探测官方源。显式索引、代理和离线配置交由 `pip` 处理。
 
-## 一、目录与用法 <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a>
+## <span id="jobs-toc-heading-2" data-jobs-toc="v2">一、目录与用法 <a href="#前言" style="font-size:17px; color:green;"><b>🔼</b></a> <a href="#🔚" style="font-size:17px; color:green;"><b>🔽</b></a></span><!-- jobs-toc:heading-end -->
 
-### [manage.py](./manage.py)
+### <span id="jobs-toc-heading-3" data-jobs-toc="v2">[manage.py](./manage.py)</span><!-- jobs-toc:heading-end -->
 
 > **目的：** 检查、启动或打包桌面端。
 
@@ -22,7 +33,7 @@
 - `python manage.py run` 检查锁定依赖后启动，内层日志位于 `../.build/session.log`。
 - `python manage.py build` 会清理本工具旧的 `../../Dist`，将新包放入按时间命名的子目录。
 
-### [bootstrap.ps1](./bootstrap.ps1)
+### <span id="jobs-toc-heading-4" data-jobs-toc="v2">[bootstrap.ps1](./bootstrap.ps1)</span><!-- jobs-toc:heading-end -->
 
 > **目的：** 为 Windows 入口准备符合工程要求的 Python。
 

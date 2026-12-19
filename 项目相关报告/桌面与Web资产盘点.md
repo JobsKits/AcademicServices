@@ -2,7 +2,22 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、入口与行为](#assets)
+- [二、验证与待核](#verification)
+  - [2.1、JobsIMKits 独立组件接入](#jobsim-kits-evidence)
+  - [2.2、联合调试与 iOS 模拟器验收](#joint-debug-evidence)
+  - [2.3、一对一订单与试讲实测](#mentoring-evidence)
+  - [2.4、后台工作台与老师首次登录实测](#admin-workspace-evidence)
+  - [2.5、总控工作台、订单环图与 JobsIM 监控](#workbench-monitor-evidence)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

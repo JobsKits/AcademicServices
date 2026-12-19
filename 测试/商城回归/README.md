@@ -2,7 +2,20 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、执行结果](#results)
+- [二、商城场景追溯](#coverage)
+- [三、复跑入口](#rerun)
+- [四、未执行验收与外部条件](#limits)
+- [五、大前端体验审视](#experience-audit)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

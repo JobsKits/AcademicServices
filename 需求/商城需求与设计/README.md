@@ -2,7 +2,23 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、用户原文与确认范围](#source)
+- [二、商品与页面](#pages)
+  - [2.1、商城页面与角色体验](#mall-experience)
+  - [2.2、前端载体与操作恢复](#frontend-experience-contract)
+- [三、订单与双方状态](#states)
+- [四、支付版本与演示基线](#payment)
+- [五、数据库与接口约束](#data)
+- [六、界面、回退及验收](#quality)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

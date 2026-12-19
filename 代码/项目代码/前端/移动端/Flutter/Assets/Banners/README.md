@@ -2,7 +2,16 @@
 
 ![毕业论文引导图](./graduation.png)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、文件与校验](#assets)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

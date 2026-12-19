@@ -2,7 +2,40 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [1.0.0 人工付款接入](#manual-payment-deployment)
+- [一、支持矩阵与入口](#section-1)
+  - [1.1、最低支持机器配置](#minimum-machine)
+- [当前商城页面与Demo模式](#jobs-toc-heading-5)
+- [二、第一次运行与配置](#section-2)
+  - [2.1、本地调试 HTTPS 与证书信任](#debug-https)
+  - [2.2、服务器与线上模式 HTTPS](#server-https)
+  - [2.3、邮箱验证码](#email-verification)
+- [三、命令与只读检查](#section-3)
+- [四、数据、迁移和常驻](#section-4)
+  - [4.1、数据库数据归零](#database-reset)
+  - [4.2、成对反部署入口](#undeployment)
+  - [4.3、内嵌生命周期与恢复协议](#lifecycle-protocol)
+- [五、对外HTTPS](#section-5)
+- [六、目录与日志](#section-6)
+- [七、本地部署＋内网穿透](#local-tunnel)
+  - [7.1、用fzf选择本地或服务器部署](#local-tunnel-start)
+  - [7.2、本平台手动备选工具与费用](#local-tunnel-tools)
+  - [7.3、同一主机上的两个项目](#local-tunnel-two-projects)
+  - [7.4、从随机地址改成固定地址](#local-tunnel-fixed)
+  - [7.5、Cloudflare 手动临时与固定隧道](#local-tunnel-cloudflare)
+  - [7.6、公网验收、运行与停止](#local-tunnel-acceptance)
+  - [7.7、常见问题与验证范围](#local-tunnel-troubleshooting)
+- [八、各实施单元代码地图](#unit-code-maps)
+- [九、运行态最新SDK／工具与业务锁分层](#latest-dependencies)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 
@@ -86,7 +119,7 @@ MacOS 与 Windows 快捷文件保留参数及退出码。Windows 快捷 CMD 直�
 
 存储边界：文件模式与 [**PostgreSQL**](https://www.postgresql.org/) 模式均把全部业务历史和附件聚合到同一状态，读写时还会复制、序列化整份状态；数据增长会增加内存和磁盘开销。除现有状态外，至少另留一次原子写临时副本与一份备份的空间，并监测剩余内存、磁盘和写入耗时；切换数据库不能消除聚合存储瓶颈。当前尚无下限硬件压测、生产容量或并发验收，正式运营配置须在存储方案完善后按真实数据量与负载验证。
 
-## 当前商城页面与Demo模式
+## <span id="jobs-toc-heading-5" data-jobs-toc="v2">当前商城页面与Demo模式</span><!-- jobs-toc:heading-end -->
 
 单项目公网 Tunnel 使用本轮独立演示数据、临时客户账号及模拟支付。仅供合成资料调试。登录页可复制演示账号。联合调试使用本轮隔离学术数据和独立 JobsIM，并延续学术服务的模拟人工核款流程。服务器部署显式设 `DEMO_MODE=0`，覆盖继承的 Demo 开关。支付沿用显式进程配置，未设置时由后端默认 mock。这两个开关不写入 `.runtime/config.env`。Windows 退出时还原调用进程原有环境。
 

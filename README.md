@@ -4,7 +4,19 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、前端架构](#frontend-architecture)
+- [二、后端架构](#backend-architecture)
+- [三、各操作系统部署流程](#deployment-flows)
+- [四、工具与依赖版本](#versions)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

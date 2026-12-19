@@ -2,7 +2,17 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、运行与覆盖](#entry)
+- [二、开发者工具与真机验收](#device)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

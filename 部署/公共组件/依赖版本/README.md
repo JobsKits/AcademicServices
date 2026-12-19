@@ -2,7 +2,19 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [一、构建与调用](#version-cli)
+- [二、官方来源与校验边界](#version-sources)
+- [三、退出码与版本比较](#version-exit)
+- [四、业务Go依赖的限时只读报告](#module-report)
+- [五、经确认应用后端候选](#module-update)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

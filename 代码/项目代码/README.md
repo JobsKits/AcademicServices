@@ -2,7 +2,23 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、当前功能与交付](#section-1)
+- [二、运行、构建与测试](#section-2)
+  - [2.1、本地部署＋内网穿透](#local-tunnel)
+- [三、目录与定位](#section-3)
+- [四、模块与业务路由](#section-4)
+- [五、源码规模与功能盘点](#section-5)
+- [六、依赖与最新稳定基线](#section-6)
+- [七、交付与后续边界](#section-7)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

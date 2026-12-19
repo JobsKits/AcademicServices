@@ -2,7 +2,30 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、用途与操作](#section-1)
+  - [1.1、联合调试与线上接入](#jobsim-deployment-modes)
+  - [1.2、部署流程](#deployment-flow)
+- [二、最低支持机器配置](#minimum-machine)
+- [三、本地部署＋内网穿透](#local-tunnel)
+  - [3.1、用fzf选择本地或服务器部署](#local-tunnel-start)
+  - [3.2、本平台手动备选工具与费用](#local-tunnel-tools)
+  - [3.3、同一主机上的两个项目](#local-tunnel-two-projects)
+  - [3.4、从随机地址改成固定地址](#local-tunnel-fixed)
+  - [3.5、Cloudflare 手动临时与固定隧道](#local-tunnel-cloudflare)
+  - [3.6、公网验收、运行与停止](#local-tunnel-acceptance)
+  - [3.7、常见问题与验证范围](#local-tunnel-troubleshooting)
+- [一、本单元代码地图](#code-map)
+- [四、反部署与数据去向](#undeployment)
+- [二、依赖准备与业务版本检查](#latest-dependencies)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

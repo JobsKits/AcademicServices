@@ -4,7 +4,22 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、打开与使用](#quick-start)
+- [二、功能与设置](#features)
+- [三、数据、模拟支付与验证](#data-source)
+- [四、双击入口与打包](#scripts-build)
+- [五、工程与依赖](#structure-dependencies)
+- [六、测试与回归](#verification)
+- [一、本单元代码地图](#code-map)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

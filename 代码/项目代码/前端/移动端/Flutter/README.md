@@ -4,7 +4,24 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、快速体验](#start)
+- [二、商城功能](#features)
+- [三、网络与未知写入](#network)
+- [四、构建与设备适配](#build)
+- [五、鸿蒙交付方式](#harmony)
+- [六、依赖与资源来源](#deps)
+- [七、Android 最新工具链](#android-toolchain)
+- [八、回归方式](#tests)
+- [一、本单元代码地图](#code-map)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 

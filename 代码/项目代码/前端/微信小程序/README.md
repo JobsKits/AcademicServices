@@ -4,7 +4,20 @@
 
 ![Jobs出品，必属精品](https://picsum.photos/1500/400)
 
-[toc]
+<!-- jobs-toc:start -->
+<!-- jobs-toc:source {"v":2,"token":"[toc]"} -->
+<details>
+<summary>📚 目录（点击展开 / 收起）</summary>
+
+- [🔥 前言](#%E5%89%8D%E8%A8%80)
+- [一、打开与连接](#open)
+- [二、购买、付款及订单](#purchase)
+- [三、服务优先与写入恢复](#recovery)
+- [四、语言与主题](#preferences)
+- [五、验证及限制](#validation)
+
+</details>
+<!-- jobs-toc:end -->
 
 ---
 
